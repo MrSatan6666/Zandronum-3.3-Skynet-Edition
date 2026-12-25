@@ -71,6 +71,29 @@ struct FPointInSubsectorCache
 extern thread_local FPointInSubsectorCache PointInSubsectorCache;
 extern unsigned int PointInSubsectorGen;
 inline void R_ForgetPointInSubsector() { PointInSubsectorGen++; }
+
+// [Karto] For each square of the map, the deepest node that all its points get to, so that searches needn't start at the root.
+struct FNodeGrid
+{
+	fixed_t x, y;
+	unsigned int shift, width, height;
+	TArray<void *> start;
+
+	FNodeGrid() : width(0), height(0) {}
+	void Build(node_t *root);
+	void Clear() { width = height = 0; }
+
+	void *Find(fixed_t px, fixed_t py, node_t *root) const
+	{
+		const unsigned int cx = ((unsigned int)px - (unsigned int)x) >> shift, cy = ((unsigned int)py - (unsigned int)y) >> shift;
+		return cx < width && cy < height ? start[cy * width + cx] : root;
+	}
+
+private:
+	void Fill(void *node, unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1);
+	bool SameSide(const node_t *node, unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1, int &side) const;
+};
+extern FNodeGrid RenderNodeGrid, GameNodeGrid;
 fixed_t R_PointToDist2 (fixed_t dx, fixed_t dy);
 void R_ResetViewInterpolation ();
 void R_SetViewSize (int blocks);

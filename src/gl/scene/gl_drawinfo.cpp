@@ -50,9 +50,12 @@
 #include "gl/data/gl_data.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
+#include "gl/scene/gl_spritecache.h"
+#include "gl/scene/gl_levelcache.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/dynlights/gl_lightbuffer.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
@@ -104,6 +107,8 @@ void GLDrawList::Reset()
 	flats.Clear();
 	sprites.Clear();
 	drawitems.Clear();
+	picks.Clear();
+	hasmodels=false;
 }
 
 
@@ -377,6 +382,7 @@ void GLDrawList::SortSpriteIntoPlane(SortNode * head,SortNode * sort)
 	if (ss->z1>fh->z && ss->z2<fh->z)
 	{
 		// We have to split this sprite!
+		ss->cacheable=false;	// [Karto] It's only a part of the thing now.
 		GLSprite s=*ss;
 		AddSprite(&s);
 		ss1=&sprites[sprites.Size()-1];
@@ -531,6 +537,7 @@ void GLDrawList::SortSpriteIntoWall(SortNode * head,SortNode * sort)
 		float iy=(float)(ss->y1 + r * (ss->y2-ss->y1));
 		float iu=(float)(ss->ul + r * (ss->ur-ss->ul));
 
+		ss->cacheable=false;
 		GLSprite s=*ss;
 		AddSprite(&s);
 		ss1=&sprites[sprites.Size()-1];
@@ -611,6 +618,68 @@ struct FSpriteSortFarFirst
 	}
 };
 
+struct FDepthKey
+{
+	unsigned int depth, item;
+
+	void Set(int d, unsigned int i)
+	{
+		depth = ~((unsigned int)d ^ 0x80000000u);
+		item = i;
+	}
+};
+
+// [Karto] What's equally far away must stay in the same order. Returns where the result is.
+static FDepthKey *SortByDepth(FDepthKey *from, FDepthKey *to, unsigned int n)
+{
+	const int BITS = 11, SIZE = 1 << BITS;
+	unsigned int counts[3][SIZE];
+
+	memset(counts, 0, sizeof(counts));
+	for (unsigned int i = 0; i < n; i++)
+	{
+		for (int pass = 0; pass < 3; pass++) counts[pass][(from[i].depth >> (pass * BITS)) & (SIZE - 1)]++;
+	}
+	for (int pass = 0; pass < 3; pass++)
+	{
+		const int shift = pass * BITS;
+		unsigned int sum = 0;
+		if (counts[pass][(from[0].depth >> shift) & (SIZE - 1)] == n) continue;
+		for (int i = 0; i < SIZE; i++)
+		{
+			const unsigned int count = counts[pass][i];
+			counts[pass][i] = sum;
+			sum += count;
+		}
+		for (unsigned int i = 0; i < n; i++) to[counts[pass][(from[i].depth >> shift) & (SIZE - 1)]++] = from[i];
+		swapvalues(from, to);
+	}
+	return from;
+}
+
+// Gives the same order as std::stable_sort with FSpriteSortFarFirst. The sprites normally come in the order of their
+// index, so only the depth is left to sort by. Returns false if they don't.
+static bool SortSpriteKeys(TArray<FSpriteSortKey> &keys, bool oldorder)
+{
+	static TArray<FDepthKey> items, moreitems;
+	static TArray<FSpriteSortKey> sorted;
+	const unsigned int n = keys.Size();
+
+	if (n < 256) return false;
+	items.Resize(n);
+	moreitems.Resize(n);
+	sorted.Resize(n);
+	for (unsigned int i = 0; i < n; i++)
+	{
+		if (i > 0 && keys[i].index <= keys[i - 1].index) return false;
+		items[oldorder ? i : n - 1 - i].Set(keys[i].depth, i);
+	}
+	const FDepthKey *result = SortByDepth(&items[0], &moreitems[0], n);
+	for (unsigned int i = 0; i < n; i++) sorted[i] = keys[result[i].item];
+	memcpy(&keys[0], &sorted[0], n * sizeof(FSpriteSortKey));
+	return true;
+}
+
 SortNode * GLDrawList::SortSpriteList(SortNode * head)
 {
 	SortNode * n;
@@ -628,7 +697,10 @@ SortNode * GLDrawList::SortSpriteList(SortNode * head)
 		sortspritelist.Push(key);
 	}
 	FSpriteSortFarFirst order = { !!(i_compatflags & COMPATF_SPRITESORT) };
-	std::stable_sort(&sortspritelist[0], &sortspritelist[0] + sortspritelist.Size(), order);
+	if (!SortSpriteKeys(sortspritelist, order.oldorder))
+	{
+		std::stable_sort(&sortspritelist[0], &sortspritelist[0] + sortspritelist.Size(), order);
+	}
 	for(i=0;i<sortspritelist.Size();i++)
 	{
 		SortNode *node = sortspritelist[i].node;
@@ -648,7 +720,7 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 {
 	SortNode * node, * sn, * next;
 
-	sn=FindSortPlane(head);
+	sn=flats.Size() > 0? FindSortPlane(head) : NULL;
 	if (sn)
 	{
 		if (sn==head) head=head->next;
@@ -678,7 +750,7 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 	}
 	else
 	{
-		sn=FindSortWall(head);
+		sn=walls.Size() > 0? FindSortWall(head) : NULL;
 		if (sn)
 		{
 			if (sn==head) head=head->next;
@@ -721,6 +793,12 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 //==========================================================================
 void GLDrawList::DoDraw(int pass, int i)
 {
+	if (drawitems[i].rendertype >= GLDIT_PIECE)
+	{
+		gl_LevelCache.Draw(drawitems[i].index, pass, drawitems[i].rendertype == GLDIT_LITPIECE);
+		return;
+	}
+	gl_LevelCache.ForgetClass();
 	switch(drawitems[i].rendertype)
 	{
 	case GLDIT_FLAT:
@@ -749,7 +827,7 @@ void GLDrawList::DoDraw(int pass, int i)
 			RenderSprite.Unclock();
 		}
 		break;
-	case GLDIT_POLY: break;
+	default: break;
 	}
 }
 
@@ -766,7 +844,7 @@ void GLDrawList::DrawSortedItem(int i)
 {
 	// The order may only be changed if this reduces the number of draw calls.
 	if (gl_Batch.IsActive() && !GLRenderer->mStereoView && 
-		drawitems[i].rendertype == GLDIT_SPRITE && sprites[drawitems[i].index].modelframe == NULL)
+		drawitems[i].rendertype == GLDIT_SPRITE && (!hasmodels || sprites[drawitems[i].index].modelframe == NULL))
 	{
 		PendingSprites.Push(drawitems[i].index);
 	}
@@ -783,9 +861,16 @@ void GLDrawList::DrawPendingSprites()
 
 	RenderSprite.Clock();
 	SpriteGrouper.Reorder(PendingSprites, sprites);
-	for (unsigned int i = 0; i < PendingSprites.Size(); i++)
+	GLSprite::BeginRuns();
+	const unsigned int count = PendingSprites.Size();
+	for (unsigned int i = 0; i < count; i++)
 	{
-		sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);
+		GLSprite &sprite = sprites[PendingSprites[i]];
+		// [Karto] Sorted by distance they are all over the memory.
+		if (i + 6 < count) sprites[PendingSprites[i + 6]].Prefetch();
+		if (i + 3 < count) sprites[PendingSprites[i + 3]].PrefetchActor();
+		// The last one leaves the render state behind as if all had been drawn normally.
+		if (i + 1 == count || !sprite.DrawInRun()) sprite.Draw(GLPASS_TRANSLUCENT);
 	}
 	PendingSprites.Clear();
 	RenderSprite.Unclock();
@@ -825,6 +910,19 @@ void GLDrawList::DoDrawSorted(SortNode * head)
 //==========================================================================
 void GLDrawList::DrawSorted()
 {
+	if (picks.Size() > 0)
+	{
+		gl_Batch.Begin();
+		const bool done = DrawPicks();
+		gl_Batch.End();
+		if (done) return;
+		for (unsigned int i = 0; i < picks.Size(); i++)
+		{
+			GLSprite sprite;
+			gl_SpriteCache.GetSprite(picks[i], sprite);
+			AddSprite(&sprite);
+		}
+	}
 	if (drawitems.Size()==0) return;
 
 	if (!sorted)
@@ -839,6 +937,92 @@ void GLDrawList::DrawSorted()
 }
 
 //==========================================================================
+
+bool GLDrawList::DrawPicks()
+{
+	if (!gl_Batch.IsActive() || GLRenderer->mStereoView || hasmodels || walls.Size() > 0 || flats.Size() > 0) return false;
+
+	static TArray<FDepthKey> items, moreitems;
+	const unsigned int n = picks.Size() + sprites.Size();
+	items.Resize(n);
+	moreitems.Resize(n);
+	const bool oldorder = !!(i_compatflags & COMPATF_SPRITESORT);
+	for (unsigned int i = 0, pick = 0, sprite = 0; i < n; i++)
+	{
+		FDepthKey &key = items[oldorder ? i : n - 1 - i];
+		if (sprite == sprites.Size() || (pick < picks.Size() && picks[pick].index < sprites[sprite].index))
+		{
+			key.Set(picks[pick].depth, pick);
+			pick++;
+		}
+		else
+		{
+			if (sprite > 0 && sprites[sprite].index <= sprites[sprite - 1].index) return false;
+			key.Set(sprites[sprite].depth, picks.Size() + sprite);
+			sprite++;
+		}
+	}
+	const FDepthKey *result = SortByDepth(&items[0], &moreitems[0], n);
+
+	// [Karto] The sprite grouper needs real sprites.
+	unsigned int breaks = 0;
+	for (unsigned int i = 0, last = ~0u; i < n; i++)
+	{
+		if (result[i].item >= picks.Size()) continue;
+		const unsigned int renderclass = gl_SpriteCache.RenderClass(picks[result[i].item]);
+		breaks += renderclass != last;
+		last = renderclass;
+	}
+	if (breaks * FSpriteGrouper::MIN_RUN >= n && n >= FSpriteGrouper::MIN_SPRITES) return false;
+
+	RenderSprite.Clock();
+	GLSprite::BeginRuns();
+	gl_SpriteCache.BeginDraw(picks.Size(), sprites.Size());
+	for (unsigned int i = 0; i < n; i++)
+	{
+		const unsigned int item = result[i].item;
+		// [Karto] The last one leaves the render state behind as if all had been drawn normally.
+		if (i + 1 == n) gl_SpriteCache.EndDraw();
+		if (item < picks.Size()) gl_SpriteCache.Draw(picks[item]);
+		else
+		{
+			GLSprite &sprite = sprites[item - picks.Size()];
+			if (i + 1 == n || !sprite.DrawInRun()) gl_SpriteCache.DrawNormally(sprite);
+		}
+	}
+	RenderSprite.Unclock();
+	return true;
+}
+
+//==========================================================================
+//
+// The list is sorted by texture, so the next item is rarely close in memory.
+//
+//==========================================================================
+void GLDrawList::PrefetchItem(const GLDrawItem &item)
+{
+	const char *data;
+	size_t size;
+	if (item.rendertype == GLDIT_WALL)
+	{
+		data = (const char *)&walls[item.index];
+		size = sizeof(GLWall);
+	}
+	else if (item.rendertype == GLDIT_FLAT)
+	{
+		data = (const char *)&flats[item.index];
+		size = sizeof(GLFlat);
+	}
+	else if (item.rendertype >= GLDIT_PIECE)
+	{
+		data = (const char *)&gl_LevelCache.GetPiece(item.index);
+		size = sizeof(FLevelPiece);
+	}
+	else return;
+	for (size_t line = 0; line < size; line += 64) PREFETCH(data + line);
+}
+
+//==========================================================================
 //
 //
 //
@@ -848,8 +1032,11 @@ void GLDrawList::Draw(int pass)
 	if (drawitems.Size()==0) return;
 
 	gl_Batch.Begin();
+	gl_LevelCache.ForgetClass();
 	for(unsigned i=0;i<drawitems.Size();i++)
 	{
+		if (i + 6 < drawitems.Size()) PrefetchItem(drawitems[i + 6]);
+		if (i + 3 < drawitems.Size() && drawitems[i + 3].rendertype == GLDIT_WALL) walls[drawitems[i + 3].index].PrefetchSlot();
 		DoDraw(pass, i);
 	}
 	gl_Batch.End();
@@ -860,6 +1047,15 @@ void GLDrawList::Draw(int pass)
 // Sorting the drawitems first by texture and then by light level.
 //
 //==========================================================================
+// [Karto] By number, because the address differs from one start to the next and
+// decides which one is seen if two surfaces are in the same place.
+static inline bool IsTextureBefore(const FMaterial *a, const FMaterial *b)
+{
+	if (a == NULL || b == NULL) return a == NULL && b != NULL;
+	const int ida = a->tex->id.GetIndex(), idb = b->tex->id.GetIndex();
+	return ida != idb ? ida < idb : a < b;
+}
+
 struct FDrawItemSortKey
 {
 	FMaterial * tex;
@@ -869,7 +1065,7 @@ struct FDrawItemSortKey
 
 	bool operator< (const FDrawItemSortKey &other) const
 	{
-		if (tex != other.tex) return tex < other.tex;
+		if (tex != other.tex) return IsTextureBefore(tex, other.tex);
 		if (clampmode != other.clampmode) return clampmode < other.clampmode;
 		if (lightlevel != other.lightlevel) return lightlevel < other.lightlevel;
 		return index < other.index;		// keep the order of everything else
@@ -918,7 +1114,7 @@ static bool SortDrawItemKeys(TArray<FDrawItemSortKey> &keys)
 		tmp[counts[k.clampmode * 256 + k.lightlevel]++] = k;
 	}
 
-	// Second pass: texture. Give each texture its rank in pointer order.
+	// Second pass: texture. Give each texture its rank.
 	unsigned int hashsize = 64;
 	while (hashsize < n * 2) hashsize <<= 1;
 	hashkeys.Resize(hashsize);
@@ -943,7 +1139,7 @@ static bool SortDrawItemKeys(TArray<FDrawItemSortKey> &keys)
 			textures.Push(tex);
 		}
 	}
-	std::sort(&textures[0], &textures[0] + textures.Size());
+	std::sort(&textures[0], &textures[0] + textures.Size(), IsTextureBefore);
 	const unsigned int first = hasnull ? 1 : 0;	// NULL is always the lowest
 	for (unsigned int i = 0; i < textures.Size(); i++)
 	{
@@ -1021,6 +1217,16 @@ void GLDrawList::Sort()
 				key.clampmode = 4;
 				key.lightlevel = sprites[index].lightlevel;
 				break;
+
+			case GLDIT_PIECE:
+			case GLDIT_LITPIECE:
+				{
+					const FLevelPiece &piece = gl_LevelCache.GetPiece(index);
+					key.tex = piece.texture;
+					key.clampmode = piece.clampmode;
+					key.lightlevel = piece.lightlevel;
+				}
+				break;
 			case GLDIT_POLY: break;
 			}
 		}
@@ -1065,6 +1271,7 @@ void GLDrawList::AddFlat(GLFlat * flat)
 void GLDrawList::AddSprite(GLSprite * sprite)
 {	
 	//@sync-drawinfo
+	if (sprite->modelframe != NULL) hasmodels=true;
 	drawitems.Push(GLDrawItem(GLDIT_SPRITE,sprites.Push(*sprite)));
 }
 
@@ -1168,55 +1375,55 @@ void FDrawInfo::SetupFloodStencil(wallseg * ws)
 	int recursion = GLPortal::GetRecursion();
 
 	// Create stencil 
-	glStencilFunc(GL_EQUAL,recursion,~0);		// create stencil
-	glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);		// increment stencil of valid pixels
-	glColorMask(0,0,0,0);						// don't write to the graphics buffer
+	gl_State.StencilFunc(GL_EQUAL, recursion);		// create stencil
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_INCR);		// increment stencil of valid pixels
+	gl_State.ColorMask(false);						// don't write to the graphics buffer
 	gl_RenderState.EnableTexture(false);
-	glColor3f(1,1,1);
-	glEnable(GL_DEPTH_TEST);
-	glDepthMask(true);
+	gl_Batch.Color(1,1,1);
+	gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.DepthMask(true);
 
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_FAN);
-	glVertex3f(ws->x1, ws->z1, ws->y1);
-	glVertex3f(ws->x1, ws->z2, ws->y1);
-	glVertex3f(ws->x2, ws->z2, ws->y2);
-	glVertex3f(ws->x2, ws->z1, ws->y2);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+	gl_Batch.Vertex(ws->x1, ws->z1, ws->y1);
+	gl_Batch.Vertex(ws->x1, ws->z2, ws->y1);
+	gl_Batch.Vertex(ws->x2, ws->z2, ws->y2);
+	gl_Batch.Vertex(ws->x2, ws->z1, ws->y2);
+	gl_Batch.EndPrimitive();
 
-	glStencilFunc(GL_EQUAL,recursion+1,~0);		// draw sky into stencil
-	glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
+	gl_State.StencilFunc(GL_EQUAL, recursion+1);		// draw sky into stencil
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
 
-	glColorMask(1,1,1,1);						// don't write to the graphics buffer
+	gl_State.ColorMask(true);						// don't write to the graphics buffer
 	gl_RenderState.EnableTexture(true);
-	glDisable(GL_DEPTH_TEST);
-	glDepthMask(false);
+	gl_State.Disable(GL_DEPTH_TEST);
+	gl_State.DepthMask(false);
 }
 
 void FDrawInfo::ClearFloodStencil(wallseg * ws)
 {
 	int recursion = GLPortal::GetRecursion();
 
-	glStencilOp(GL_KEEP,GL_KEEP,GL_DECR);
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_DECR);
 	gl_RenderState.EnableTexture(false);
-	glColorMask(0,0,0,0);						// don't write to the graphics buffer
-	glColor3f(1,1,1);
+	gl_State.ColorMask(false);						// don't write to the graphics buffer
+	gl_Batch.Color(1,1,1);
 
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_FAN);
-	glVertex3f(ws->x1, ws->z1, ws->y1);
-	glVertex3f(ws->x1, ws->z2, ws->y1);
-	glVertex3f(ws->x2, ws->z2, ws->y2);
-	glVertex3f(ws->x2, ws->z1, ws->y2);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+	gl_Batch.Vertex(ws->x1, ws->z1, ws->y1);
+	gl_Batch.Vertex(ws->x1, ws->z2, ws->y1);
+	gl_Batch.Vertex(ws->x2, ws->z2, ws->y2);
+	gl_Batch.Vertex(ws->x2, ws->z1, ws->y2);
+	gl_Batch.EndPrimitive();
 
 	// restore old stencil op.
-	glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
-	glStencilFunc(GL_EQUAL,recursion,~0);
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+	gl_State.StencilFunc(GL_EQUAL, recursion);
 	gl_RenderState.EnableTexture(true);
-	glColorMask(1,1,1,1);
-	glEnable(GL_DEPTH_TEST);
-	glDepthMask(true);
+	gl_State.ColorMask(true);
+	gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.DepthMask(true);
 }
 
 //==========================================================================
@@ -1265,7 +1472,7 @@ void FDrawInfo::DrawFloodedPlane(wallseg * ws, float planez, sector_t * sec, boo
 
 	bool pushed = gl_SetPlaneTextureRotation(&plane, gltexture);
 
-	glBegin(GL_TRIANGLE_FAN);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 	float prj_fac1 = (planez-fviewz)/(ws->z1-fviewz);
 	float prj_fac2 = (planez-fviewz)/(ws->z2-fviewz);
 
@@ -1281,24 +1488,24 @@ void FDrawInfo::DrawFloodedPlane(wallseg * ws, float planez, sector_t * sec, boo
 	float px4 = fviewx + prj_fac1 * (ws->x2-fviewx);
 	float py4 = fviewy + prj_fac1 * (ws->y2-fviewy);
 
-	glTexCoord2f(px1 / 64, -py1 / 64);
-	glVertex3f(px1, planez, py1);
+	gl_Batch.TexCoord(px1 / 64, -py1 / 64);
+	gl_Batch.Vertex(px1, planez, py1);
 
-	glTexCoord2f(px2 / 64, -py2 / 64);
-	glVertex3f(px2, planez, py2);
+	gl_Batch.TexCoord(px2 / 64, -py2 / 64);
+	gl_Batch.Vertex(px2, planez, py2);
 
-	glTexCoord2f(px3 / 64, -py3 / 64);
-	glVertex3f(px3, planez, py3);
+	gl_Batch.TexCoord(px3 / 64, -py3 / 64);
+	gl_Batch.Vertex(px3, planez, py3);
 
-	glTexCoord2f(px4 / 64, -py4 / 64);
-	glVertex3f(px4, planez, py4);
+	gl_Batch.TexCoord(px4 / 64, -py4 / 64);
+	gl_Batch.Vertex(px4, planez, py4);
 
-	glEnd();
+	gl_Batch.EndPrimitive();
 
 	if (pushed)
 	{
-		glPopMatrix();
-		glMatrixMode(GL_MODELVIEW);
+		gl_State.PopMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
 	}
 }
 

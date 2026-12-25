@@ -47,6 +47,7 @@
 #include "gl/system/gl_interface.h"
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/data/gl_data.h"
 #include "gl/dynlights/gl_dynlight.h"
@@ -59,6 +60,8 @@
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_templates.h"
+#include "gl/vulkan/vk_renderer.h"
+#include "gl/scene/gl_levelcache.h"
 
 EXTERN_CVAR(Bool, gl_seamless)
 
@@ -236,6 +239,17 @@ void GLWall::SetupLights()
 // (opaque ones, because static primitives are drawn after the others with the same state)
 static bool StaticWallPass;
 
+static unsigned int StaticWallId(const seg_t *seg, int type, int textured)
+{
+	const unsigned int side = seg->sidedef == seg->linedef->sidedef[0] ? 0 : 1;
+	return ((unsigned int)((seg->linedef - lines) * 2 + side) << 7 | type << 2 | (textured & 3)) + 1;
+}
+
+void GLWall::PrefetchSlot() const
+{
+	if (seg != NULL && seg->linedef != NULL && seg->sidedef != NULL) gl_Batch.PrefetchStatic(StaticWallId(seg, type, 3));
+}
+
 void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, const Plane *lightplane)
 {
 	texcoord tcs[4];
@@ -263,6 +277,7 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 	const bool staticwall = StaticWallPass && light == NULL && seg->linedef != NULL && seg->sidedef != NULL && !(seg->sidedef->Flags & WALLF_POLYOBJ) &&
 		(type == RENDERWALL_TOP || type == RENDERWALL_BOTTOM || type == RENDERWALL_M1S ||
 		 type == RENDERWALL_M2S || type == RENDERWALL_M2SNF || type == RENDERWALL_FFBLOCK);
+	gl_Batch.ForgetStaticWall();
 	if (staticwall)
 	{
 		// Without glow this attribute isn't used, but it would still be whatever the
@@ -312,8 +327,7 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 	{
 		// Same line side, type and pass is the same wall. Each line side makes one
 		// wall per scene (the walk's validcount), whichever of its segs it was found by.
-		const unsigned int side = seg->sidedef == seg->linedef->sidedef[0] ? 0 : 1;
-		gl_Batch.EndStaticPrimitive(((unsigned int)((seg->linedef - lines) * 2 + side) << 7 | type << 2 | (textured & 3)) + 1);
+		gl_Batch.EndStaticPrimitive(StaticWallId(seg, type, textured), cachenumber >= 0);
 	}
 
 	vertexcount+=4;
@@ -369,14 +383,14 @@ void GLWall::RenderFogBoundary()
 			gl_RenderState.EnableTexture(false);
 			gl_RenderState.EnableFog(false);
 			gl_RenderState.AlphaFunc(GL_GREATER,0);
-			glDepthFunc(GL_LEQUAL);
+			gl_State.DepthFunc(GL_LEQUAL);
 			gl_Batch.Color(fc[0],fc[1],fc[2], fogd1);
 			if (glset.lightmode == 8) gl_Batch.LightLevel(1.0); // Korshun.
 
 			flags &= ~GLWF_GLOW;
 			RenderWall(4,fc);
 
-			glDepthFunc(GL_LESS);
+			gl_State.DepthFunc(GL_LESS);
 			gl_RenderState.EnableFog(true);
 			gl_RenderState.AlphaFunc(GL_GEQUAL,0.5f);
 			gl_RenderState.EnableTexture(true);
@@ -400,7 +414,12 @@ void GLWall::RenderMirrorSurface()
 	// For the sphere map effect we need a normal of the mirror surface,
 	Vector v(glseg.y2-glseg.y1, 0 ,-glseg.x2+glseg.x1);
 	v.Normalize();
-	glNormal3fv(&v[0]);
+	if (gl.vulkan)
+	{
+		for (int i = 0; i < 3; i++) vk->mParams.texgennormal[i] = v[i];
+		vk->mParams.texgennormal[3] = 1.f;
+	}
+	else glNormal3fv(&v[0]);
 
 	// Use sphere mapping for this
 	gl_RenderState.SetEffect(EFF_SPHEREMAP);
@@ -408,7 +427,7 @@ void GLWall::RenderMirrorSurface()
 	gl_SetColor(lightlevel, 0, &Colormap ,0.1f);
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA,GL_ONE);
 	gl_RenderState.AlphaFunc(GL_GREATER,0);
-	glDepthFunc(GL_LEQUAL);
+	gl_State.DepthFunc(GL_LEQUAL);
 	gl_SetFog(lightlevel, getExtraLight(), &Colormap, true);
 
 	FMaterial * pat=FMaterial::ValidateTexture(GLRenderer->mirrortexture);
@@ -419,23 +438,24 @@ void GLWall::RenderMirrorSurface()
 	RenderWall(0,NULL);
 
 	gl_RenderState.SetEffect(EFF_NONE);
+	if (gl.vulkan) vk->mParams.texgennormal[3] = 0;
 
 	// Restore the defaults for the translucent pass
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	gl_RenderState.AlphaFunc(GL_GEQUAL,0.5f*gl_mask_sprite_threshold);
-	glDepthFunc(GL_LESS);
+	gl_State.DepthFunc(GL_LESS);
 
 	// This is drawn in the translucent pass which is done after the decal pass
 	// As a result the decals have to be drawn here.
 	if (seg->sidedef->AttachedDecals)
 	{
-		glEnable(GL_POLYGON_OFFSET_FILL);
-		glPolygonOffset(-1.0f, -128.0f);
-		glDepthMask(false);
+		gl_State.Enable(GL_POLYGON_OFFSET_FILL);
+		gl_State.PolygonOffset(-1.0f, -128.0f);
+		gl_State.DepthMask(false);
 		DoDrawDecals();
-		glDepthMask(true);
-		glPolygonOffset(0.0f, 0.0f);
-		glDisable(GL_POLYGON_OFFSET_FILL);
+		gl_State.DepthMask(true);
+		gl_State.PolygonOffset(0.0f, 0.0f);
+		gl_State.Disable(GL_POLYGON_OFFSET_FILL);
 		gl_RenderState.SetTextureMode(TM_MODULATE);
 		gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	}
@@ -517,8 +537,8 @@ void GLWall::Draw(int pass)
 		if (pass != GLPASS_DECALS)
 		{
 			gl_Batch.Flush();
-			glEnable(GL_POLYGON_OFFSET_FILL);
-			glPolygonOffset(-1.0f, -128.0f);
+			gl_State.Enable(GL_POLYGON_OFFSET_FILL);
+			gl_State.PolygonOffset(-1.0f, -128.0f);
 		}
 	}
 
@@ -539,6 +559,7 @@ void GLWall::Draw(int pass)
 		gl_RenderState.EnableGlow(!!(flags & GLWF_GLOW));
 		gltexture->Bind(Colormap.colormap, flags, 0);
 		RenderWall(3, NULL);
+		if (cachenumber >= 0) gl_LevelCache.StoreWall(this);
 		gl_RenderState.EnableGlow(false);
 		gl_RenderState.EnableLight(false);
 		if (pass == GLPASS_ALL) gl_Batch.LightIndex(-1.f);
@@ -633,8 +654,8 @@ void GLWall::Draw(int pass)
 		if (pass!=GLPASS_DECALS)
 		{
 			gl_Batch.Flush();
-			glDisable(GL_POLYGON_OFFSET_FILL);
-			glPolygonOffset(0, 0);
+			gl_State.Disable(GL_POLYGON_OFFSET_FILL);
+			gl_State.PolygonOffset(0, 0);
 		}
 	}
 }

@@ -77,6 +77,7 @@
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/renderer/gl_batch.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/textures/gl_material.h"
 #include "gl/textures/gl_hwtexture.h"
 #include "gl/textures/gl_spriteatlas.h"
@@ -189,16 +190,14 @@ unsigned char *FSpriteAtlas::CreateBuffer(FGLTexture *tex, int translation, int 
 
 unsigned int FSpriteAtlas::CreatePageTexture()
 {
-	unsigned int texture = 0;
-	glGenTextures(1, &texture);
+	const unsigned int texture = gl_State.GenTexture();
 	FHardwareTexture::BindRaw(0, texture);
-	glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, false);
-	glTexImage2D(GL_TEXTURE_2D, 0, mFormat, mPageSize, mPageSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl_State.TexImage(mFormat, mPageSize, mPageSize, false, NULL);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	// Sprite textures have no mipmaps, so this is what FHardwareTexture uses for them.
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mFilter);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mFilter);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, mFilter);
+	gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, mFilter);
 	return texture;
 }
 
@@ -230,8 +229,7 @@ void FSpriteAtlas::Upload(unsigned int texture, int x, int y, const unsigned cha
 	}
 
 	FHardwareTexture::BindRaw(0, texture);
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-	glTexSubImage2D(GL_TEXTURE_2D, 0, x - BORDER, y - BORDER, bw, bh, GL_RGBA, GL_UNSIGNED_BYTE, &data[0]);
+	gl_State.TexSubImage(x - BORDER, y - BORDER, bw, bh, &data[0]);
 }
 
 //==========================================================================
@@ -444,6 +442,25 @@ bool FSpriteAtlas::GetBright(FGLTexture *tex, int translation, FGLTexture *brigh
 //
 //
 //==========================================================================
+
+bool FSpriteAtlas::Find(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry) const
+{
+	if (mResetPending) return false;
+	int index;
+	if (translation == 0)
+	{
+		if (tex->mAtlasGen != mGeneration) return false;
+		index = tex->mAtlasIndex;
+	}
+	else
+	{
+		auto it = mTranslated.find(FKey{ tex, translation });
+		if (it == mTranslated.end()) return false;
+		index = it->second;
+	}
+	entry = mEntries[index];
+	return entry.page >= 0;
+}
 
 void FSpriteAtlas::Bind(int page, bool bright)
 {

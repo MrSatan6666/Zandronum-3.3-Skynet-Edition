@@ -11,12 +11,14 @@
 #include "i_input.h"
 #include "i_system.h"
 #include "doomstat.h"
+#include "m_argv.h"
 #include "v_text.h"
 //#include "gl_defs.h"
 
 #include "gl/renderer/gl_renderer.h"
 #include "gl/system/gl_framebuffer.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/vulkan/vk_renderer.h"
 #include "gl/utility/gl_templates.h"
 
 void gl_CalculateCPUSpeed();
@@ -33,6 +35,7 @@ CVAR(Bool, gl_debug, false, 0)
 CVAR(Bool, gl_quadbufferedstereo, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
 EXTERN_CVAR(Int, vid_refreshrate)
+EXTERN_CVAR(Bool, gl_finishbeforeswap)
 
 //==========================================================================
 //
@@ -40,7 +43,7 @@ EXTERN_CVAR(Int, vid_refreshrate)
 //
 //==========================================================================
 
-Win32GLVideo::Win32GLVideo(int parm) : m_Modes(NULL), m_IsFullscreen(false)
+Win32GLVideo::Win32GLVideo(int parm) : m_Modes(NULL), m_IsFullscreen(false), m_hDC(NULL), m_hRC(NULL)
 {
 	#ifdef _WIN32
 		 if (CPU.bRDTSC) gl_CalculateCPUSpeed();
@@ -785,8 +788,10 @@ void Win32GLVideo::Shutdown()
 	{
 		wglMakeCurrent(0, 0);
 		wglDeleteContext(m_hRC);
+		m_hRC = 0;
 	}
 	if (m_hDC) ReleaseDC(m_Window, m_hDC);
+	m_hDC = 0;
 }
 
 //==========================================================================
@@ -902,13 +907,20 @@ Win32GLFrameBuffer::Win32GLFrameBuffer(void *hMonitor, int width, int height, in
 		I_RestoreWindowedPos();
 	}
 
-	if (!static_cast<Win32GLVideo *>(Video)->InitHardware(Window, false, localmultisample))
+	static bool usevulkan = vid_renderer == 2 || Args->CheckParm("-vulkan");
+	vsyncfunc = NULL;
+	gl.vulkan = usevulkan && FVulkanRenderer::Create(Window, width, GetTrueHeight(), !!Args->CheckParm("-vkdebug"));
+	usevulkan = gl.vulkan;
+	if (!gl.vulkan)
 	{
-		vid_renderer = 0;
-		return;
-	}
+		if (!static_cast<Win32GLVideo *>(Video)->InitHardware(Window, false, localmultisample))
+		{
+			vid_renderer = 0;
+			return;
+		}
 
-	vsyncfunc = (PFNWGLSWAPINTERVALEXTPROC)wglGetProcAddress("wglSwapIntervalEXT");
+		vsyncfunc = (PFNWGLSWAPINTERVALEXTPROC)wglGetProcAddress("wglSwapIntervalEXT");
+	}
 
 	HDC hDC = GetDC(Window);
 	m_supportsGamma = !!GetDeviceGammaRamp(hDC, (void *)m_origGamma);
@@ -939,6 +951,7 @@ Win32GLFrameBuffer::~Win32GLFrameBuffer()
 	SetWindowPos(Window, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 	I_GetEvent();
 
+	FVulkanRenderer::Destroy();
 	static_cast<Win32GLVideo *>(Video)->Shutdown();
 }
 
@@ -1058,7 +1071,8 @@ void Win32GLFrameBuffer::ReleaseResources ()
 
 void Win32GLFrameBuffer::SetVSync (bool vsync)
 {
-	if (vsyncfunc != NULL) vsyncfunc(vsync);
+	if (gl.vulkan) vk->SetVSync(vsync);
+	else if (vsyncfunc != NULL) vsyncfunc(vsync);
 }
 
 void Win32GLFrameBuffer::SwapBuffers()
@@ -1068,7 +1082,8 @@ void Win32GLFrameBuffer::SwapBuffers()
 	{
 		WaitForSingleObject(FPSLimitEvent, 1000);
 	}
-	::SwapBuffers(static_cast<Win32GLVideo *>(Video)->m_hDC);
+	if (gl.vulkan) vk->Present(gl_finishbeforeswap);
+	else ::SwapBuffers(static_cast<Win32GLVideo *>(Video)->m_hDC);
 }
 
 //==========================================================================

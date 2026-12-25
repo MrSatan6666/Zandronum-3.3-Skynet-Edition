@@ -51,10 +51,14 @@
 #include "gl/data/gl_vertexbuffer.h"
 #include "gl/scene/gl_clipper.h"
 #include "gl/scene/gl_portal.h"
+#include "gl/scene/gl_spritecache.h"
+#include "gl/scene/gl_levelcache.h"
 #include "gl/scene/gl_wall.h"
+#include "gl/system/gl_cvars.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/system/gl_interface.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/renderer/gl_batch.h"
 #include "c_dispatch.h"
@@ -342,6 +346,23 @@ enum
 };
 
 thread_local bool gl_insetuphelper;	// this thread is a helper thread
+thread_local bool gl_madeshared;	// see FLevelCache
+thread_local bool gl_setupretry;
+
+static void MakeWall(subsector_t *sub, seg_t *seg, sector_t *front, sector_t *back, bool cacheable)
+{
+	GLWall wall;
+	wall.sub = sub;
+	const bool recording = gl_LevelCache.BeginWall(cacheable ? seg : NULL);
+	wall.Process(seg, front, back);
+	if (recording && !gl_setupretry) gl_LevelCache.EndWall();
+}
+
+// [Karto] Only if the wall is made with the real sectors.
+static inline bool CanCacheWall(const seg_t *seg, const sector_t *front, const sector_t *back)
+{
+	return !(seg->sidedef->Flags & WALLF_POLYOBJ) && front == seg->frontsector && (back == NULL || back == seg->backsector);
+}
 
 static int WalkCores();
 static int WalkThreadCount();
@@ -387,6 +408,7 @@ struct FSetupJob
 	sector_t *front;
 	sector_t *back;
 	void *data;			// seg_t or FPortal
+	int side;			// [Karto] for the level cache, -1 if it can't be in there
 };
 
 static inline void SetupPause()
@@ -557,6 +579,8 @@ class FSetupThread
 	{
 		GLWall wall;
 		int list;
+		int piece;			// [Karto] in the level cache, instead of the wall
+		bool lights;
 	};
 
 	struct FSpriteRecord
@@ -658,6 +682,7 @@ class FSetupThread
 		unsigned numchunks;
 		FChunkResult *chunks;
 		std::atomic<unsigned> next;		// the next chunk for the helpers
+		bool lights;			// [Karto] the helpers also work out the dynamic light on its sprites
 	};
 
 	struct FHelper : public FSetupSink
@@ -686,6 +711,15 @@ class FSetupThread
 			FWallRecord &r = mWalls.Add();
 			r.wall = *wall;
 			r.list = list;
+			r.piece = -1;
+		}
+
+		virtual void AddPiece(int piece, bool lights, int list)
+		{
+			FWallRecord &r = mWalls.Add();
+			r.list = list;
+			r.piece = piece;
+			r.lights = lights;
 		}
 
 		virtual void AddSprite(GLSprite *sprite, int list)
@@ -710,6 +744,7 @@ class FSetupThread
 	std::atomic<bool> mHelperStop;
 	std::atomic<int> mHelpersActive;
 	std::atomic<FSpriteSplit *> mActiveSplit;	// the newest split sprite job
+	std::atomic<bool> mLightsListed;	// [Karto] only one split job per scene can list lights, the others would move the lists
 	char mPad6[64];
 	std::mutex mHelperMutex;
 	std::condition_variable mHelperWake;
@@ -717,8 +752,11 @@ class FSetupThread
 
 	static bool HelperCanDo(const FSetupJob &job)
 	{
-		if (job.type == FSetupJob::Sprites) return true;
-		return job.type == FSetupJob::Wall && !(((seg_t *)job.data)->sidedef->Flags & WALLF_POLYOBJ);
+		if (job.type == FSetupJob::Sprites) return job.frontfake || !gl_SpriteCache.HasSector(job.sub->sector);
+		if (job.type != FSetupJob::Wall) return false;
+		seg_t *seg = (seg_t *)job.data;
+		if (job.side >= 0) return !gl_LevelCache.HasWall(seg, job.side);
+		return !(seg->sidedef->Flags & WALLF_POLYOBJ);
 	}
 
 	// The front sector of a job, made with the given buffers
@@ -734,6 +772,7 @@ class FSetupThread
 	{
 		r.helper = (unsigned short)h->mIndex;
 		r.start = h->mWalls.mCount;
+		gl_setupretry = false;
 		try
 		{
 			sector_t *front = JobFront(job, h->mContext);
@@ -746,11 +785,10 @@ class FSetupThread
 			case FSetupJob::BackDirect:	back = job.back; break;
 			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &h->mContext.backbuf, (area_t)job.backarea, true); break;
 			}
-			GLWall wall;
-			wall.sub = job.sub;
-			wall.Process((seg_t *)job.data, front, back);
+			MakeWall(job.sub, (seg_t *)job.data, front, back, job.side >= 0);
+			if (gl_setupretry) h->mWalls.mCount = r.start;
 			r.count = h->mWalls.mCount - r.start;
-			r.state.store(RESULT_KEPT, std::memory_order_release);
+			r.state.store(gl_setupretry ? RESULT_RETRY : RESULT_KEPT, std::memory_order_release);
 		}
 		catch (...)
 		{
@@ -796,6 +834,14 @@ class FSetupThread
 		const unsigned first = c * SPRITECHUNK;
 		const unsigned last = MIN(first + SPRITECHUNK, sp->numthings);
 		const bool kept = HelperSprites(h, *sp->job, sp->things, first, last, cr.start, cr.count);
+		if (kept && sp->lights)
+		{
+			for (unsigned i = 0; i < cr.count; i++)
+			{
+				const GLSprite &sprite = h->mSprites.Get(cr.start + i).sprite;
+				if (sprite.actor != NULL && !sprite.fullbright) gl_PrepareSpriteLight(sprite.actor, sprite.Colormap.colormap);
+			}
+		}
 		cr.state.store(kept ? RESULT_KEPT : RESULT_RETRY, std::memory_order_release);
 		return true;
 	}
@@ -829,6 +875,11 @@ class FSetupThread
 		{
 			new (&sp->chunks[c]) FChunkResult;
 			sp->chunks[c].state.store(RESULT_FREE, std::memory_order_relaxed);
+		}
+		sp->lights = gl_light_sprites && gl_lights && GLRenderer->mLightCount && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP && !mLightsListed.exchange(true);
+		if (sp->lights)
+		{
+			for (unsigned k = 0; k < n; k++) gl_ListSpriteLights(sp->things[k]->subsector);
 		}
 		sp->next.store(0, std::memory_order_relaxed);
 		r.split = sp;
@@ -959,7 +1010,8 @@ class FSetupThread
 		for (unsigned i = 0; i < count; i++)
 		{
 			FWallRecord &rec = h->mWalls.Get(start + i);
-			gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+			if (rec.piece < 0) gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+			else gl_drawinfo->drawlists[rec.list].drawitems.Push(GLDrawItem(rec.lights ? GLDIT_LITPIECE : GLDIT_PIECE, rec.piece));
 		}
 	}
 
@@ -986,6 +1038,8 @@ class FSetupThread
 	bool TakeHelperJob(const FSetupJob &job, FContext &ctx, FJobResult &r)
 	{
 		if (!HelperCanDo(job)) return false;
+		// [Karto] Lets the next frame take them from the cache; this one still has to make them.
+		if (job.type == FSetupJob::Sprites && !job.frontfake) gl_SpriteCache.AddSector(job.front, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks);
 		unsigned s = r.state.load(std::memory_order_acquire);
 		if (s == RESULT_FREE && r.state.compare_exchange_strong(s, RESULT_BUSY, std::memory_order_acq_rel)) return false;
 		if (s == RESULT_BUSY) s = WaitResult(r.state);
@@ -1000,6 +1054,7 @@ class FSetupThread
 		// RESULT_SPLIT: the chunks go in in order. One that no helper has
 		// started yet is made here.
 		FSpriteSplit *sp = r.split;
+		if (!job.frontfake) gl_SpriteCache.ListThings(job.front, sp->things, sp->numthings);
 		sector_t *front = NULL;
 		for (unsigned c = 0; c < sp->numchunks; c++)
 		{
@@ -1031,6 +1086,7 @@ class FSetupThread
 		mHelperCount = MIN(n, mNumHelpers);
 		for (int s = 0; s < mNumStreams; s++) mStreams[s].mHelperCursor.store(0, std::memory_order_relaxed);
 		mActiveSplit.store(NULL, std::memory_order_relaxed);
+		mLightsListed.store(false, std::memory_order_relaxed);
 		mHelperStop.store(false);
 		mHelpersOn = true;
 		mHelperScene.fetch_add(1, std::memory_order_acq_rel);
@@ -1112,17 +1168,18 @@ class FSetupThread
 			case FSetupJob::BackDirect:	back = job.back; break;
 			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &ctx.backbuf, (area_t)job.backarea, true); break;
 			}
-			GLWall wall;
-			wall.sub = job.sub;
-			wall.Process((seg_t *)job.data, front, back);
+			seg_t *seg = (seg_t *)job.data;
+			if (job.side >= 0 && gl_LevelCache.AddWall(seg, job.side)) break;
+			MakeWall(job.sub, seg, front, back, job.side >= 0);
 			break;
 		}
 
 		case FSetupJob::Flats:
-			GLRenderer->ProcessSector(front);
+			if (!gl_LevelCache.AddFlats(front)) GLRenderer->ProcessSector(front);
 			break;
 
 		case FSetupJob::Sprites:
+			if (gl_SpriteCache.AddSector(front, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks)) break;
 			for (AActor * thing = job.sub->sector->thinglist; thing; thing = thing->snext)
 			{
 				GLRenderer->ProcessSprite(thing, front);
@@ -1156,6 +1213,11 @@ class FSetupThread
 				{
 					do
 					{
+						if (done + 8 < count)
+						{
+							const FSetupJob &next = st.Job(done + 8);
+							if (next.type == FSetupJob::Wall && next.side >= 0) gl_LevelCache.Prefetch(next.side);
+						}
 						Run(st.Job(done), ctx, st, done);
 						done++;
 					}
@@ -1414,6 +1476,7 @@ static FSetupThread *SetupThread;
 static bool setupthreaded;	// the jobs of the current scene go to the setup thread
 static bool setupcandidate;	// the current scene can switch to the setup thread
 static int inlinewalls;		// walls made by the walk itself in the current scene
+static int inlinethings;	// the same for things, up to SETUP_STARTTHINGS
 
 // Small scenes (most portal scenes, small rooms) are faster without the
 // thread, so every scene starts without it. When a scene has had this many
@@ -1422,8 +1485,15 @@ static int inlinewalls;		// walls made by the walk itself in the current scene
 enum
 {
 	SETUP_WAKEWALLS = 64,
-	SETUP_STARTWALLS = 192
+	SETUP_STARTWALLS = 192,
+	SETUP_STARTTHINGS = 256
 };
+
+static inline void StartSetupThread()
+{
+	SetupThread->BeginScene();
+	setupthreaded = true;
+}
 
 static inline void CheckSetupThread()
 {
@@ -1431,11 +1501,17 @@ static inline void CheckSetupThread()
 	{
 		++inlinewalls;
 		if (inlinewalls == SETUP_WAKEWALLS) SetupThread->PreWake();
-		else if (inlinewalls == SETUP_STARTWALLS)
-		{
-			SetupThread->BeginScene();
-			setupthreaded = true;
-		}
+		else if (inlinewalls == SETUP_STARTWALLS) StartSetupThread();
+	}
+}
+
+// [Karto] An open map can have few walls but thousands of monsters.
+static inline void CheckSetupThread(sector_t *sector)
+{
+	if (setupcandidate && !setupthreaded && !gl_SpriteCache.HasSector(sector))
+	{
+		for (AActor *thing = sector->thinglist; thing && inlinethings < SETUP_STARTTHINGS; thing = thing->snext) ++inlinethings;
+		if (inlinethings >= SETUP_STARTTHINGS) StartSetupThread();
 	}
 }
 
@@ -1577,13 +1653,13 @@ static void AddLine (FWalker &w, seg_t *seg)
 					job.backtype = backsector == seg->backsector ? FSetupJob::BackDirect : FSetupJob::BackFake;
 					job.backarea = (BYTE)in_area;
 				}
+				job.side = CanCacheWall(seg, w.sector, backsector) ? FLevelCache::SideIndex(seg) : -1;
 				SetupThread->Publish(w.stream);
 			}
 			else
 			{
-				GLWall wall;
-				wall.sub = w.sub;
-				wall.Process(seg, w.sector, backsector);
+				const bool cacheable = CanCacheWall(seg, w.sector, backsector);
+				if (!cacheable || !gl_LevelCache.AddWall(seg, FLevelCache::SideIndex(seg))) MakeWall(w.sub, seg, w.sector, backsector, cacheable);
 			}
 			if (w.parallel) w.lines++;
 			else rendered_lines++;
@@ -1730,12 +1806,13 @@ static inline void RenderThings(FWalker &w, subsector_t * sub, sector_t * sector
 	sector_t * sec=sub->sector;
 	if (sec->thinglist != NULL)
 	{
+		if (!w.parallel) CheckSetupThread(sec);
 		if (WalkThreaded(w))
 		{
 			SetupThread->NewJob(w.stream, FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
 			SetupThread->Publish(w.stream);
 		}
-		else
+		else if (!gl_SpriteCache.AddSector(sector, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks))
 		{
 			// Handle all things in sector.
 			for (AActor * thing = sec->thinglist; thing; thing = thing->snext)
@@ -1910,7 +1987,7 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 					}
 					else
 					{
-						GLRenderer->ProcessSector(fakesector);
+						if (!gl_LevelCache.AddFlats(fakesector)) GLRenderer->ProcessSector(fakesector);
 					}
 					WALKUNCLOCK(w, SetupFlat);
 				}
@@ -1974,8 +2051,7 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 //   the view that cut the box has moved further out over the box since then.
 //   If the near plane cut the box, only its back was tested, so the result
 //   is not used at all.
-// - Results are read when the card has them. The renderer waits at most
-//   OCC_WAIT_US for the last frame's results.
+// - Results are read when the card has them.
 // - Regions with polyobjects, 3D floors or sector portals are never skipped.
 // - Only the main view uses it, not portals, mirrors or camera textures.
 //
@@ -1998,7 +2074,6 @@ namespace
 		OCC_RETEST = 4,				// frames
 		OCC_POOLS = 4,				// frames whose queries can be on the way at the same time
 		OCC_MIN_SUBSECTORS = 256,	// smaller maps don't need it
-		OCC_WAIT_US = 500,			// longest wait for the last frame's results
 	};
 	const double OCC_MOVE = 64;		// units
 	const double OCC_JUMP = 32;		// a move of more than this in one frame is a jump
@@ -2070,7 +2145,6 @@ namespace
 		unsigned long long polykey;	// of the polyobjects' positions
 		bool changed;				// view or level moved since the last walk
 		int lastchange;				// frame when that last happened
-		int latestreak;				// frames in a row in which the last frame's results were late
 		unsigned int readyframes, resultframes;	// for gl_occlusion_info
 		int scantic;				// gametic when the sectors were last looked at
 		bool planesmoved;			// result of that
@@ -2318,9 +2392,7 @@ static unsigned long long Occ_PolyKey()
 static bool Occ_PoolReady(FOccPool &pool)
 {
 	// The card works through them in order, so if the last one is done, all are.
-	GLuint avail = 0;
-	glGetQueryObjectuiv(pool.queries[pool.issued.Size() - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
-	return avail != 0;
+	return gl_State.QueryReady(pool.queries[pool.issued.Size() - 1]);
 }
 
 static void Occ_ApplyPool(FOccPool &pool, bool wait)
@@ -2331,8 +2403,7 @@ static void Occ_ApplyPool(FOccPool &pool, bool wait)
 	for (unsigned int i = 0; i < n; i++)
 	{
 		const FOccQuery &q = pool.issued[i];
-		GLuint samples = 1;
-		glGetQueryObjectuiv(pool.queries[i], GL_QUERY_RESULT, &samples);
+		const unsigned int samples = gl_State.GetQuery(pool.queries[i]);
 		if (q.region >= (int)Occ.regions.Size()) continue;
 		FOccRegion &reg = Occ.regions[q.region];
 		if (pool.frame < reg.resultframe) continue;
@@ -2353,21 +2424,12 @@ static void Occ_ReadResults()
 {
 	// While the view moves, only the last frame's results are used. They
 	// were sent to the card in the middle of that frame, so they are normally
-	// done by now. If the card is that far behind, wait for them a little.
-	// If they keep being late, don't wait anymore, but try again now and then.
+	// done by now.
+	// [Karto] Late results are not waited for: the wait took longer than what they saved.
 	FOccPool &last = Occ.pools[(Occ.frame + OCC_POOLS - 1) % OCC_POOLS];
 	if (last.issued.Size() > 0)
 	{
-		bool ready = Occ_PoolReady(last);
-		if (!ready && (Occ.latestreak < 8 || (Occ.frame & 63) == 0))
-		{
-			const auto start = std::chrono::steady_clock::now();
-			while (!(ready = Occ_PoolReady(last)) && std::chrono::steady_clock::now() - start < std::chrono::microseconds(OCC_WAIT_US))
-			{
-			}
-		}
-		Occ.latestreak = ready ? 0 : Occ.latestreak + 1;
-		Occ.readyframes += ready;
+		Occ.readyframes += Occ_PoolReady(last);
 		Occ.resultframes++;
 	}
 	for (int k = 1; k <= OCC_POOLS; k++)
@@ -2393,8 +2455,8 @@ static void Occ_ReadResults()
 static void Occ_GetViewMatrix(float *m)
 {
 	float mv[16], pr[16];
-	glGetFloatv(GL_MODELVIEW_MATRIX, mv);
-	glGetFloatv(GL_PROJECTION_MATRIX, pr);
+	gl_State.GetMatrix(GL_MODELVIEW, mv);
+	gl_State.GetMatrix(GL_PROJECTION, pr);
 	for (int c = 0; c < 4; c++)
 	{
 		for (int r = 0; r < 4; r++)
@@ -2661,9 +2723,7 @@ void gl_OcclusionQueries()
 	pool.frame = Occ.frame;
 	if (pool.queries.Size() < Occ.queue.Size())
 	{
-		const unsigned int old = pool.queries.Size();
-		pool.queries.Resize(Occ.queue.Size());
-		glGenQueries(Occ.queue.Size() - old, &pool.queries[old]);
+		while (pool.queries.Size() < Occ.queue.Size()) pool.queries.Push(gl_State.GenQuery());
 	}
 
 	// The view, to find out which edges of it cut the boxes
@@ -2679,24 +2739,25 @@ void gl_OcclusionQueries()
 	gl_RenderState.EnableFog(false);
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
-	GLint depthfunc;
-	GLboolean depthmask;
-	glGetIntegerv(GL_DEPTH_FUNC, &depthfunc);
-	glGetBooleanv(GL_DEPTH_WRITEMASK, &depthmask);
-	const bool stencil = !!glIsEnabled(GL_STENCIL_TEST);
-	const bool cull = !!glIsEnabled(GL_CULL_FACE);
-	const bool depthtest = !!glIsEnabled(GL_DEPTH_TEST);
-	if (stencil) glDisable(GL_STENCIL_TEST);
-	if (cull) glDisable(GL_CULL_FACE);
-	if (!depthtest) glEnable(GL_DEPTH_TEST);
-	glColorMask(0, 0, 0, 0);
-	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_LEQUAL);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-	glDisableClientState(GL_COLOR_ARRAY);
-	glEnableClientState(GL_VERTEX_ARRAY);
+	const int depthfunc = gl_State.mDepthFunc;
+	const bool depthmask = gl_State.mDepthMask;
+	const bool stencil = gl_State.IsEnabled(GL_STENCIL_TEST);
+	const bool cull = gl_State.IsEnabled(GL_CULL_FACE);
+	const bool depthtest = gl_State.IsEnabled(GL_DEPTH_TEST);
+	if (stencil) gl_State.Disable(GL_STENCIL_TEST);
+	if (cull) gl_State.Disable(GL_CULL_FACE);
+	if (!depthtest) gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.ColorMask(false);
+	gl_State.DepthMask(GL_FALSE);
+	gl_State.DepthFunc(GL_LEQUAL);
+	if (!gl.vulkan)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+		glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+		glDisableClientState(GL_COLOR_ARRAY);
+		glEnableClientState(GL_VERTEX_ARRAY);
+	}
 
 	static const int faces[36] =
 	{
@@ -2748,25 +2809,32 @@ void gl_OcclusionQueries()
 		FOccQuery q = { Occ.queue[i], cut, nearclip, vx, vy, vz, { c[0][0], c[0][1], c[0][2], c[7][0], c[7][1], c[7][2] } };
 		pool.issued.Push(q);
 	}
-	glVertexPointer(3, GL_FLOAT, 0, &verts[0]);
+	if (!gl.vulkan) glVertexPointer(3, GL_FLOAT, 0, &verts[0]);
 	for (unsigned int i = 0; i < Occ.queue.Size(); i++)
 	{
-		glBeginQuery(GL_SAMPLES_PASSED, pool.queries[i]);
-		glDrawArrays(GL_TRIANGLES, i * 36, 36);
-		glEndQuery(GL_SAMPLES_PASSED);
+		gl_State.BeginQuery(pool.queries[i]);
+		if (gl.vulkan)
+		{
+			const float *v = &verts[i * 36 * 3];
+			gl_Batch.BeginPrimitive(GL_TRIANGLES);
+			for (int k = 0; k < 36; k++, v += 3) gl_Batch.Vertex(v[0], v[1], v[2]);
+			gl_Batch.EndPrimitive();
+		}
+		else glDrawArrays(GL_TRIANGLES, i * 36, 36);
+		gl_State.EndQuery(pool.queries[i]);
 	}
 	Occ.tested = Occ.queue.Size();
 	Occ.queue.Clear();
-	glFlush();	// so that the card starts on them now and not only at the end of the frame
+	gl_State.Flush();	// [Karto] so that the card starts on them now and not only at the end of the frame
 
-	glDisableClientState(GL_VERTEX_ARRAY);
+	if (!gl.vulkan) glDisableClientState(GL_VERTEX_ARRAY);
 	GLRenderer->mVBO->BindVBO();	// the rest of the renderer expects it
-	glDepthFunc(depthfunc);
-	glDepthMask(depthmask);
-	glColorMask(1, 1, 1, 1);
-	if (stencil) glEnable(GL_STENCIL_TEST);
-	if (cull) glEnable(GL_CULL_FACE);
-	if (!depthtest) glDisable(GL_DEPTH_TEST);
+	gl_State.DepthFunc(depthfunc);
+	gl_State.DepthMask(depthmask);
+	gl_State.ColorMask(true);
+	if (stencil) gl_State.Enable(GL_STENCIL_TEST);
+	if (cull) gl_State.Enable(GL_CULL_FACE);
+	if (!depthtest) gl_State.Disable(GL_DEPTH_TEST);
 	// As RenderScene leaves them
 	gl_RenderState.EnableTexture(true);
 	gl_RenderState.EnableFog(true);
@@ -2781,6 +2849,18 @@ void gl_ResetOcclusion()
 	Occ.changed = true;
 	Occ.scantic = -1;
 	Occ.viewsector = NULL;
+}
+
+// [Karto] The queries end with the renderer they were made with.
+void gl_ForgetQueries()
+{
+	for (int i = 0; i < OCC_POOLS; i++)
+	{
+		Occ.pools[i].queries.Clear();
+		Occ.pools[i].issued.Clear();
+	}
+	gl_ResetOcclusion();
+	GLPortal::ForgetQuery();
 }
 
 CCMD(gl_occlusion_info)
@@ -3404,7 +3484,7 @@ void gl_RenderBSPNode (void *node)
 
 	setupcandidate = FSetupThread::Usable();
 	setupthreaded = false;
-	inlinewalls = 0;
+	inlinewalls = inlinethings = 0;
 	const area_t startarea = in_area;
 	try
 	{

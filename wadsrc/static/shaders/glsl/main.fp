@@ -45,6 +45,8 @@ uniform sampler2D tex;
 
 #ifdef PREMULTIPLY
 varying vec2 blendparm;
+// [Karto] Added to the blend mode of a sprite that has no brightmap, so that it can be in a draw call with those that have one.
+const float NOBRIGHT = 4.0;
 #endif
 
 vec4 Process(vec4 color);
@@ -292,12 +294,13 @@ void main()
 		// output before it gets to the blender, which has to be done before multiplying.
 		frag = clamp(frag, 0.0, 1.0);
 		if (frag.a < blendparm.x) discard;
-		if (blendparm.y < 1.5)
+		float blendmode = blendparm.y > NOBRIGHT - 0.5 ? blendparm.y - NOBRIGHT : blendparm.y;
+		if (blendmode < 1.5)
 		{
 			frag.rgb *= frag.a;
-			if (blendparm.y > 0.5) frag.a = 0.0;
+			if (blendmode > 0.5) frag.a = 0.0;
 		}
-		else if (blendparm.y < 2.5) frag.a = 1.0;
+		else if (blendmode < 2.5) frag.a = 1.0;
 		else
 		{
 			frag.rgb *= frag.rgb;

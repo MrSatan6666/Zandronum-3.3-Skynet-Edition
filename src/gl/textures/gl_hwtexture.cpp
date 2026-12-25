@@ -50,6 +50,7 @@
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/textures/gl_material.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_batch.h"
 
 
@@ -95,12 +96,13 @@ void FHardwareTexture::LoadImage(unsigned char * buffer,int w, int h, unsigned i
 	int texformat=TexFormat[gl_texture_format];
 	bool deletebuffer=false;
 	bool use_mipmapping = TexFilter[gl_texture_filter].mipmapping;
+	bool genmipmap = false;
 
 	if (alphatexture) texformat=GL_ALPHA8;
 	else if (forcenocompression) texformat = GL_RGBA8;
 	gl_Batch.Flush();
-	if (glTexID==0) glGenTextures(1,&glTexID);
-	glBindTexture(GL_TEXTURE_2D, glTexID);
+	if (glTexID==0) glTexID = gl_State.GenTexture();
+	gl_State.BindTexture(glTexID);
 	lastbound[texunit]=glTexID;
 
 	if (!buffer)
@@ -112,7 +114,6 @@ void FHardwareTexture::LoadImage(unsigned char * buffer,int w, int h, unsigned i
 
 		// The texture must at least be initialized if no data is present.
 		mipmap=false;
-		glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, false);
 		buffer=(unsigned char *)calloc(4,rw * (rh+1));
 		deletebuffer=true;
 		//texheight=-h;	
@@ -122,7 +123,7 @@ void FHardwareTexture::LoadImage(unsigned char * buffer,int w, int h, unsigned i
 		rw = GetTexDimension (w);
 		rh = GetTexDimension (h);
 
-		glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, (mipmap && use_mipmapping && !forcenofiltering));
+		genmipmap = mipmap && use_mipmapping && !forcenofiltering;
 
 		if (rw == w && rh == h)
 		{
@@ -160,38 +161,38 @@ void FHardwareTexture::LoadImage(unsigned char * buffer,int w, int h, unsigned i
 			}
 		}
 	}
-	glTexImage2D(GL_TEXTURE_2D, 0, texformat, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
+	gl_State.TexImage(texformat, rw, rh, genmipmap, buffer);
 
 	if (deletebuffer) free(buffer);
 
 	// When using separate samplers the stuff below is not needed.
 	// if (gl.flags & RFL_SAMPLER_OBJECTS) return;
 
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapparam==GL_CLAMP? GL_CLAMP_TO_EDGE : GL_REPEAT);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapparam==GL_CLAMP? GL_CLAMP_TO_EDGE : GL_REPEAT);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, wrapparam==GL_CLAMP? GL_CLAMP_TO_EDGE : GL_REPEAT);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, wrapparam==GL_CLAMP? GL_CLAMP_TO_EDGE : GL_REPEAT);
 	clampmode = wrapparam==GL_CLAMP? GLT_CLAMPX|GLT_CLAMPY : 0;
 
 	if (forcenofiltering)
 	{
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.f);
+		gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		gl_State.TexParameter(GL_TEXTURE_MAX_ANISOTROPY_EXT, 1);
 	}
 	else
 	{
 		if (mipmap && use_mipmapping)
 		{
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].minfilter);
+			gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].minfilter);
 			if (gl_texture_filter_anisotropic)
 			{
-				glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, gl_texture_filter_anisotropic);
+				gl_State.TexParameter(GL_TEXTURE_MAX_ANISOTROPY_EXT, gl_texture_filter_anisotropic);
 			}
 		}
 		else
 		{
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].magfilter);
+			gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].magfilter);
 		}
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, TexFilter[gl_texture_filter].magfilter);
+		gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, TexFilter[gl_texture_filter].magfilter);
 	}
 }
 
@@ -234,7 +235,7 @@ void FHardwareTexture::DeleteTexture(unsigned int texid)
 			}
 		}
 		gl_Batch.Flush();
-		glDeleteTextures(1, &texid);
+		gl_State.DeleteTexture(texid);
 	}
 }
 
@@ -328,9 +329,9 @@ void FHardwareTexture::BindRaw(int texunit, unsigned int texid)
 	if (lastbound[texunit] == texid) return;
 	gl_Batch.Flush();
 	lastbound[texunit] = texid;
-	if (texunit != 0) glActiveTexture(GL_TEXTURE0+texunit);
-	glBindTexture(GL_TEXTURE_2D, texid);
-	if (texunit != 0) glActiveTexture(GL_TEXTURE0);
+	if (texunit != 0) gl_State.ActiveTexture(texunit);
+	gl_State.BindTexture(texid);
+	if (texunit != 0) gl_State.ActiveTexture(0);
 }
 
 //===========================================================================
@@ -347,9 +348,9 @@ unsigned int FHardwareTexture::Bind(int texunit, int cm,int translation)
 		if (lastbound[texunit]==*pTexID) return *pTexID;
 		gl_Batch.Flush();
 		lastbound[texunit]=*pTexID;
-		if (texunit != 0) glActiveTexture(GL_TEXTURE0+texunit);
-		glBindTexture(GL_TEXTURE_2D, *pTexID);
-		if (texunit != 0) glActiveTexture(GL_TEXTURE0);
+		if (texunit != 0) gl_State.ActiveTexture(texunit);
+		gl_State.BindTexture(*pTexID);
+		if (texunit != 0) gl_State.ActiveTexture(0);
 		return *pTexID;
 	}
 	return 0;
@@ -361,9 +362,9 @@ void FHardwareTexture::Unbind(int texunit)
 	if (lastbound[texunit] != 0)
 	{
 		gl_Batch.Flush();
-		if (texunit != 0) glActiveTexture(GL_TEXTURE0+texunit);
-		glBindTexture(GL_TEXTURE_2D, 0);
-		if (texunit != 0) glActiveTexture(GL_TEXTURE0);
+		if (texunit != 0) gl_State.ActiveTexture(texunit);
+		gl_State.BindTexture(0);
+		if (texunit != 0) gl_State.ActiveTexture(0);
 		lastbound[texunit] = 0;
 	}
 }
@@ -428,9 +429,9 @@ unsigned int FHardwareTexture::CreateTexture(unsigned char * buffer, int w, int 
 
 	unsigned int * pTexID=GetTexID(cm, translation);
 
-	if (texunit != 0) glActiveTexture(GL_TEXTURE0+texunit);
+	if (texunit != 0) gl_State.ActiveTexture(texunit);
 	LoadImage(buffer, w, h, *pTexID, wrap? GL_REPEAT:GL_CLAMP, cm==CM_SHADE, texunit);
-	if (texunit != 0) glActiveTexture(GL_TEXTURE0);
+	if (texunit != 0) gl_State.ActiveTexture(0);
 	return *pTexID;
 }
 

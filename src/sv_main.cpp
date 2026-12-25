@@ -122,6 +122,7 @@
 #include "p_conversation.h"
 #include "p_enemy.h"
 #include "network/packetarchive.h"
+#include "network/servercommands.h"
 #include "p_lnspec.h"
 #include "unlagged.h"
 #include "scoreboard.h"
@@ -176,6 +177,8 @@ static	bool	server_InfoCheat( BYTESTREAM_s* pByteStream );
 static	bool	server_CheckLogin( const ULONG ulClient );
 static	void	server_PrintWithIP( FString message, const NETADDRESS_s &address );
 static	void	server_ForceRenamePlayer( ULONG playerIndex ); // [SB]
+static	void	server_ForgetReconnect( const NETADDRESS_s &address );
+static	void	server_RepeatReconnects( void );
 
 // [RC]
 #ifdef CREATE_PACKET_LOG
@@ -205,6 +208,15 @@ static	TArray<FString>	g_ServerCommandQueue;
 
 // Timer for restarting the map.
 static	LONG			g_lMapRestartTimer;
+
+// Clients that were told to reconnect for a new map, but haven't done so yet.
+struct PendingReconnect
+{
+	NETADDRESS_s	address;
+	unsigned int	lastTime;
+	int				repeatsLeft;
+};
+static	TArray<PendingReconnect>	g_PendingReconnects;
 
 // List of IP addresses that may connect to full servers.
 static	IPList			g_AdminIPList;
@@ -819,6 +831,8 @@ void SERVER_Tick( void )
 
 		// Drop anyone who's been disconnected.
 		SERVER_CheckTimeouts( );
+
+		server_RepeatReconnects( );
 
 		// Send out player's true position, etc.
 		SERVER_WriteCommands( );
@@ -1860,7 +1874,11 @@ void SERVER_DetermineConnectionType( BYTESTREAM_s *pByteStream )
 	{
 		// If the client sends a game command now, he's probably thinking he's still in a game, but isn't. Ignore those.
 		if (( lCommand >= CLC_USERINFO ) && ( lCommand < NUM_CLIENT_COMMANDS ))
+		{
+			if ( lCommand == CLC_QUIT )
+				server_ForgetReconnect( NETWORK_GetFromAddress( ));
 			return;
+		}
 
 		switch ( lCommand )
 		{		
@@ -1939,6 +1957,8 @@ void SERVER_DetermineConnectionType( BYTESTREAM_s *pByteStream )
 			return;
 		}
 	}
+
+	server_ForgetReconnect( NETWORK_GetFromAddress( ));
 
 	// Don't handle connection attempts from clients if we're in intermission.
 	if ( gamestate != GS_LEVEL )
@@ -3836,8 +3856,53 @@ void SERVER_ReconnectNewLevel( const char *pszMapName )
 		// Make sure the commands we sent out get sent right away.
 		SERVER_SendClientPacket( ulIdx, true );
 
+		PendingReconnect pending = { g_aClients[ulIdx].Address, g_GameTime, CLIENT_TIMEOUT };
+		g_PendingReconnects.Push( pending );
+
 		// Disconnect the client.
 		SERVER_DisconnectClient( ulIdx, false, false, LEAVEREASON_RECONNECT );
+	}
+}
+
+//*****************************************************************************
+//
+static void server_ForgetReconnect( const NETADDRESS_s &address )
+{
+	for ( unsigned int i = g_PendingReconnects.Size( ); i-- > 0; )
+	{
+		if ( g_PendingReconnects[i].address.Compare( address ))
+			g_PendingReconnects.Delete( i );
+	}
+}
+
+//*****************************************************************************
+//
+// [Karto] The clients are already disconnected here, so nothing resends a lost packet. One that never hears of the
+// new map stays in the old one, and it stops sending anything after a second, so it can't be answered either.
+//
+static void server_RepeatReconnects( void )
+{
+	for ( unsigned int i = g_PendingReconnects.Size( ); i-- > 0; )
+	{
+		PendingReconnect &pending = g_PendingReconnects[i];
+
+		if ( g_GameTime - pending.lastTime < 1000 )
+			continue;
+
+		ServerCommands::MapNew command;
+		command.SetMapName( level.mapname );
+
+		// This must be unreliable. A client that also misses an earlier packet would hold back a reliable one.
+		NETBUFFER_s buffer;
+		buffer.Init( MAX_UDP_PACKET, BUFFERTYPE_WRITE );
+		buffer.ByteStream.WriteByte( SVC_UNRELIABLEPACKET );
+		command.BuildNetCommand( ).writeCommandToStream( buffer.ByteStream );
+		NETWORK_LaunchPacket( &buffer, pending.address, false );
+		buffer.Free( );
+
+		pending.lastTime = g_GameTime;
+		if ( --pending.repeatsLeft == 0 )
+			g_PendingReconnects.Delete( i );
 	}
 }
 

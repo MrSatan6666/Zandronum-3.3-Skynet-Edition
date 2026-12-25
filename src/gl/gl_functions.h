@@ -29,12 +29,10 @@ bool IsLightmodeValid();
 // [EP] Override gl_light_ambient in the same way as gl_lightmode
 // except there's no equivalent MAPINFO option.
 #define TEMP_CVAR( cvar ) cvar ## _CVAR_value
-#define TEMP_DEFAULT_CVAR( cvar ) cvar ## _CVAR_defaultvalue
 
 #define OVERRIDE_INT_GL_CVAR_IF_NECESSARY( cvar ) \
-	const int TEMP_CVAR( cvar ) = cvar; \
-	const int TEMP_DEFAULT_CVAR( cvar ) = cvar.GetGenericRepDefault( CVAR_Int ).Int; \
-	const int cvar = ( zadmflags & ZADF_FORCE_VIDEO_DEFAULTS ) ? TEMP_DEFAULT_CVAR( cvar ) : TEMP_CVAR( cvar )
+	const FIntCVar &TEMP_CVAR( cvar ) = cvar; \
+	const int cvar = ( zadmflags & ZADF_FORCE_VIDEO_DEFAULTS ) ? TEMP_CVAR( cvar ).GetGenericRepDefault( CVAR_Int ).Int : *TEMP_CVAR( cvar )
 
 void gl_LinkLights();
 void gl_SetActorLights(AActor *);

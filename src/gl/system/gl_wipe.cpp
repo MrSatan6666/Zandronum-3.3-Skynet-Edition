@@ -51,6 +51,8 @@
 
 #include "gl/system/gl_interface.h"
 #include "gl/renderer/gl_renderer.h"
+#include "gl/renderer/gl_pipelinestate.h"
+#include "gl/vulkan/vk_renderer.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/system/gl_framebuffer.h"
 #include "gl/textures/gl_translate.h"
@@ -146,13 +148,13 @@ bool OpenGLFrameBuffer::WipeStartScreen(int type)
 
 	wipestartscreen = new FHardwareTexture(Width, Height, false, false, false, true);
 	wipestartscreen->CreateTexture(NULL, Width, Height, false, 0, CM_DEFAULT);
-	glFinish();
+	if (!gl.vulkan) glFinish();
 	wipestartscreen->Bind(0, CM_DEFAULT);
-	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, Width, Height);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl_State.CopyScreen(Width, Height);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 	return true;
 }
@@ -169,13 +171,13 @@ void OpenGLFrameBuffer::WipeEndScreen()
 {
 	wipeendscreen = new FHardwareTexture(Width, Height, false, false, false, true);
 	wipeendscreen->CreateTexture(NULL, Width, Height, false, 0, CM_DEFAULT);
-	glFlush();
+	gl_State.Flush();
 	wipeendscreen->Bind(0, CM_DEFAULT);
-	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, Width, Height);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl_State.CopyScreen(Width, Height);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	Unlock();
 }
 
@@ -203,11 +205,11 @@ bool OpenGLFrameBuffer::WipeDo(int ticks)
 	
 	gl_RenderState.EnableTexture(true);
 	gl_RenderState.EnableFog(false);
-	glDisable(GL_DEPTH_TEST);
-	glDepthMask(false);
+	gl_State.Disable(GL_DEPTH_TEST);
+	gl_State.DepthMask(false);
 
 	bool done = ScreenWipe->Run(ticks, this);
-	glDepthMask(true);
+	gl_State.DepthMask(true);
 	//DrawLetterbox();
 	return done;
 }
@@ -281,30 +283,30 @@ bool OpenGLFrameBuffer::Wiper_Crossfade::Run(int ticks, OpenGLFrameBuffer *fb)
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
 	fb->wipestartscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, 1.f);
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
 	fb->wipeendscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, clamp(Clock/32.f, 0.f, 1.f));
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, clamp(Clock/32.f, 0.f, 1.f));
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 	gl_RenderState.EnableAlphaTest(true);
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 
@@ -348,17 +350,17 @@ bool OpenGLFrameBuffer::Wiper_Melt::Run(int ticks, OpenGLFrameBuffer *fb)
 	gl_RenderState.SetTextureMode(TM_OPAQUE);
 	gl_RenderState.Apply();
 	fb->wipeendscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, 1.f);
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
 	int i, dy;
 	bool done = false;
@@ -398,17 +400,17 @@ bool OpenGLFrameBuffer::Wiper_Melt::Run(int ticks, OpenGLFrameBuffer *fb)
 					float th = (float)FHardwareTexture::GetTexDimension(fb->Height);
 					rect.bottom = fb->Height - rect.bottom;
 					rect.top = fb->Height - rect.top;
-					glColor4f(1.f, 1.f, 1.f, 1.f);
-					glBegin(GL_TRIANGLE_STRIP);
-					glTexCoord2f(rect.left / tw, rect.top / th);
-					glVertex2i(rect.left, rect.bottom);
-					glTexCoord2f(rect.left / tw, rect.bottom / th);
-					glVertex2i(rect.left, rect.top);
-					glTexCoord2f(rect.right / tw, rect.top / th);
-					glVertex2i(rect.right, rect.bottom);
-					glTexCoord2f(rect.right / tw, rect.bottom / th);
-					glVertex2i(rect.right, rect.top);
-					glEnd();
+					gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+					gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+					gl_Batch.TexCoord(rect.left / tw, rect.top / th);
+					gl_Batch.Vertex(rect.left, rect.bottom);
+					gl_Batch.TexCoord(rect.left / tw, rect.bottom / th);
+					gl_Batch.Vertex(rect.left, rect.top);
+					gl_Batch.TexCoord(rect.right / tw, rect.top / th);
+					gl_Batch.Vertex(rect.right, rect.bottom);
+					gl_Batch.TexCoord(rect.right / tw, rect.bottom / th);
+					gl_Batch.Vertex(rect.right, rect.top);
+					gl_Batch.EndPrimitive();
 				}
 			}
 		}
@@ -452,6 +454,20 @@ OpenGLFrameBuffer::Wiper_Burn::~Wiper_Burn()
 //
 //==========================================================================
 
+static void SetTexCoords(float u1, float v1, float u2, float v2)
+{
+	if (gl.vulkan)
+	{
+		// [Karto] The shader for this takes the second ones from here.
+		gl_Batch.TexCoord(u1, v1);
+		gl_Batch.FogParams(u2, v2, 0);
+		return;
+	}
+	// [Karto] With glTexCoord for the first texture, AMD's driver gets the second one's coordinates wrong.
+	glMultiTexCoord2f(GL_TEXTURE0, u1, v1);
+	glMultiTexCoord2f(GL_TEXTURE1, u2, v2);
+}
+
 bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 {
 	bool done;
@@ -493,65 +509,69 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
 	fb->wipestartscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, 1.f);
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.Apply(true);
-	glActiveTexture(GL_TEXTURE1);
-	glEnable(GL_TEXTURE_2D);
+	if (gl.vulkan) vk->SetShader(FVulkanRenderer::SHADER_BURN);
+	else
+	{
+		gl_State.ActiveTexture(1);
+		glEnable(GL_TEXTURE_2D);
 
-	// mask out the alpha channel of the wipeendscreen.
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_REPLACE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE1);
-	glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
-	glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE); 
-	glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS);
-	glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
+		// mask out the alpha channel of the wipeendscreen.
+		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_REPLACE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE1);
+		glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
+		glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE); 
+		glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS);
+		glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
 
-	glActiveTexture(GL_TEXTURE0);
+		gl_State.ActiveTexture(0);
+	}
 
 	// Burn the new screen on top of it.
-	glColor4f(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
 	fb->wipeendscreen->Bind(1, CM_DEFAULT);
 	//BurnTexture->Bind(0, CM_DEFAULT);
 
 	BurnTexture->CreateTexture(rgb_buffer, WIDTH, HEIGHT, false, 0, CM_DEFAULT);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 
-	glBegin(GL_TRIANGLE_STRIP);
-	glMultiTexCoord2f(GL_TEXTURE0, 0, 0);
-	glMultiTexCoord2f(GL_TEXTURE1, 0, vb);
-	glVertex2i(0, 0);
-	glMultiTexCoord2f(GL_TEXTURE0, 0, 1);
-	glMultiTexCoord2f(GL_TEXTURE1, 0, 0);
-	glVertex2i(0, fb->Height);
-	glMultiTexCoord2f(GL_TEXTURE0, 1, 0);
-	glMultiTexCoord2f(GL_TEXTURE1, ur, vb);
-	glVertex2i(fb->Width, 0);
-	glMultiTexCoord2f(GL_TEXTURE0, 1, 1);
-	glMultiTexCoord2f(GL_TEXTURE1, ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	SetTexCoords(0, 0, 0, vb);
+	gl_Batch.Vertex(0, 0);
+	SetTexCoords(0, 1, 0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	SetTexCoords(1, 0, ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	SetTexCoords(1, 1, ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
-	glActiveTexture(GL_TEXTURE1);
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-	glDisable(GL_TEXTURE_2D);
-	glActiveTexture(GL_TEXTURE0);
+	if (gl.vulkan) vk->SetShader(FVulkanRenderer::SHADER_FIXED);
+	else
+	{
+		gl_State.ActiveTexture(1);
+		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		glDisable(GL_TEXTURE_2D);
+		gl_State.ActiveTexture(0);
+	}
 
 	// The fire may not always stabilize, so the wipe is forced to end
 	// after an arbitrary maximum time.

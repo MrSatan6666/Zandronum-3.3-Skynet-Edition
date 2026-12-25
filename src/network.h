@@ -368,7 +368,10 @@ const char		*NETWORK_GetClassNameFromIdentification( USHORT usActorNetworkIndex 
 const PClass	*NETWORK_GetClassFromIdentification( USHORT usActorNetworkIndex );
 
 // [BB] Returns true if either "NETSTATE_CLIENT" or a client side demo is played.
-bool			NETWORK_InClientMode( );
+extern LONG		g_lNetworkState;
+extern bool		g_bDemoPlaying, g_bDemoPlayingHonest;
+inline LONG		NETWORK_GetState( void ) { return ( g_lNetworkState ); }
+inline bool		NETWORK_InClientMode( ) { return ( g_lNetworkState == NETSTATE_CLIENT ) || g_bDemoPlaying || g_bDemoPlayingHonest; }
 bool			NETWORK_IsConsolePlayerOrNotInClientMode( const player_t *pPlayer );
 bool			NETWORK_IsConsolePlayer( const AActor *pActor );
 bool			NETWORK_IsConsolePlayerOrSpiedByConsolePlayerOrNotInClientMode( const player_t *pPlayer );
@@ -400,7 +403,6 @@ float			NETWORK_AttenuationIntToFloat ( const int iAttenuation );
 
 
 // Access functions.
-LONG			NETWORK_GetState( void );
 void			NETWORK_SetState( LONG lState );
 unsigned		NETWORK_GetZstdDictId( void );
 

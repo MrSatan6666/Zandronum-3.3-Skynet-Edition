@@ -58,6 +58,7 @@
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_geometric.h"
 #include "gl/utility/gl_convert.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 
 // [BB] New #includes. 
@@ -769,7 +770,7 @@ void gl_RenderModel(GLSprite * spr, int cm)
 
 
 	// Setup transformation.
-	glDepthFunc(GL_LEQUAL);
+	gl_State.DepthFunc(GL_LEQUAL);
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.EnableTexture(true);
 	// [BB] In case the model should be rendered translucent, do back face culling.
@@ -777,8 +778,8 @@ void gl_RenderModel(GLSprite * spr, int cm)
 	// TO-DO: Implement proper depth sorting.
 	if (!( spr->actor->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
 	{
-		glEnable(GL_CULL_FACE);
-		glFrontFace(GL_CW);
+		gl_State.Enable(GL_CULL_FACE);
+		gl_State.FrontFace(GL_CW);
 	}
 
 	int translation = 0;
@@ -827,65 +828,65 @@ void gl_RenderModel(GLSprite * spr, int cm)
 		
 	if (gl.shadermodel < 4)
 	{
-		glMatrixMode(GL_MODELVIEW);
-		glPushMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
+		gl_State.PushMatrix();
 	}
 	else
 	{
-		glActiveTexture(GL_TEXTURE7);	// Hijack the otherwise unused seventh texture matrix for the model to world transformation.
-		glMatrixMode(GL_TEXTURE);
-		glLoadIdentity();
+		gl_State.ActiveTexture(7);	// Hijack the otherwise unused seventh texture matrix for the model to world transformation.
+		gl_State.MatrixMode(GL_TEXTURE);
+		gl_State.LoadIdentity();
 	}
 
 	// Model space => World space
-	glTranslatef(spr->x, spr->z, spr->y );	
+	gl_State.Translate(spr->x, spr->z, spr->y );	
 	
 	// Applying model transformations:
 	// 1) Applying actor angle, pitch and roll to the model
 	if ( !(smf->flags & MDL_ALIGNANGLE) )
-		glRotatef(-angle, 0, 1, 0);
+		gl_State.Rotate(-angle, 0, 1, 0);
 	// [BB] Change the angle so that the object is exactly facing the camera in the x/y plane.
 	else
-		glRotatef( -ANGLE_TO_FLOAT ( R_PointToAngle ( spr->actor->x, spr->actor->y ) ), 0, 1, 0);
+		gl_State.Rotate( -ANGLE_TO_FLOAT ( R_PointToAngle ( spr->actor->x, spr->actor->y ) ), 0, 1, 0);
 
 	// [BB] Change the pitch so that the object is vertically facing the camera (only makes sense combined with MDL_ALIGNANGLE).
 	if ( (smf->flags & MDL_ALIGNPITCH) )
 	{
 		const fixed_t distance = R_PointToDist2( spr->actor->x - viewx, spr->actor->y - viewy );
 		const float pitch = RAD2DEG ( atan2( FIXED2FLOAT ( spr->actor->z - viewz ), FIXED2FLOAT ( distance ) ) );
-		glRotatef(pitch, 0, 0, 1);
+		gl_State.Rotate(pitch, 0, 0, 1);
 	}
 	else
-		glRotatef(pitch, 0, 0, 1);
+		gl_State.Rotate(pitch, 0, 0, 1);
 
 	// [BB] Special flag for flat, beam like models.
 	if ( (smf->flags & MDL_ROLLAGAINSTANGLE) )
-		glRotatef( gl_RollAgainstAngleHelper ( spr->actor ), 1, 0, 0);
+		gl_State.Rotate( gl_RollAgainstAngleHelper ( spr->actor ), 1, 0, 0);
 	else
-		glRotatef(-roll, 1, 0, 0);
+		gl_State.Rotate(-roll, 1, 0, 0);
 	
 	// 2) Applying Doomsday like rotation of the weapon pickup models
 	// The rotation angle is based on the elapsed time.
 	
 	if( smf->flags & MDL_ROTATING )
 	{
-		glTranslatef(smf->rotationCenterX, smf->rotationCenterY, smf->rotationCenterZ);
-		glRotatef(rotateOffset, smf->xrotate, smf->yrotate, smf->zrotate);
-		glTranslatef(-smf->rotationCenterX, -smf->rotationCenterY, -smf->rotationCenterZ);
+		gl_State.Translate(smf->rotationCenterX, smf->rotationCenterY, smf->rotationCenterZ);
+		gl_State.Rotate(rotateOffset, smf->xrotate, smf->yrotate, smf->zrotate);
+		gl_State.Translate(-smf->rotationCenterX, -smf->rotationCenterY, -smf->rotationCenterZ);
 	}
 
 	// 3) Scaling model.
-	glScalef(scaleFactorX, scaleFactorZ, scaleFactorY);
+	gl_State.Scale(scaleFactorX, scaleFactorZ, scaleFactorY);
 
 	// 4) Aplying model offsets (model offsets do not depend on model scalings).
-	glTranslatef(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
+	gl_State.Translate(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
 	
 	// 5) Applying model rotations.
-	glRotatef(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
-	glRotatef(smf->pitchoffset, 0, 0, 1);
-	glRotatef(-smf->rolloffset, 1, 0, 0);
+	gl_State.Rotate(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
+	gl_State.Rotate(smf->pitchoffset, 0, 0, 1);
+	gl_State.Rotate(-smf->rolloffset, 1, 0, 0);
 		
-	if (gl.shadermodel >= 4) glActiveTexture(GL_TEXTURE0);
+	if (gl.shadermodel >= 4) gl_State.ActiveTexture(0);
 
 #if 0
 	if (gl_light_models)
@@ -906,21 +907,21 @@ void gl_RenderModel(GLSprite * spr, int cm)
 
 	if (gl.shadermodel < 4)
 	{
-		glMatrixMode(GL_MODELVIEW);
-		glPopMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
+		gl_State.PopMatrix();
 	}
 	else
 	{
-		glActiveTexture(GL_TEXTURE7);
-		glMatrixMode(GL_TEXTURE);
-		glLoadIdentity();
-		glActiveTexture(GL_TEXTURE0);
-		glMatrixMode(GL_MODELVIEW);
+		gl_State.ActiveTexture(7);
+		gl_State.MatrixMode(GL_TEXTURE);
+		gl_State.LoadIdentity();
+		gl_State.ActiveTexture(0);
+		gl_State.MatrixMode(GL_MODELVIEW);
 	}
 
-	glDepthFunc(GL_LESS);
+	gl_State.DepthFunc(GL_LESS);
 	if (!( spr->actor->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
-		glDisable(GL_CULL_FACE);
+		gl_State.Disable(GL_CULL_FACE);
 }
 
 
@@ -941,45 +942,45 @@ void gl_RenderHUDModel(pspdef_t *psp, fixed_t ofsx, fixed_t ofsy, int cm)
 
 	// [BB] The model has to be drawn independtly from the position of the player,
 	// so we have to reset the GL_MODELVIEW matrix.
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
-	glLoadIdentity();
-	glDepthFunc(GL_LEQUAL);
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.PushMatrix();
+	gl_State.LoadIdentity();
+	gl_State.DepthFunc(GL_LEQUAL);
 
 	// [BB] In case the model should be rendered translucent, do back face culling.
 	// This solves a few of the problems caused by the lack of depth sorting.
 	// TO-DO: Implement proper depth sorting.
 	if (!( playermo->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
 	{
-		glEnable(GL_CULL_FACE);
-		glFrontFace(GL_CCW);
+		gl_State.Enable(GL_CULL_FACE);
+		gl_State.FrontFace(GL_CCW);
 	}
 
 	// Scaling model (y scale for a sprite means height, i.e. z in the world!).
-	glScalef(smf->xscale, smf->zscale, smf->yscale);
+	gl_State.Scale(smf->xscale, smf->zscale, smf->yscale);
 	
 	// Aplying model offsets (model offsets do not depend on model scalings).
-	glTranslatef(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
+	gl_State.Translate(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
 
 	// [BB] Weapon bob, very similar to the normal Doom weapon bob.
-	glRotatef(FIXED2FLOAT(ofsx)/4, 0, 1, 0);
-	glRotatef(-FIXED2FLOAT(ofsy-WEAPONTOP)/4, 1, 0, 0);
+	gl_State.Rotate(FIXED2FLOAT(ofsx)/4, 0, 1, 0);
+	gl_State.Rotate(-FIXED2FLOAT(ofsy-WEAPONTOP)/4, 1, 0, 0);
 
 	// [BB] For some reason the jDoom models need to be rotated.
-	glRotatef(90., 0, 1, 0);
+	gl_State.Rotate(90., 0, 1, 0);
 
 	// Applying angleoffset, pitchoffset, rolloffset.
-	glRotatef(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
-	glRotatef(smf->pitchoffset, 0, 0, 1);
-	glRotatef(-smf->rolloffset, 1, 0, 0);
+	gl_State.Rotate(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
+	gl_State.Rotate(smf->pitchoffset, 0, 0, 1);
+	gl_State.Rotate(-smf->rolloffset, 1, 0, 0);
 
 	gl_RenderFrameModels( smf, psp->state, psp->tics, playermo->player->ReadyWeapon->GetClass(), cm, NULL, 0 );
 
-	glMatrixMode(GL_MODELVIEW);
-	glPopMatrix();
-	glDepthFunc(GL_LESS);
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.PopMatrix();
+	gl_State.DepthFunc(GL_LESS);
 	if (!( playermo->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
-		glDisable(GL_CULL_FACE);
+		gl_State.Disable(GL_CULL_FACE);
 }
 
 //===========================================================================

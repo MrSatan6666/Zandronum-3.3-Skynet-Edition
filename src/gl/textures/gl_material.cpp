@@ -60,6 +60,7 @@
 #include "gl/textures/gl_material.h"
 #include "gl/textures/gl_spriteatlas.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/renderer/gl_pipelinestate.h"
 
 EXTERN_CVAR(Bool, gl_render_precise)
 EXTERN_CVAR(Int, gl_lightmode)
@@ -407,8 +408,8 @@ const FHardwareTexture *FGLTexture::Bind(int texunit, int cm, int clampmode, int
 
 		if (hwtex->Bind(texunit, cm, translation))
 		{
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
 		}
 	}
 	else
@@ -452,8 +453,8 @@ const FHardwareTexture *FGLTexture::Bind(int texunit, int cm, int clampmode, int
 				delete[] buffer;
 				return NULL;
 			}
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
 			delete[] buffer;
 		}
 
@@ -508,8 +509,8 @@ const FHardwareTexture * FGLTexture::BindPatch(int texunit, int cm, int translat
 				return NULL;
 			}
 			delete[] buffer;
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 		}
 		return glpatch; 	
 	}
@@ -937,9 +938,12 @@ bool FMaterial::SpriteAtlasUsable(int cm, int overrideshader) const
 // Does the same as BindPatch, but with the image's atlas page.
 // Returns false if the sprite has to use BindPatch.
 //
+// A caller that can draw a sprite without a brightmap with the brightmap
+// shader passes nobright. It's set if the sprite has to be drawn that way.
+//
 //===========================================================================
 
-bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry)
+bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool *nobright)
 {
 	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
 
@@ -953,7 +957,7 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	if (translation <= 0) translation = -translation;
 	else translation = GLTranslationPalette::GetInternalTranslation(translation);
 
-	const bool bright = shaderindex == 3;
+	bool bright = shaderindex == 3;
 	if (bright)
 	{
 		if (!gl_SpriteAtlas.GetBright(mBaseLayer, translation, mTextureLayers[0].texture->gl_info.SystemTexture, entry)) return false;
@@ -961,6 +965,10 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	else
 	{
 		if (!gl_SpriteAtlas.Get(mBaseLayer, translation, entry)) return false;
+		if (nobright != NULL && gl_SpriteAtlas.HasBright(entry.page))
+		{
+			bright = *nobright = gl_RenderState.ShareBrightmapShader();
+		}
 	}
 	gl_SpriteAtlas.Bind(entry.page, bright);
 
@@ -980,6 +988,13 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 // so it doesn't matter if it's sometimes wrong.
 //
 //===========================================================================
+
+bool FMaterial::FindInSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry) const
+{
+	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
+	translation = translation <= 0 ? -translation : GLTranslationPalette::GetInternalTranslation(translation);
+	return gl_SpriteAtlas.Find(mBaseLayer, translation, entry);
+}
 
 int FMaterial::GetSpriteAtlasPage(int cm, int translation)
 {

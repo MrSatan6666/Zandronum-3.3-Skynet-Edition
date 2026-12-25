@@ -528,14 +528,14 @@ void FVoxelModel::RenderFrame(FTexture * skin, int frame, int cm, int translatio
 		}
 	}
 
-	glBegin(GL_QUADS);
+	gl_Batch.BeginPrimitive(GL_QUADS);
 	for(unsigned i=0;i < mIndices.Size(); i++)
 	{
 		FVoxelVertex *vert = &mVertices[mIndices[i]];
-		glTexCoord2fv(&vert->u);
-		glVertex3fv(&vert->x);
+		gl_Batch.TexCoord(vert->u, vert->v);
+		gl_Batch.Vertex(vert->x, vert->y, vert->z);
 	}
-	glEnd();
+	gl_Batch.EndPrimitive();
 }
 
 //===========================================================================

@@ -511,6 +511,76 @@ CUSTOM_CVAR (Int, screenblocks, 11, CVAR_ARCHIVE)
 
 thread_local FPointInSubsectorCache PointInSubsectorCache;
 unsigned int PointInSubsectorGen = 1;
+FNodeGrid RenderNodeGrid, GameNodeGrid;
+
+bool FNodeGrid::SameSide(const node_t *node, unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1, int &side) const
+{
+	const SQWORD left = SQWORD(x) + (SQWORD(x0) << shift), right = SQWORD(x) + (SQWORD(x1) << shift) - 1;
+	const SQWORD bottom = SQWORD(y) + (SQWORD(y0) << shift), top = SQWORD(y) + (SQWORD(y1) << shift) - 1;
+
+	// [Karto] The corners only speak for the whole square while the 32 bit differences in R_PointOnSide don't overflow.
+	if (left < FIXED_MIN || right > FIXED_MAX || bottom < FIXED_MIN || top > FIXED_MAX) return false;
+	if (node->x - left > FIXED_MAX || node->x - right < FIXED_MIN || bottom - node->y < FIXED_MIN || top - node->y > FIXED_MAX) return false;
+
+	side = R_PointOnSide(fixed_t(left), fixed_t(bottom), node);
+	return R_PointOnSide(fixed_t(right), fixed_t(bottom), node) == side && R_PointOnSide(fixed_t(left), fixed_t(top), node) == side &&
+		R_PointOnSide(fixed_t(right), fixed_t(top), node) == side;
+}
+
+void FNodeGrid::Fill(void *node, unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1)
+{
+	while (!((size_t)node & 1))
+	{
+		int side;
+		if (SameSide((node_t *)node, x0, y0, x1, y1, side))
+		{
+			node = ((node_t *)node)->children[side];
+		}
+		else if (x1 - x0 == 1 && y1 - y0 == 1)
+		{
+			break;
+		}
+		else if (x1 - x0 >= y1 - y0)
+		{
+			const unsigned int mid = (x0 + x1) / 2;
+			Fill(node, x0, y0, mid, y1);
+			x0 = mid;
+		}
+		else
+		{
+			const unsigned int mid = (y0 + y1) / 2;
+			Fill(node, x0, y0, x1, mid);
+			y0 = mid;
+		}
+	}
+	for (unsigned int cy = y0; cy < y1; cy++)
+	{
+		for (unsigned int cx = x0; cx < x1; cx++) start[cy * width + cx] = node;
+	}
+}
+
+void FNodeGrid::Build(node_t *root)
+{
+	const unsigned int MAX_CELLS = 262144;
+	fixed_t maxx = FIXED_MIN, maxy = FIXED_MIN;
+
+	x = y = FIXED_MAX;
+	for (int i = 0; i < numvertexes; i++)
+	{
+		x = MIN(x, vertexes[i].x);
+		y = MIN(y, vertexes[i].y);
+		maxx = MAX(maxx, vertexes[i].x);
+		maxy = MAX(maxy, vertexes[i].y);
+	}
+	for (shift = FRACBITS + 6; ; shift++)
+	{
+		width = (((unsigned int)maxx - (unsigned int)x) >> shift) + 1;
+		height = (((unsigned int)maxy - (unsigned int)y) >> shift) + 1;
+		if ((QWORD)width * height <= MAX_CELLS) break;
+	}
+	start.Resize(width * height);
+	Fill(root, 0, 0, width, height);
+}
 
 subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 {
@@ -528,12 +598,12 @@ subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 		return cache.result;
 	cache.root = node;
 
-	do
+	node = (node_t *)RenderNodeGrid.Find(x, y, node);
+	while (!((size_t)node & 1))
 	{
 		side = R_PointOnSide (x, y, node);
 		node = (node_t *)node->children[side];
 	}
-	while (!((size_t)node & 1));
 
 	cache.x = x;
 	cache.y = y;

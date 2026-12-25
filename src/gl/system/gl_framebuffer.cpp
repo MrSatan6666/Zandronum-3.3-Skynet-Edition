@@ -63,6 +63,7 @@
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_templates.h"
 #include "gl/gl_functions.h"
+#include "gl/renderer/gl_pipelinestate.h"
 
 IMPLEMENT_CLASS(OpenGLFrameBuffer)
 EXTERN_CVAR (Float, vid_brightness)
@@ -82,6 +83,7 @@ FGLRenderer *GLRenderer;
 void gl_SetupMenu();
 void gl_LoadExtensions();
 void gl_PrintStartupLog();
+void gl_InitVulkan();
 
 //==========================================================================
 //
@@ -124,14 +126,15 @@ void OpenGLFrameBuffer::InitializeState()
 {
 	static bool first=true;
 
-	gl_LoadExtensions();
+	if (gl.vulkan) gl_InitVulkan();
+	else gl_LoadExtensions();
 	Super::InitializeState();
 	if (first)
 	{
 		first=false;
 		// [BB] For some reason this crashes, if compiled with MinGW and optimization. Has to be investigated.
 #ifndef __MINGW32__
-		gl_PrintStartupLog();
+		if (!gl.vulkan) gl_PrintStartupLog();
 #endif
 
 		if (gl.flags&RFL_NPOT_TEXTURE)
@@ -143,40 +146,42 @@ void OpenGLFrameBuffer::InitializeState()
 			Printf("Occlusion query enabled.\n");
 		}
 	}
-	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-	glClearDepth(1.0f);
-	glDepthFunc(GL_LESS);
-	glShadeModel(GL_SMOOTH);
+	gl_State.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	gl_State.DepthFunc(GL_LESS);
+	gl_State.Disable(GL_CULL_FACE);
+	gl_State.Disable(GL_POLYGON_OFFSET_FILL);
+	gl_State.Enable(GL_DEPTH_CLAMP);
+	gl_State.Disable(GL_DEPTH_TEST);
+	if (!gl.vulkan)
+	{
+		glClearDepth(1.0f);
+		glShadeModel(GL_SMOOTH);
 
-	glEnable(GL_DITHER);
-	glEnable(GL_ALPHA_TEST);
-	glDisable(GL_CULL_FACE);
-	glDisable(GL_POLYGON_OFFSET_FILL);
-	glEnable(GL_POLYGON_OFFSET_LINE);
-	glEnable(GL_BLEND);
-	glEnable(GL_DEPTH_CLAMP_NV);
-	glDisable(GL_DEPTH_TEST);
-	glEnable(GL_TEXTURE_2D);
-	glDisable(GL_LINE_SMOOTH);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	glAlphaFunc(GL_GEQUAL,0.5f);
-	glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
-	glHint(GL_POLYGON_SMOOTH_HINT, GL_NICEST);
-	glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST);
+		glEnable(GL_DITHER);
+		glEnable(GL_ALPHA_TEST);
+		glEnable(GL_POLYGON_OFFSET_LINE);
+		glEnable(GL_BLEND);
+		glEnable(GL_TEXTURE_2D);
+		glDisable(GL_LINE_SMOOTH);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glAlphaFunc(GL_GEQUAL,0.5f);
+		glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
+		glHint(GL_POLYGON_SMOOTH_HINT, GL_NICEST);
+		glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST);
 
-	// This was to work around a bug in some older driver. Probably doesn't make sense anymore.
-	glEnable(GL_FOG);
-	glDisable(GL_FOG);
+		// This was to work around a bug in some older driver. Probably doesn't make sense anymore.
+		glEnable(GL_FOG);
+		glDisable(GL_FOG);
 
-	glHint(GL_FOG_HINT, GL_FASTEST);
-	glFogi(GL_FOG_MODE, GL_EXP);
+		glHint(GL_FOG_HINT, GL_FASTEST);
+		glFogi(GL_FOG_MODE, GL_EXP);
+	}
 
-
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	gl_State.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 	int trueH = GetTrueHeight();
 	int h = GetHeight();
-	glViewport(0, (trueH - h)/2, GetWidth(), GetHeight()); 
+	gl_State.Viewport(0, (trueH - h)/2, GetWidth(), GetHeight()); 
 
 	Begin2D(false);
 	GLRenderer->Initialize();
@@ -231,7 +236,7 @@ void OpenGLFrameBuffer::Swap()
 {
 	Finish.Reset();
 	Finish.Clock();
-	if (gl_finishbeforeswap) glFinish();
+	if (gl_finishbeforeswap && !gl.vulkan) glFinish();
 	if (needsetgamma) 
 	{
 		//DoSetGamma();
@@ -395,11 +400,11 @@ FNativePalette *OpenGLFrameBuffer::CreatePalette(FRemapTable *remap)
 //==========================================================================
 bool OpenGLFrameBuffer::Begin2D(bool)
 {
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrtho(
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.LoadIdentity();
+	gl_State.MatrixMode(GL_PROJECTION);
+	gl_State.LoadIdentity();
+	gl_State.Ortho(
 		(GLdouble) 0,
 		(GLdouble) GetWidth(), 
 		(GLdouble) GetHeight(), 
@@ -407,16 +412,19 @@ bool OpenGLFrameBuffer::Begin2D(bool)
 		(GLdouble) -1.0, 
 		(GLdouble) 1.0 
 		);
-	glDisable(GL_DEPTH_TEST);
+	gl_State.Disable(GL_DEPTH_TEST);
 
 	// Korshun: ENABLE AUTOMAP ANTIALIASING!!!
-	if (gl_aalines)
+	if (gl_aalines && !gl.vulkan)
 		glEnable(GL_LINE_SMOOTH);
 	else
 	{
-		glDisable(GL_MULTISAMPLE);
-		glDisable(GL_LINE_SMOOTH);
-		glLineWidth(1.0);
+		gl_State.Disable(GL_MULTISAMPLE);
+		if (!gl.vulkan)
+		{
+			glDisable(GL_LINE_SMOOTH);
+			glLineWidth(1.0);
+		}
 	}
 
 	if (GLRenderer != NULL)
@@ -537,9 +545,7 @@ void OpenGLFrameBuffer::GetScreenshotBuffer(const BYTE *&buffer, int &pitch, ESS
 	ReleaseScreenshotBuffer();
 	ScreenshotBuffer = new BYTE[w * h * 3];
 
-	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glReadPixels(0,(GetTrueHeight() - GetHeight()) / 2,w,h,GL_RGB,GL_UNSIGNED_BYTE,ScreenshotBuffer);
-	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	gl_State.ReadPixels(0, (GetTrueHeight() - GetHeight()) / 2, w, h, ScreenshotBuffer);
 	pitch = -w*3;
 	color_type = SS_RGB;
 	buffer = ScreenshotBuffer + w * 3 * (h - 1);

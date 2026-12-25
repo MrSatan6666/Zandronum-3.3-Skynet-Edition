@@ -163,6 +163,7 @@ public:
 	virtual int ClipSeg(seg_t *seg) { return PClip_Inside; }
 	virtual int ClipPoint(fixed_t x, fixed_t y) { return PClip_Inside; }
 
+	static void ForgetQuery() { QueryObject = 0; }
 	static void BeginScene();
 	static void StartFrame();
 	static bool RenderFirstSkyPortal(int recursion);

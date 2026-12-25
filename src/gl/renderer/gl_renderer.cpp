@@ -55,6 +55,7 @@
 #include "gl/system/gl_threads.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/data/gl_data.h"
 #include "gl/data/gl_vertexbuffer.h"
@@ -115,8 +116,11 @@ void FGLRenderer::Initialize()
 	// This is done only once because such queries can force the driver to wait for its worker thread.
 	GLboolean supportsStereo = false;
 	GLboolean supportsBuffered = false;
-	glGetBooleanv(GL_STEREO, &supportsStereo);
-	glGetBooleanv(GL_DOUBLEBUFFER, &supportsBuffered);
+	if (!gl.vulkan)
+	{
+		glGetBooleanv(GL_STEREO, &supportsStereo);
+		glGetBooleanv(GL_DOUBLEBUFFER, &supportsBuffered);
+	}
 	mStereoSupported = supportsStereo && supportsBuffered;
 
 	mFBID = 0;
@@ -125,8 +129,11 @@ void FGLRenderer::Initialize()
 	//mThreadManager = new FGLThreadManager;
 }
 
+void gl_ForgetQueries();
+
 FGLRenderer::~FGLRenderer() 
 {
+	gl_ForgetQueries();
 	gl_CleanModelData();
 	gl_DeleteAllAttachedLights();
 	FMaterial::FlushAll();
@@ -284,33 +291,33 @@ void FGLRenderer::ClearBorders()
 
 	int borderHeight = (trueHeight - height) / 2;
 
-	glViewport(0, 0, width, trueHeight);
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrtho(0.0, width * 1.0, 0.0, trueHeight, -1.0, 1.0);
-	glMatrixMode(GL_MODELVIEW);
-	glColor3f(0.f, 0.f, 0.f);
+	gl_State.Viewport(0, 0, width, trueHeight);
+	gl_State.MatrixMode(GL_PROJECTION);
+	gl_State.LoadIdentity();
+	gl_State.Ortho(0.0, width * 1.0, 0.0, trueHeight, -1.0, 1.0);
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_Batch.Color(0.f, 0.f, 0.f);
 	gl_RenderState.Set2DMode(true);
 	gl_RenderState.EnableTexture(false);
 	gl_RenderState.Apply(true);
 
-	glBegin(GL_QUADS);
+	gl_Batch.BeginPrimitive(GL_QUADS);
 	// upper quad
-	glVertex2i(0, borderHeight);
-	glVertex2i(0, 0);
-	glVertex2i(width, 0);
-	glVertex2i(width, borderHeight);
+	gl_Batch.Vertex(0, borderHeight);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.Vertex(width, 0);
+	gl_Batch.Vertex(width, borderHeight);
 
 	// lower quad
-	glVertex2i(0, trueHeight);
-	glVertex2i(0, trueHeight - borderHeight);
-	glVertex2i(width, trueHeight - borderHeight);
-	glVertex2i(width, trueHeight);
-	glEnd();
+	gl_Batch.Vertex(0, trueHeight);
+	gl_Batch.Vertex(0, trueHeight - borderHeight);
+	gl_Batch.Vertex(width, trueHeight - borderHeight);
+	gl_Batch.Vertex(width, trueHeight);
+	gl_Batch.EndPrimitive();
 
 	gl_RenderState.EnableTexture(true);
 
-	glViewport(0, (trueHeight - height) / 2, width, height); 
+	gl_State.Viewport(0, (trueHeight - height) / 2, width, height); 
 }
 
 //==========================================================================
@@ -403,9 +410,9 @@ void FGLRenderer::DrawTexture(FTexture *img, DCanvas::DrawParms &parms)
 	int btm = (SCREENHEIGHT - screen->GetHeight()) / 2;
 	btm = SCREENHEIGHT - btm;
 
-	glEnable(GL_SCISSOR_TEST);
+	gl_State.Enable(GL_SCISSOR_TEST);
 	int space = (static_cast<OpenGLFrameBuffer*>(screen)->GetTrueHeight()-screen->GetHeight())/2;
-	glScissor(parms.lclip, btm - parms.dclip + space, parms.rclip - parms.lclip, parms.dclip - parms.uclip);
+	gl_State.Scissor(parms.lclip, btm - parms.dclip + space, parms.rclip - parms.lclip, parms.dclip - parms.uclip);
 	
 	gl_SetRenderStyle(parms.style, !parms.masked, false);
 	if (img->bHasCanvas)
@@ -413,20 +420,20 @@ void FGLRenderer::DrawTexture(FTexture *img, DCanvas::DrawParms &parms)
 		gl_RenderState.SetTextureMode(TM_OPAQUE);
 	}
 
-	glColor4f(r, g, b, FIXED2FLOAT(parms.alpha));
+	gl_Batch.Color(r, g, b, FIXED2FLOAT(parms.alpha));
 	
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(u1, v1);
-	glVertex2d(x, y);
-	glTexCoord2f(u1, v2);
-	glVertex2d(x, y + h);
-	glTexCoord2f(u2, v1);
-	glVertex2d(x + w, y);
-	glTexCoord2f(u2, v2);
-	glVertex2d(x + w, y + h);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(u1, v1);
+	gl_Batch.Vertex(x, y);
+	gl_Batch.TexCoord(u1, v2);
+	gl_Batch.Vertex(x, y + h);
+	gl_Batch.TexCoord(u2, v1);
+	gl_Batch.Vertex(x + w, y);
+	gl_Batch.TexCoord(u2, v2);
+	gl_Batch.Vertex(x + w, y + h);
+	gl_Batch.EndPrimitive();
 
 	if (parms.colorOverlay)
 	{
@@ -434,23 +441,23 @@ void FGLRenderer::DrawTexture(FTexture *img, DCanvas::DrawParms &parms)
 		gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		gl_RenderState.BlendEquation(GL_FUNC_ADD);
 		gl_RenderState.Apply();
-		glColor4ub(RPART(parms.colorOverlay),GPART(parms.colorOverlay),BPART(parms.colorOverlay),APART(parms.colorOverlay));
-		glBegin(GL_TRIANGLE_STRIP);
-		glTexCoord2f(u1, v1);
-		glVertex2d(x, y);
-		glTexCoord2f(u1, v2);
-		glVertex2d(x, y + h);
-		glTexCoord2f(u2, v1);
-		glVertex2d(x + w, y);
-		glTexCoord2f(u2, v2);
-		glVertex2d(x + w, y + h);
-		glEnd();
+		gl_Batch.Color(RPART(parms.colorOverlay)/255.f, GPART(parms.colorOverlay)/255.f, BPART(parms.colorOverlay)/255.f, APART(parms.colorOverlay)/255.f);
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+		gl_Batch.TexCoord(u1, v1);
+		gl_Batch.Vertex(x, y);
+		gl_Batch.TexCoord(u1, v2);
+		gl_Batch.Vertex(x, y + h);
+		gl_Batch.TexCoord(u2, v1);
+		gl_Batch.Vertex(x + w, y);
+		gl_Batch.TexCoord(u2, v2);
+		gl_Batch.Vertex(x + w, y + h);
+		gl_Batch.EndPrimitive();
 	}
 
 	gl_RenderState.EnableAlphaTest(true);
 	
-	glScissor(0, 0, screen->GetWidth(), screen->GetHeight());
-	glDisable(GL_SCISSOR_TEST);
+	gl_State.Scissor(0, 0, screen->GetWidth(), screen->GetHeight());
+	gl_State.Disable(GL_SCISSOR_TEST);
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	gl_RenderState.BlendEquation(GL_FUNC_ADD);
@@ -466,11 +473,11 @@ void FGLRenderer::DrawLine(int x1, int y1, int x2, int y2, int palcolor, uint32 
 	PalEntry p = color? (PalEntry)color : GPalette.BaseColors[palcolor];
 	gl_RenderState.EnableTexture(false);
 	gl_RenderState.Apply(true);
-	glColor3ub(p.r, p.g, p.b);
-	glBegin(GL_LINES);
-	glVertex2i(x1, y1);
-	glVertex2i(x2, y2);
-	glEnd();
+	gl_Batch.Color(p.r/255.f, p.g/255.f, p.b/255.f);
+	gl_Batch.BeginPrimitive(GL_LINES);
+	gl_Batch.Vertex(x1, y1);
+	gl_Batch.Vertex(x2, y2);
+	gl_Batch.EndPrimitive();
 	gl_RenderState.EnableTexture(true);
 }
 
@@ -484,10 +491,10 @@ void FGLRenderer::DrawPixel(int x1, int y1, int palcolor, uint32 color)
 	PalEntry p = color? (PalEntry)color : GPalette.BaseColors[palcolor];
 	gl_RenderState.EnableTexture(false);
 	gl_RenderState.Apply(true);
-	glColor3ub(p.r, p.g, p.b);
-	glBegin(GL_POINTS);
-	glVertex2i(x1, y1);
-	glEnd();
+	gl_Batch.Color(p.r/255.f, p.g/255.f, p.b/255.f);
+	gl_Batch.BeginPrimitive(GL_POINTS);
+	gl_Batch.Vertex(x1, y1);
+	gl_Batch.EndPrimitive();
 	gl_RenderState.EnableTexture(true);
 }
 
@@ -510,13 +517,13 @@ void FGLRenderer::Dim(PalEntry color, float damount, int x1, int y1, int w, int 
 	g = color.g/255.0f;
 	b = color.b/255.0f;
 	
-	glBegin(GL_TRIANGLE_FAN);
-	glColor4f(r, g, b, damount);
-	glVertex2i(x1, y1);
-	glVertex2i(x1, y1 + h);
-	glVertex2i(x1 + w, y1 + h);
-	glVertex2i(x1 + w, y1);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+	gl_Batch.Color(r, g, b, damount);
+	gl_Batch.Vertex(x1, y1);
+	gl_Batch.Vertex(x1, y1 + h);
+	gl_Batch.Vertex(x1 + w, y1 + h);
+	gl_Batch.Vertex(x1 + w, y1);
+	gl_Batch.EndPrimitive();
 	
 	gl_RenderState.EnableTexture(true);
 }
@@ -552,13 +559,13 @@ void FGLRenderer::FlatFill (int left, int top, int right, int bottom, FTexture *
 		fV2 = float(bottom-top) / src->GetHeight();
 	}
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_STRIP);
-	glColor4f(1, 1, 1, 1);
-	glTexCoord2f(fU1, fV1); glVertex2f(left, top);
-	glTexCoord2f(fU1, fV2); glVertex2f(left, bottom);
-	glTexCoord2f(fU2, fV1); glVertex2f(right, top);
-	glTexCoord2f(fU2, fV2); glVertex2f(right, bottom);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.Color(1, 1, 1, 1);
+	gl_Batch.TexCoord(fU1, fV1); gl_Batch.Vertex(left, top);
+	gl_Batch.TexCoord(fU1, fV2); gl_Batch.Vertex(left, bottom);
+	gl_Batch.TexCoord(fU2, fV1); gl_Batch.Vertex(right, top);
+	gl_Batch.TexCoord(fU2, fV2); gl_Batch.Vertex(right, bottom);
+	gl_Batch.EndPrimitive();
 }
 
 //==========================================================================
@@ -587,14 +594,14 @@ void FGLRenderer::Clear(int left, int top, int right, int bottom, int palcolor, 
 	}
 	*/
 	
-	glEnable(GL_SCISSOR_TEST);
-	glScissor(left, rt - height, width, height);
+	gl_State.Enable(GL_SCISSOR_TEST);
+	gl_State.Scissor(left, rt - height, width, height);
 	
-	glClearColor(p.r/255.0f, p.g/255.0f, p.b/255.0f, 0.f);
-	glClear(GL_COLOR_BUFFER_BIT);
-	glClearColor(0.f, 0.f, 0.f, 0.f);
+	gl_State.ClearColor(p.r/255.0f, p.g/255.0f, p.b/255.0f, 0.f);
+	gl_State.Clear(GL_COLOR_BUFFER_BIT);
+	gl_State.ClearColor(0.f, 0.f, 0.f, 0.f);
 	
-	glDisable(GL_SCISSOR_TEST);
+	gl_State.Disable(GL_SCISSOR_TEST);
 }
 
 //==========================================================================
@@ -626,7 +633,7 @@ void FGLRenderer::FillSimplePoly(FTexture *texture, FVector2 *points, int npoint
 
 	lightlevel = gl_CalcLightLevel(lightlevel, 0, true);
 	PalEntry pe = gl_CalcLightColor(lightlevel, cm.LightColor, cm.blendfactor, true);
-	glColor3ub(pe.r, pe.g, pe.b);
+	gl_Batch.Color(pe.r/255.f, pe.g/255.f, pe.b/255.f);
 
 	gltexture->Bind(cm.colormap);
 
@@ -648,7 +655,7 @@ void FGLRenderer::FillSimplePoly(FTexture *texture, FVector2 *points, int npoint
 	float oy = float(originy);
 
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_FAN);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 	for (i = 0; i < npoints; ++i)
 	{
 		float u = points[i].X - 0.5f - ox;
@@ -659,9 +666,9 @@ void FGLRenderer::FillSimplePoly(FTexture *texture, FVector2 *points, int npoint
 			u = t * cosrot - v * sinrot;
 			v = v * cosrot + t * sinrot;
 		}
-		glTexCoord2f(u * uscale, v * vscale);
-		glVertex3f(points[i].X, points[i].Y /* + yoffs */, 0);
+		gl_Batch.TexCoord(u * uscale, v * vscale);
+		gl_Batch.Vertex(points[i].X, points[i].Y /* + yoffs */, 0);
 	}
-	glEnd();
+	gl_Batch.EndPrimitive();
 }
 

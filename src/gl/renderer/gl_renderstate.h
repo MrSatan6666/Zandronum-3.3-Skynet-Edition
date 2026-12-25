@@ -144,6 +144,7 @@ class FRenderState
 
 	bool ApplyShader();
 	bool ApplyBatched();
+	void ApplyVulkanParams(int fogset);
 
 public:
 	FRenderState()
@@ -202,6 +203,7 @@ public:
 	}
 
 	bool CanPremultiply() const;
+	bool ShareBrightmapShader();
 
 	void SetCameraPos(float x, float y, float z)
 	{

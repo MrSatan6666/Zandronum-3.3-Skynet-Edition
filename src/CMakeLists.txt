@@ -305,6 +305,16 @@ if( NOT NO_GL )
 	set( ZDOOM_LIBS ${ZDOOM_LIBS} ${OPENGL_LIBRARIES} )
 	include_directories( ${OPENGL_INCLUDE_DIR} )
 
+	# The Vulkan renderer
+	add_subdirectory( ${CMAKE_SOURCE_DIR}/zvulkan ${CMAKE_BINARY_DIR}/zvulkan EXCLUDE_FROM_ALL )
+	include_directories( ${CMAKE_SOURCE_DIR}/zvulkan/include )
+	set( ZDOOM_LIBS ${ZDOOM_LIBS} zvulkan )
+	if( MSVC )
+		set_source_files_properties( gl/vulkan/vk_renderer.cpp gl/vulkan/vk_dxgi.cpp PROPERTIES COMPILE_FLAGS "/std:c++17" )
+	else( MSVC )
+		set_source_files_properties( gl/vulkan/vk_renderer.cpp gl/vulkan/vk_dxgi.cpp PROPERTIES COMPILE_FLAGS "-std=c++17" )
+	endif( MSVC )
+
 	# The renderer's setup thread (gl_bsp.cpp) uses std::thread.
 	find_package( Threads )
 	set( ZDOOM_LIBS ${ZDOOM_LIBS} ${CMAKE_THREAD_LIBS_INIT} )
@@ -881,6 +891,9 @@ if( NOT NO_GL )
 		gl/renderer/gl_renderer.cpp
 		gl/renderer/gl_batch.cpp
 		gl/renderer/gl_renderstate.cpp
+		gl/renderer/gl_pipelinestate.cpp
+		gl/vulkan/vk_renderer.cpp
+		gl/vulkan/vk_dxgi.cpp
 		gl/renderer/gl_lightdata.cpp
 		gl/hqnx/init.cpp
 		gl/hqnx/hq2x.cpp
@@ -904,6 +917,8 @@ if( NOT NO_GL )
 		gl/scene/gl_walls.cpp
 		gl/scene/gl_sprite.cpp
 		gl/scene/gl_spritegroup.cpp
+		gl/scene/gl_spritecache.cpp
+		gl/scene/gl_levelcache.cpp
 		gl/scene/gl_skydome.cpp
 		gl/scene/gl_renderhacks.cpp
 		gl/scene/gl_weapon.cpp

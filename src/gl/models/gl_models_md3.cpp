@@ -218,18 +218,18 @@ int FMD3Model::FindFrame(const char * name)
 void FMD3Model::RenderTriangles(MD3Surface * surf, MD3Vertex * vert)
 {
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLES);
+	gl_Batch.BeginPrimitive(GL_TRIANGLES);
 	for(int i=0; i<surf->numTriangles;i++)
 	{
 		for(int j=0;j<3;j++)
 		{
 			int x = surf->tris[i].VertIndex[j];
 
-			glTexCoord2fv(&surf->texcoords[x].s);
-			glVertex3f(vert[x].x, vert[x].z, vert[x].y);
+			gl_Batch.TexCoord(surf->texcoords[x].s, surf->texcoords[x].t);
+			gl_Batch.Vertex(vert[x].x, vert[x].z, vert[x].y);
 		}
 	}
-	glEnd();
+	gl_Batch.EndPrimitive();
 }
 
 void FMD3Model::RenderFrame(FTexture * skin, int frameno, int cm, int translation)

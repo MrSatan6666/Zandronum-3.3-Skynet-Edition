@@ -884,6 +884,7 @@ void FTextureManager::UpdateAnimations (DWORD mstime)
 		else while (anim->SwitchTime <= mstime)
 		{ // Multiple frames may have passed since the last time calling
 		  // R_UpdateAnimations, so be sure to loop through them all.
+			AnimationCount++;
 
 			switch (anim->AnimType)
 			{

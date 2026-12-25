@@ -84,11 +84,14 @@ public:
 	~FSpriteAtlas();
 
 	static bool IsEnabled();
+	int Generation() const { return mGeneration; }
 
 	// translation is the internal translation, as FGLTexture::BindPatch gets it.
 	bool Get(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry);
 	bool GetBright(FGLTexture *tex, int translation, FGLTexture *brightmap, FSpriteAtlasEntry &entry);
+	bool Find(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry) const;	// only if it's there already
 	void Bind(int page, bool bright);
+	bool HasBright(int page) const { return mPages[page].brighttexture != 0; }
 
 	void Invalidate(FGLTexture *tex);
 	void Reset();

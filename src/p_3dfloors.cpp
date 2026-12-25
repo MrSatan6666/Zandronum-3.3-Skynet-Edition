@@ -198,6 +198,7 @@ static void P_Add3DFloor(sector_t* sec, sector_t* sec2, line_t* master, int flag
 	}
 
 	sec->e->XFloor.ffloors.Push(ffloor);
+	level.Has3DFloors = true;
 
 	// kg3D - software renderer only hack
 	// this is really required because of ceilingclip and floorclip

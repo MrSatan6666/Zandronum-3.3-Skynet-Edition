@@ -383,6 +383,8 @@ public:
 	FTextureManager ();
 	~FTextureManager ();
 
+	unsigned int AnimationCount = 0;
+
 	// Get texture without translation
 	FTexture *operator[] (FTextureID texnum)
 	{

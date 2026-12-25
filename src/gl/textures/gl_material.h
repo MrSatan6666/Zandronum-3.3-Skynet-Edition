@@ -14,9 +14,13 @@
 // stops with FSetupHelperAbort and the setup thread makes it again.
 struct FSetupHelperAbort {};
 extern thread_local bool gl_insetuphelper;
+extern thread_local bool gl_madeshared;
+// [Karto] The same without the exception. Some maps have hundreds of sky walls in view, and throwing took longer than making them.
+extern thread_local bool gl_setupretry;
 inline void gl_SetupHelperCheck()
 {
 	if (gl_insetuphelper) throw FSetupHelperAbort();
+	gl_madeshared = true;
 }
 
 EXTERN_CVAR(Bool, gl_precache)
@@ -163,8 +167,10 @@ public:
 
 	void Bind(int cm, int clamp = 0, int translation = 0, int overrideshader = 0);
 	void BindPatch(int cm, int translation = 0, int overrideshader = 0);
-	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry);
+	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool *nobright = NULL);
 	int GetSpriteAtlasPage(int cm, int translation);
+	bool HasBrightmapShader() const { return mShaderIndex == 3; }
+	bool FindInSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry) const;
 
 	unsigned char * CreateTexBuffer(int cm, int translation, int & w, int & h, bool expand = false, bool allowhires=true) const
 	{

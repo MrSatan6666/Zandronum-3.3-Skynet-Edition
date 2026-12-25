@@ -276,7 +276,7 @@ void FDMDModel::RenderGLCommands(void *glCommands, unsigned int numVertices,FMod
 		pos += 4;
 
 		// The type of primitive depends on the sign.
-		glBegin(count > 0 ? GL_TRIANGLE_STRIP : GL_TRIANGLE_FAN);
+		gl_Batch.BeginPrimitive(count > 0 ? GL_TRIANGLE_STRIP : GL_TRIANGLE_FAN);
 		count = abs(count);
 
 		while(count--)
@@ -284,11 +284,11 @@ void FDMDModel::RenderGLCommands(void *glCommands, unsigned int numVertices,FMod
 			v = (FGLCommandVertex *) pos;
 			pos += sizeof(FGLCommandVertex);
 
-			glTexCoord2fv(&v->s);
-			glVertex3fv((float*)&vertices[v->index]);
+			gl_Batch.TexCoord(v->s, v->t);
+			gl_Batch.Vertex(vertices[v->index].xyz[0], vertices[v->index].xyz[1], vertices[v->index].xyz[2]);
 		}
 
-		glEnd();
+		gl_Batch.EndPrimitive();
 	}
 }
 

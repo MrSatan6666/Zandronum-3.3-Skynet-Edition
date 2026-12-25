@@ -182,6 +182,11 @@ private:
 	FBaseCVar *m_Next;
 
 	static bool m_UseCallback;
+
+public:
+	static unsigned int ChangeCount;
+
+private:
 	static bool m_DoNoSet;
 
 	friend FString C_GetMassCVarString (uint32 filter, bool compact);

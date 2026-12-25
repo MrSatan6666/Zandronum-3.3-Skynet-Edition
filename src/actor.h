@@ -1136,6 +1136,7 @@ public:
 
 	// a linked list of sectors where this object appears
 	struct msecnode_t	*touching_sectorlist;				// phares 3/14/98
+	unsigned int	NoCarrySerial;	// touches no sector that carries things, if this is CarrySerial
 
 	TObjPtr<AInventory>	Inventory;		// [RH] This actor's inventory
 	DWORD			InventoryID;	// A unique ID to keep track of inventory items
@@ -1239,6 +1240,21 @@ public:
 	int					SavedHealth;
 	FStrifeDialogueNode *SavedConversation;
 	BYTE				SavedFloatBobPhase;
+
+	// The dynamic light on the actor's sprite (see gl_GetSpriteLight)
+	struct
+	{
+		unsigned frame;
+		fixed_t x, y, z;
+		int desaturation;
+		float color[3];
+		bool changed;
+	} SpriteLight;
+	struct
+	{
+		unsigned serial;
+		int index;
+	} SpriteRecord;
 
 	// ThingIDs
 	static void ClearTIDHashes ();

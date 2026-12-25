@@ -61,16 +61,20 @@
 #include "gl/renderer/gl_batch.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/dynlights/gl_lightbuffer.h"
+#include "gl/vulkan/vk_renderer.h"
 
 FLightBuffer::FLightBuffer()
 {
-	int maxtexels = 0;
-	glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &maxtexels);
+	int maxtexels = MAX_CAPACITY;
+	if (!gl.vulkan) glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &maxtexels);
 	mMaxCapacity = maxtexels > 0 ? MIN<unsigned int>(maxtexels, MAX_CAPACITY) : MIN_CAPACITY;
 	mCapacity = MIN<unsigned int>(START_CAPACITY, mMaxCapacity);
 	mCount = mUploaded = mRejected = 0;
 	mOverflow = false;
 	mData.Resize(mCapacity * 4);
+	mBuffer = mTexture = 0;
+	mMap = NULL;
+	if (gl.vulkan) return;
 
 	glGenBuffers(1, &mBuffer);
 	glBindBuffer(GL_TEXTURE_BUFFER, mBuffer);
@@ -90,6 +94,7 @@ FLightBuffer::FLightBuffer()
 
 FLightBuffer::~FLightBuffer()
 {
+	if (gl.vulkan) return;
 	glActiveTexture(GL_TEXTURE0 + LIGHTBUFFER_TEXTURE_UNIT);
 	glBindTexture(GL_TEXTURE_BUFFER, 0);
 	glActiveTexture(GL_TEXTURE0);
@@ -116,6 +121,11 @@ void FLightBuffer::Begin()
 	mOverflow = false;
 	mRejected = 0;
 	mCount = mUploaded = 0;
+	if (gl.vulkan)
+	{
+		mMap = vk->NewLights(mCapacity);
+		return;
+	}
 	glBindBuffer(GL_TEXTURE_BUFFER, mBuffer);
 	glBufferData(GL_TEXTURE_BUFFER, mCapacity * 16, NULL, GL_STREAM_DRAW);
 	glBindBuffer(GL_TEXTURE_BUFFER, 0);
@@ -162,6 +172,12 @@ int FLightBuffer::Add(const int *numlights, const float *data)
 
 void FLightBuffer::DoUpload()
 {
+	if (gl.vulkan)
+	{
+		memcpy(mMap + mUploaded * 4, &mData[mUploaded * 4], (mCount - mUploaded) * 16);
+		mUploaded = mCount;
+		return;
+	}
 	glBindBuffer(GL_TEXTURE_BUFFER, mBuffer);
 	glBufferSubData(GL_TEXTURE_BUFFER, mUploaded * 16, (mCount - mUploaded) * 16, &mData[mUploaded * 4]);
 	glBindBuffer(GL_TEXTURE_BUFFER, 0);

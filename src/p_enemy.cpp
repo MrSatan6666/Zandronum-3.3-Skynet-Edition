@@ -167,13 +167,13 @@ static void P_RecursiveSound(sector_t *sec, AActor *soundtarget, bool splash, AA
 		}
 
 		// Early out for intra-sector lines
-		if (check->sidedef[0]->sector == check->sidedef[1]->sector) continue;
+		if (check->frontsector == check->backsector) continue;
 
-		sector_t *other;
-		if (check->sidedef[0]->sector == sec)
-			other = check->sidedef[1]->sector;
-		else
-			other = check->sidedef[0]->sector;
+		sector_t *other = check->frontsector == sec ? check->backsector : check->frontsector;
+
+		// Most lines lead back to where the sound came from.
+		if (other->validcount == validcount && other->soundtraversed <= ((check->flags & ML_SOUNDBLOCK) ? 1 : soundblocks) + 1)
+			continue;
 
 		// check for closed door
 		if ((sec->floorplane.ZatPoint (check->v1->x, check->v1->y) >=
@@ -1713,9 +1713,8 @@ bool P_LookForPlayers (AActor *actor, INTBOOL allaround, FLookExParams *params)
 	player_t*	player;
 	bool chasegoal = params? (!(params->flags & LOF_DONTCHASEGOAL)) : true;
 	// [BC] Could new variables.
-	ULONG		ulIdx;
-	bool		abSearched[MAXPLAYERS];
-	bool		bAllDone;
+	int			candidates[MAXPLAYERS];
+	int			numcandidates;
 
 	// [BC] This is handled server-side.
 	if ( NETWORK_InClientMode() )
@@ -1794,39 +1793,25 @@ bool P_LookForPlayers (AActor *actor, INTBOOL allaround, FLookExParams *params)
 		return P_LookForMonsters (actor);
 	}
 
-	bAllDone = false;
-	for ( ulIdx = 0; ulIdx < MAXPLAYERS; ulIdx++ )
-		abSearched[ulIdx] = false;
+	numcandidates = 0;
+	for ( pnum = 0; pnum < MAXPLAYERS; pnum++ )
+	{
+		if ( playeringame[pnum] )
+			candidates[numcandidates++] = pnum;
+	}
 
 	// Begin searching for players.
 	while ( 1 )
 	{
-		if ( bAllDone )
+		if ( numcandidates == 0 )
 		{
 			pnum = MAXPLAYERS;
 			break;
 		}
 
-		// [BB] We have to make sure that P_Random (the old RNG from Doom) is not used here
-		// (it is called by M_Random() if ZACOMPATF_OLD_RANDOM_GENERATOR) since it never
-		// returns a few of the integers in [0,255] causing this while loop to never terminate.
-		pnum = M_Random( MAXPLAYERS );
-		if ( abSearched[pnum] == true )
-			continue;
-
-		abSearched[pnum] = true;
-		bAllDone = true;
-		for ( ulIdx = 0; ulIdx < MAXPLAYERS; ulIdx++ )
-		{
-			if ( abSearched[ulIdx] == false )
-			{
-				bAllDone = false;
-				break;
-			}
-		}
-
-		if (!playeringame[pnum])
-			continue;
+		const int pick = numcandidates > 1 ? M_Random( numcandidates ) : 0;
+		pnum = candidates[pick];
+		candidates[pick] = candidates[--numcandidates];
 
 		if (actor->TIDtoHate == 0)
 		{

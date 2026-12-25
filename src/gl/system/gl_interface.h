@@ -17,6 +17,7 @@ enum RenderFlags
 	RFL_TEXTUREBUFFER = 256,
 	RFL_NVIDIA = 512,
 	RFL_ATI = 1024,
+	RFL_BUFFER_STORAGE = 2048,
 
 
 	RFL_GL_20 = 0x10000000,
@@ -46,6 +47,7 @@ struct RenderContext
 	unsigned int maxuniforms;
 	int max_texturesize;
 	char * vendorstring;
+	bool vulkan;
 
 	int MaxLights() const
 	{

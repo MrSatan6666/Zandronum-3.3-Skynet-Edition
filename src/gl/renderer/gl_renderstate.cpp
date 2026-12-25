@@ -47,6 +47,7 @@
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/renderer/gl_colormap.h"
 #include "gl/dynlights/gl_dynlight.h"
+#include "gl/vulkan/vk_renderer.h"
 
 // [EP] New #includes.
 #include "gl/gl_functions.h"
@@ -209,6 +210,11 @@ bool FRenderState::ApplyShader()
 				fogset = -gl_fogmode;
 			}
 		}
+		if (gl.vulkan)
+		{
+			ApplyVulkanParams(fogset);
+			return true;
+		}
 
 		if (fogset != activeShader->currentfogenabled)
 		{
@@ -262,6 +268,32 @@ bool FRenderState::ApplyShader()
 	return false;
 }
 
+
+//==========================================================================
+//
+//
+//==========================================================================
+
+void FRenderState::ApplyVulkanParams(int fogset)
+{
+	const float LOG2E = 1.442692f;	// = 1/log(2)
+	FVkParams &params = vk->mParams;
+
+	params.fogenabled = fogset;
+	params.texturemode = mTextureMode;
+	memcpy(params.camerapos, mCameraPos.vec, sizeof(params.camerapos));
+	gl_Batch.FogParams(mLightParms[0], mLightParms[1], mFogDensity * (-LOG2E / 64000.f));
+	params.fogcolor[0] = mFogColor.r / 255.f;
+	params.fogcolor[1] = mFogColor.g / 255.f;
+	params.fogcolor[2] = mFogColor.b / 255.f;
+	params.fogcolor[3] = 0;
+	if (mGlowEnabled)
+	{
+		memcpy(params.glowtop, mGlowTop.vec, sizeof(params.glowtop));
+		memcpy(params.glowbottom, mGlowBottom.vec, sizeof(params.glowbottom));
+	}
+	if (glset.lightmode == 8) memcpy(params.dlightcolor, mDynLight, sizeof(params.dlightcolor));
+}
 
 //==========================================================================
 //
@@ -376,6 +408,21 @@ bool FRenderState::CanPremultiply() const
 
 //==========================================================================
 //
+// Switches a premultiplied sprite without a brightmap to the brightmap shader
+//
+//==========================================================================
+
+bool FRenderState::ShareBrightmapShader()
+{
+	if (!mBrightmapEnabled || mEffectState != 0 || !gl_SpritesShareBrightmap()) return false;
+	mEffectState = 3;
+	if (CanPremultiply()) return true;
+	mEffectState = 0;
+	return false;
+}
+
+//==========================================================================
+//
 // Apply State
 //
 //==========================================================================
@@ -414,6 +461,12 @@ void FRenderState::Apply(bool forcenoshader)
 	if (forcenoshader || !ApplyShader())
 	{
 		GLRenderer->mShaderManager->SetActiveShader(NULL);
+		if (gl.vulkan)
+		{
+			vk->mParams.texturemode = MAX(mTextureMode, 0);
+			vk->mParams.textured = mTextureEnabled;
+			return;
+		}
 		if (mTextureMode != ffTextureMode)
 		{
 			gl_SetTextureMode((ffTextureMode = mTextureMode));

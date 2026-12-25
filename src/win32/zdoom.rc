@@ -248,14 +248,16 @@ BEGIN
 	LTEXT           "Select which game file (IWAD) to run.", IDC_STATIC,12,32+12,190,8
     LISTBOX         IDC_IWADLIST,12,32+24,224-24,72,LBS_NOINTEGRALHEIGHT | 
                     WS_VSCROLL | WS_TABSTOP
-	GROUPBOX        "Video settings",IDC_STATIC,8,138,224-16,48
+	GROUPBOX        "Video settings",IDC_STATIC,8,138,224-16,52
 	LTEXT           "Choose how Zandronum will render the game.", IDC_STATIC,12,148,190,8
 	CONTROL         "Hardware (OpenGL)",IDC_WELCOME_OPENGL,"Button",
-                    BS_AUTORADIOBUTTON,12,170,93,10
+                    BS_AUTORADIOBUTTON,12,168,93,10
 	CONTROL         "Software (Doom)",IDC_WELCOME_SOFTWARE,"Button",
-                    BS_AUTORADIOBUTTON,12,160,93,10
+                    BS_AUTORADIOBUTTON,12,158,93,10
+	CONTROL         "Hardware (Vulkan)",IDC_WELCOME_VULKAN,"Button",
+                    BS_AUTORADIOBUTTON,12,178,93,10
 	CONTROL         "Fullscreen",IDC_WELCOME_FULLSCREEN,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP, 124,160,48,10
+                    BS_AUTOCHECKBOX | WS_TABSTOP, 124,158,48,10
 	CONTROL         "Don't ask me this again",IDC_DONTASKIWAD,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,72,192,87,10
 	CTEXT           "", IDC_WELCOME_SHIFTLABEL,12,204,200,8

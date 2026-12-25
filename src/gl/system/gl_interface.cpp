@@ -45,6 +45,8 @@
 #include "v_text.h"
 #include "gl/system/gl_interface.h"
 #include "gl/system/gl_cvars.h"
+#include "gl/renderer/gl_pipelinestate.h"
+#include "gl/vulkan/vk_renderer.h"
 
 #ifdef _WIN32 // [BB] Detect some kinds of glBegin hooking.
 char myGlBeginCharArray[4] = {0,0,0,0};
@@ -314,6 +316,16 @@ void gl_LoadExtensions()
 		gl.flags|=RFL_MAP_BUFFER_RANGE;
 	}
 
+	// Buffers that stay mapped (see FRenderBatch::CreateBuffers)
+	if ((gl.flags & RFL_MAP_BUFFER_RANGE) && CheckExtension("GL_ARB_buffer_storage") && CheckExtension("GL_ARB_sync") && !Args->CheckParm("-nobufferstorage"))
+	{
+		glBufferStorage		= (PFNGLBUFFERSTORAGEPROC)myGetProcAddress("glBufferStorage");
+		glFenceSync			= (PFNGLFENCESYNCPROC)myGetProcAddress("glFenceSync");
+		glDeleteSync		= (PFNGLDELETESYNCPROC)myGetProcAddress("glDeleteSync");
+		glClientWaitSync	= (PFNGLCLIENTWAITSYNCPROC)myGetProcAddress("glClientWaitSync");
+		if (glBufferStorage != NULL && glFenceSync != NULL && glDeleteSync != NULL && glClientWaitSync != NULL) gl.flags |= RFL_BUFFER_STORAGE;
+	}
+
 	if (CheckExtension("GL_ARB_framebuffer_object"))
 	{
 		glGenFramebuffers			= (PFNGLGENFRAMEBUFFERSPROC)myGetProcAddress("glGenFramebuffers");
@@ -345,6 +357,20 @@ void gl_LoadExtensions()
 	glActiveTexture = (PFNGLACTIVETEXTUREPROC)myGetProcAddress("glActiveTextureARB");
 	glMultiTexCoord2f = (PFNGLMULTITEXCOORD2FPROC) myGetProcAddress("glMultiTexCoord2fARB");
 	glMultiTexCoord2fv = (PFNGLMULTITEXCOORD2FVPROC) myGetProcAddress("glMultiTexCoord2fvARB");
+}
+
+//==========================================================================
+//
+//
+//==========================================================================
+
+void gl_InitVulkan()
+{
+	gl.flags = RFL_NPOT_TEXTURE|RFL_OCCLUSION_QUERY|RFL_TEXTUREBUFFER|RFL_GL_20|RFL_GL_21|RFL_GL_30;
+	gl.shadermodel = 4;
+	gl.maxuniforms = 4096;
+	gl.vendorstring = const_cast<char *>("Vulkan");
+	gl.max_texturesize = vk->MaxTextureSize();
 }
 
 //==========================================================================
@@ -391,11 +417,11 @@ static void APIENTRY glBlendEquationDummy (GLenum mode)
 	// made to draw nothing.
 	if (mode == GL_FUNC_ADD)
 	{
-		glColorMask(true, true, true, true);
+		gl_State.ColorMask(true);
 	}
 	else
 	{
-		glColorMask(false, false, false, false);
+		gl_State.ColorMask(false);
 	}
 }
 

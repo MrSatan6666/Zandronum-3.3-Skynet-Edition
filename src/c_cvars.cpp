@@ -169,9 +169,12 @@ FBaseCVar::~FBaseCVar ()
 	}
 }
 
+unsigned int FBaseCVar::ChangeCount;
+
 void FBaseCVar::ForceSet (UCVarValue value, ECVarType type, bool nouserinfosend)
 {
 	DoSet (value, type);
+	ChangeCount++;
 	if ((Flags & CVAR_USERINFO) && !nouserinfosend && !(Flags & CVAR_IGNORE))
 		D_UserInfoChanged (this);
 	if (m_UseCallback)

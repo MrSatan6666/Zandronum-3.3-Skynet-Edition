@@ -154,12 +154,12 @@ void FGLRenderer::DrawPSprite (player_t * player,pspdef_t *psp,fixed_t sx, fixed
 		gl_RenderState.EnableAlphaTest(false);
 	}
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(fU1, fV1); glVertex2f(x1,y1);
-	glTexCoord2f(fU1, fV2); glVertex2f(x1,y2);
-	glTexCoord2f(fU2, fV1); glVertex2f(x2,y1);
-	glTexCoord2f(fU2, fV2); glVertex2f(x2,y2);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(fU1, fV1); gl_Batch.Vertex(x1,y1);
+	gl_Batch.TexCoord(fU1, fV2); gl_Batch.Vertex(x1,y2);
+	gl_Batch.TexCoord(fU2, fV1); gl_Batch.Vertex(x2,y1);
+	gl_Batch.TexCoord(fU2, fV2); gl_Batch.Vertex(x2,y2);
+	gl_Batch.EndPrimitive();
 	if (tex->GetTransparent() || OverrideShader != 0)
 	{
 		gl_RenderState.EnableAlphaTest(true);
@@ -415,7 +415,7 @@ void FGLRenderer::DrawTargeterSprites()
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	gl_RenderState.AlphaFunc(GL_GEQUAL,gl_mask_sprite_threshold);
 	gl_RenderState.BlendEquation(GL_FUNC_ADD);
-	glColor3f(1.0f,1.0f,1.0f);
+	gl_Batch.Color(1.0f,1.0f,1.0f);
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 
 	// The Targeter's sprites are always drawn normally.

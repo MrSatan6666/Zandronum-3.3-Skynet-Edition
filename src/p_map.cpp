@@ -71,7 +71,7 @@
 // [BB] Helper function to handle ZADF_UNBLOCK_PLAYERS.
 bool P_CheckUnblock ( AActor *pActor1, AActor *pActor2 )
 {
-	if ( ( pActor1 == NULL ) || ( pActor2 == NULL ) )
+	if ( ( pActor1 == NULL ) || ( pActor2 == NULL ) || (( zadmflags & ( ZADF_UNBLOCK_ALLIES | ZADF_UNBLOCK_PLAYERS )) == 0 ))
 		return false;
 
 	if (( pActor1->IsKindOf( RUNTIME_CLASS( APlayerPawn )) == false )
