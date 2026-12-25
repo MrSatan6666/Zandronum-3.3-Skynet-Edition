@@ -78,6 +78,7 @@ extern long gl_frameMS;
 // see FShaderManager::CheckShaderSources
 static bool gl_shaderlightbuffer = true;
 static bool gl_shaderpremultiply = true;
+static const char *gl_lightbufferheader = "";
 
 bool FShader::Load(const char * name, const char * vert_prog_lump, const char * frag_prog_lump, const char * proc_prog_lump, const char * defines)
 {
@@ -335,7 +336,7 @@ FShaderContainer::FShaderContainer(const char *ShaderName, const char *ShaderPat
 						continue;
 					}
 					// this can't be in the shader code due to ATI strangeness.
-					str = "#version 120\n#extension GL_EXT_gpu_shader4 : enable\n";
+					str = lightbuffer ? gl_lightbufferheader : "#version 120\n#extension GL_EXT_gpu_shader4 : enable\n";
 					if (lightbuffer) str += "#define LIGHTBUFFER\n";
 					else if (gl.MaxLights() == 128) str += "#define MAXLIGHTS128\n";
 				}
@@ -545,6 +546,35 @@ static bool ShaderLumpHas(const char *lumpname, const char *text)
 	return strstr(data.GetString().GetChars(), text) != NULL;
 }
 
+// [Karto] AMD's driver has no samplerBuffer in GLSL 1.20, even with EXT_gpu_shader4, so every dynamic light
+// shader failed to compile there. The old header stays first, for drivers without GLSL 1.40.
+static const char *FindLightBufferHeader()
+{
+	static const char *const headers[] =
+	{
+		"#version 120\n#extension GL_EXT_gpu_shader4 : enable\n",
+		"#version 140\n#extension GL_ARB_compatibility : enable\n#define texelFetchBuffer texelFetch\n",
+	};
+
+	for (unsigned i = 0; i < countof(headers); i++)
+	{
+		FString source = headers[i];
+		source += "uniform samplerBuffer lightbuffer;\nvarying float lightindex;\n"
+			"void main() { gl_FragColor = gl_Color * texelFetchBuffer(lightbuffer, int(lightindex)); }\n";
+
+		const char *ptr = source.GetChars();
+		const int size = (int)source.Len();
+		const unsigned int shader = glCreateShader(GL_FRAGMENT_SHADER);
+		int compiled = 0;
+		glShaderSource(shader, 1, &ptr, &size);
+		glCompileShader(shader);
+		glGetObjectParameteriv(shader, GL_COMPILE_STATUS, &compiled);
+		glDeleteShader(shader);
+		if (compiled) return headers[i];
+	}
+	return NULL;
+}
+
 void FShaderManager::CheckShaderSources()
 {
 	gl_shaderlightbuffer = ShaderLumpHas("shaders/glsl/main.fp", "LIGHTBUFFER") && ShaderLumpHas("shaders/glsl/main.vp", "LIGHTBUFFER");
@@ -558,6 +588,15 @@ void FShaderManager::CheckShaderSources()
 		if (ShaderLumpHas(usershaders[i], "lights") || ShaderLumpHas(usershaders[i], "lightrange"))
 		{
 			Printf("Shader %s uses the light uniforms: no light buffer\n", usershaders[i].GetChars());
+			gl_shaderlightbuffer = false;
+		}
+	}
+	if (gl_shaderlightbuffer && (gl.flags & RFL_TEXTUREBUFFER))
+	{
+		gl_lightbufferheader = FindLightBufferHeader();
+		if (gl_lightbufferheader == NULL)
+		{
+			Printf("The driver can't compile light buffer shaders: no light buffer\n");
 			gl_shaderlightbuffer = false;
 		}
 	}

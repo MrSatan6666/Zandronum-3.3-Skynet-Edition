@@ -172,7 +172,7 @@ FString g_MapCollectionChecksum;
 static TArray<LONG> g_LumpNumsToAuthenticate ( 0 );
 
 // The current network state. Single player, client, server, etc.
-static	LONG			g_lNetworkState = NETSTATE_SINGLE;
+LONG					g_lNetworkState = NETSTATE_SINGLE;
 
 // Buffer that holds the data from the most recently received packet.
 static	NETBUFFER_s		g_NetworkMessage;
@@ -1549,13 +1549,6 @@ const PClass *NETWORK_GetClassFromIdentification( USHORT usActorNetworkIndex )
 
 //*****************************************************************************
 //
-bool NETWORK_InClientMode( )
-{
-	return ( NETWORK_GetState( ) == NETSTATE_CLIENT ) || ( CLIENTDEMO_IsPlaying( ) == true );
-}
-
-//*****************************************************************************
-//
 bool NETWORK_IsConsolePlayerOrNotInClientMode( const player_t *pPlayer )
 {
 	// [BB] Not in client mode, so just return true.
@@ -1674,13 +1667,6 @@ float NETWORK_AttenuationIntToFloat ( const int iAttenuation )
 }
 
 //*****************************************************************************
-//*****************************************************************************
-//
-LONG NETWORK_GetState( void )
-{
-	return ( g_lNetworkState );
-}
-
 //*****************************************************************************
 //
 void NETWORK_SetState( LONG lState )

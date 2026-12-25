@@ -357,6 +357,7 @@ void AActor::LinkToWorld (sector_t *sec)
 		LinkToWorld ();
 		return;
 	}
+	NoCarrySerial = 0;
 	Sector = sec;
 	subsector = R_PointInSubsector(x, y);	// this is from the rendering nodes, not the gameplay nodes!
 

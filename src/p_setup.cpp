@@ -3716,6 +3716,8 @@ extern polyblock_t **PolyBlockMap;
 void P_FreeLevelData ()
 {
 	R_ForgetPointInSubsector();
+	RenderNodeGrid.Clear();
+	GameNodeGrid.Clear();
 	Renderer->CleanLevelData();
 	FPolyObj::ClearAllSubsectorLinks(); // can't be done as part of the polyobj deletion process.
 	SN_StopAllSequences ();
@@ -3859,6 +3861,7 @@ void P_FreeLevelData ()
 		delete[] level.Scrolls;
 		level.Scrolls = NULL;
 	}
+	level.Has3DFloors = false;
 	P_ClearUDMFKeys();
 
 	// [BC] Clear the bots' nodes.
@@ -4326,6 +4329,8 @@ void P_SetupLevel (char *lumpname, int position)
 
 	// The nodes are final now.
 	R_ForgetPointInSubsector();
+	if (numnodes > 0) RenderNodeGrid.Build(nodes + numnodes - 1);
+	if (numgamenodes > 0) GameNodeGrid.Build(gamenodes + numgamenodes - 1);
 
 	times[10].Clock();
 	P_LoadBlockMap (map);

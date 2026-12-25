@@ -1325,12 +1325,12 @@ subsector_t *P_PointInSubsector (fixed_t x, fixed_t y)
 		return cache.result;
 	cache.root = node;
 
-	do
+	node = (node_t *)GameNodeGrid.Find(x, y, node);
+	while (!((size_t)node & 1))
 	{
 		side = R_PointOnSide (x, y, node);
 		node = (node_t *)node->children[side];
 	}
-	while (!((size_t)node & 1));
 
 	cache.x = x;
 	cache.y = y;
