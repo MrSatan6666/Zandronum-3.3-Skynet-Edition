@@ -267,7 +267,10 @@ static	void			network_ParseLumpAuthenticationMode( FScanner &sc, LumpAuthenticat
 //*****************************************************************************
 //	CONSOLE VARIABLES
 
-CUSTOM_CVAR( Int, net_zstd_level, 12, CVAR_ARCHIVE|CVAR_NOSETBYACS )
+// Higher levels cost the server much more time for each client (level 12 about ten times
+// as much as level 1). Packets get a few percent smaller in big fights, and about a quarter
+// smaller when a client gets everything at the start of a map.
+CUSTOM_CVAR( Int, net_zstd_level, 1, CVAR_ARCHIVE|CVAR_NOSETBYACS )
 {
 	// [SB] Clamp the value to the valid range of compression levels.
 	const int maxLevel = ZSTD_maxCLevel( );
@@ -1799,6 +1802,13 @@ static SOCKET network_AllocateSocket( void )
 		network_Error( network_AllocateSocket );
 	}
 
+	// Windows holds only 64 KB of unread packets by default. With thousands of monsters
+	// awake, that's less than a fifth of a second. After that, packets get lost, and
+	// nothing newer can be processed until they have been requested and sent again.
+	int bufferSize = 2 * 1024 * 1024;
+	setsockopt( Socket, SOL_SOCKET, SO_RCVBUF, (const char *)&bufferSize, sizeof( bufferSize ));
+	setsockopt( Socket, SOL_SOCKET, SO_SNDBUF, (const char *)&bufferSize, sizeof( bufferSize ));
+
 	return ( Socket );
 }
 
@@ -1812,11 +1822,23 @@ static int network_ReadPacketsFromSocket( SOCKET &socket )
 	int numBytes = 0;
 	bool usedZstd = false; // [SB] for statistics
 
-#ifdef WIN32
-	numBytes = recvfrom( socket, reinterpret_cast<char *>( g_ucHuffmanBuffer ), sizeof( g_ucHuffmanBuffer ), 0, &socketFrom, &socketFromLength );
+	// When packets are sent to somebody who has just left, Windows reports an error
+	// for each of them here. These must be skipped: the callers stop reading when
+	// there's an error, but there may be packets from others after it. The limit is
+	// only there to be sure that this ends.
+	for ( int tries = 0; tries < 4096; tries++ )
+	{
+		socketFromLength = sizeof( socketFrom );
+#ifdef __WIN32__
+		numBytes = recvfrom( socket, reinterpret_cast<char *>( g_ucHuffmanBuffer ), sizeof( g_ucHuffmanBuffer ), 0, &socketFrom, &socketFromLength );
+		if (( numBytes != -1 ) || ( WSAGetLastError( ) != WSAECONNRESET ))
+			break;
 #else
-	numBytes = recvfrom( socket, reinterpret_cast<char *>( g_ucHuffmanBuffer ), sizeof( g_ucHuffmanBuffer ), 0, &socketFrom, reinterpret_cast<socklen_t *>( &socketFromLength ));
+		numBytes = recvfrom( socket, reinterpret_cast<char *>( g_ucHuffmanBuffer ), sizeof( g_ucHuffmanBuffer ), 0, &socketFrom, reinterpret_cast<socklen_t *>( &socketFromLength ));
+		if (( numBytes != -1 ) || ( errno != ECONNREFUSED ))
+			break;
 #endif
+	}
 
 	// If the number of bytes returned is -1, an error has occured.
 	if ( numBytes == -1 )

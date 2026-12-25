@@ -2790,6 +2790,16 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 	if ( timelimit )
 		SERVERCOMMANDS_SetMapTime( ulClient, SVCF_ONLYTHISCLIENT );
 
+	// These are needed for every actor, so look them up only once.
+	FState *const pHoldAndDestroyState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HoldAndDestroy");
+	FState *const pHeldState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("Held");
+	FState *const pHideIndefinitelyState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideIndefinitely");
+	FState *const pHideDoomishState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideDoomish");
+	FState *const pHideSpecialState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideSpecial");
+	const PClass *const pSectorActionClass = PClass::FindClass( "SectorAction" );
+	const PClass *const pActorMoverClass = PClass::FindClass( "ActorMover" );
+	const PClass *const pInterpolationPointClass = PClass::FindClass( "InterpolationPoint" );
+
 	// Go through all the items on the map, and tell the client to spawn those of which
 	// are important.
 	while (( pActor = Iterator.Next( )))
@@ -2806,8 +2816,8 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 		// Don't spawn players, items about to be deleted, inventory items
 		// that have an owner, or items that the client spawns himself.
 		if (( pActor->IsKindOf( RUNTIME_CLASS( APlayerPawn ))) ||
-			( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HoldAndDestroy") ) ||	// S_HOLDANDDESTROY
-			( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("Held") ) || // S_HELD
+			( pActor->state == pHoldAndDestroyState ) ||	// S_HOLDANDDESTROY
+			( pActor->state == pHeldState ) || // S_HELD
 			( pActor->NetworkFlags & NETFL_ALLOWCLIENTSPAWN ))
 		{
 			continue;
@@ -2817,7 +2827,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 		// The clients don't need them at all, since the server will tell
 		// them to spawn a new actor during GAME_ResetMap anyway.
 		if ( !( pActor->IsKindOf( RUNTIME_CLASS( AInventory ) ) )
-		     && ( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideIndefinitely") ) // S_HIDEINDEFINITELY 
+		     && ( pActor->state == pHideIndefinitelyState ) // S_HIDEINDEFINITELY 
 		   )
 		{
 			continue;
@@ -2909,7 +2919,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 			// [BB] Clients need to know the SectorAction specials to predict them.
 			// [EP] Spectators need to know the allowed specials to use them.
 			if ( ( NETWORK_IsClientPredictedSpecial ( pActor->special ) || GAMEMODE_IsSpectatorAllowedSpecial ( pActor->special ) )
-				&& pActor->IsKindOf( PClass::FindClass( "SectorAction" ) ) )
+				&& pActor->IsKindOf( pSectorActionClass ) )
 				SERVERCOMMANDS_SetThingSpecial ( pActor, ulClient, SVCF_ONLYTHISCLIENT );
 
 			// [BB] Some things like AMovingCamera rely on the AActor tid.
@@ -2924,9 +2934,9 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 
 			// This item has been picked up, and is in its hidden, respawn state. Let
 			// the client know that.
-			if (( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideDoomish") ) ||	// S_HIDEDOOMISH
-				( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideSpecial") ) ||	// S_HIDESPECIAL
-				( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideIndefinitely") ))
+			if (( pActor->state == pHideDoomishState ) ||	// S_HIDEDOOMISH
+				( pActor->state == pHideSpecialState ) ||	// S_HIDESPECIAL
+				( pActor->state == pHideIndefinitelyState ))
 			{
 				SERVERCOMMANDS_HideThing( pActor, ulClient, SVCF_ONLYTHISCLIENT );
 			}
@@ -2936,7 +2946,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 				SERVERCOMMANDS_ThingDeactivate( pActor, NULL, ulClient, SVCF_ONLYTHISCLIENT );
 
 			// [BB] Active ActorMovers need to be synced with the client.
-			if ( pActor->IsKindOf( PClass::FindClass( "ActorMover" ) ) && pActor->IsActive( ) )
+			if ( pActor->IsKindOf( pActorMoverClass ) && pActor->IsActive( ) )
 			{
 				static_cast<APathFollower *> ( pActor )->SyncWithClient ( ulClient );
 				SERVERCOMMANDS_ThingActivate( pActor, NULL, ulClient, SVCF_ONLYTHISCLIENT );
@@ -2952,7 +2962,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 			// If any of this actor's flags have changed during the course of the level, notify
 			// the client.
 			// [BB] InterpolationPoint abuses the MF_AMBUSH flag, so we have to exclude this class here.
-			if ( pActor->IsKindOf( PClass::FindClass( "InterpolationPoint" ) ) == false )
+			if ( pActor->IsKindOf( pInterpolationPointClass ) == false )
 				SERVERCOMMANDS_UpdateThingFlagsNotAtDefaults( pActor, ulClient, SVCF_ONLYTHISCLIENT );
 
 			// [BB] Now that the ammo amount from weapon pickups is handled on the server

@@ -869,7 +869,10 @@ void SERVERCOMMANDS_SetPlayerPSprite( ULONG ulPlayer, FState *pState, LONG lPosi
 	if ( players[ulPlayer].ReadyWeapon == NULL )
 		return;
 
-	const PClass *stateOwner = FState::StaticFindStateOwner( pState );
+	// It's almost always a state of the weapon's own class. Searching all classes takes much longer.
+	const PClass *stateOwner = FState::StaticFindStateOwner( pState, players[ulPlayer].ReadyWeapon->GetClass( )->ActorInfo );
+	if ( stateOwner == NULL )
+		stateOwner = FState::StaticFindStateOwner( pState );
 
 	if ( stateOwner && stateOwner->ActorInfo && stateOwner->ActorInfo->OwnsState( pState ))
 	{
@@ -2503,7 +2506,10 @@ void SERVERCOMMANDS_SetThingFrame( AActor *pActor, FState *pState, ULONG ulPlaye
 		}
 	}
 
-	const PClass *stateOwner = FState::StaticFindStateOwner( pState );
+	// It's almost always a state of the actor's own class. Searching all classes takes much longer.
+	const PClass *stateOwner = FState::StaticFindStateOwner( pState, pActor->GetClass( )->ActorInfo );
+	if ( stateOwner == NULL )
+		stateOwner = FState::StaticFindStateOwner( pState );
 
 	if ( stateOwner && stateOwner->ActorInfo && stateOwner->ActorInfo->OwnsState( pState ))
 	{

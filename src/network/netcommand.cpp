@@ -55,6 +55,15 @@ ClientIterator::ClientIterator ( const ULONG ulPlayerExtra, const ServerCommandF
 		_flags ( flags ),
 		_current ( 0 )
 {
+	// If it's for one client only, there's no need to go through all the others.
+	if ( _flags & SVCF_ONLYTHISCLIENT )
+	{
+		_current = _ulPlayerExtra;
+		if ( isCurrentValid() == false )
+			_current = MAXPLAYERS;
+		return;
+	}
+
 	incremntCurrentTillValid();
 }
 
@@ -98,6 +107,12 @@ ULONG ClientIterator::operator* ( ) const {
 //*****************************************************************************
 //
 ULONG ClientIterator::operator++ ( ) {
+	if ( _flags & SVCF_ONLYTHISCLIENT )
+	{
+		_current = MAXPLAYERS;
+		return ( _current );
+	}
+
 	++_current;
 	incremntCurrentTillValid();
 	return ( _current );
