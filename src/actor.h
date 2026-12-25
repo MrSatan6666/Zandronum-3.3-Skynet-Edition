@@ -1224,6 +1224,13 @@ public:
 	// [BB] Last movedir that was sent to the client.
 	BYTE lastMovedir;
 
+	// Server: the clients that still have to be told about a movement, and what
+	// has to be sent (CM_* flags). See SERVERCOMMANDS_SendDelayedMoves.
+	QWORD DelayedMoveClients;
+	DWORD DelayedMoveBits;
+	DWORD DelayedMoveStale;			// CM_X, CM_Y, CM_Z: the clients don't have the right lastX/Y/Z
+	bool DelayedMoveExact;
+
 	// [BOF] Save more MapThing values for map resets.
 	TMap<PSymbolVariable *, int> savedUserVars;
 

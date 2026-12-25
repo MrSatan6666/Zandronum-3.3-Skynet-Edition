@@ -4929,6 +4929,10 @@ void AActor::FreeNetID ()
 {
 	g_ActorNetIDList.freeID ( NetID );
 	NetID = 0;
+	DelayedMoveClients = 0;
+	DelayedMoveBits = 0;
+	DelayedMoveStale = 0;
+	DelayedMoveExact = false;
 }
 
 //==========================================================================

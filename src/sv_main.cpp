@@ -820,6 +820,9 @@ void SERVER_Tick( void )
 		// Drop anyone who's been disconnected.
 		SERVER_CheckTimeouts( );
 
+		// Send the movements that were held back and are due now.
+		SERVERCOMMANDS_SendDelayedMoves( );
+
 		// Send out player's true position, etc.
 		SERVER_WriteCommands( );
 
@@ -2594,6 +2597,9 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 	player_t*					pPlayer;
 	AInventory					*pInventory;
 	TThinkerIterator<AActor>	Iterator;
+
+	// The client gets the current positions of everything now.
+	SERVERCOMMANDS_ForgetDelayedMoves( ulClient );
 
 	// Send active players to the client.
 	for ( ulIdx = 0; ulIdx < MAXPLAYERS; ulIdx++ )
