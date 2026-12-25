@@ -202,6 +202,7 @@ public:
 	}
 
 	bool CanPremultiply() const;
+	bool ShareBrightmapShader();
 
 	void SetCameraPos(float x, float y, float z)
 	{

@@ -152,6 +152,216 @@ bool GLSprite::UsesXYBillboard() const
 
 //==========================================================================
 //
+//
+//
+//==========================================================================
+void GLSprite::GetCorners(float (&corners)[4][3]) const
+{
+	const float x[4] = { x1, x2, x1, x2 }, y[4] = { y1, y2, y1, y2 }, z[4] = { z1, z1, z2, z2 };
+
+	if (!UsesXYBillboard())
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			corners[i][0] = x[i];
+			corners[i][1] = z[i];
+			corners[i][2] = y[i];
+		}
+		return;
+	}
+
+	// [BB] Billboard stuff
+	// Rotate the sprite about the vector starting at the center of the sprite
+	// triangle strip and with direction orthogonal to where the player is looking
+	// in the x/y plane.
+	float xcenter = (x1 + x2)*0.5;
+	float ycenter = (y1 + y2)*0.5;
+	float zcenter = (z1 + z2)*0.5;
+	float angleRad = DEG2RAD(270. - float(GLRenderer->mAngles.Yaw));
+
+	Matrix3x4 mat;
+	mat.MakeIdentity();
+	mat.Translate(xcenter, zcenter, ycenter);
+	mat.Rotate(-sin(angleRad), 0, cos(angleRad), -GLRenderer->mAngles.Pitch);
+	mat.Translate(-xcenter, -zcenter, -ycenter);
+	for (int i = 0; i < 4; i++)
+	{
+		Vector v = mat * Vector(x[i], z[i], y[i]);
+		corners[i][0] = v[0];
+		corners[i][1] = v[1];
+		corners[i][2] = v[2];
+	}
+}
+
+//==========================================================================
+//
+// Runs of sprites
+//
+// [Karto] In a crowd nearly every sprite needs the render state that is
+// already set, but finding that out takes longer than all the rest. So what
+// Draw came up with is remembered for as long as the current batch lasts,
+// and a sprite that goes into Draw with the same values only needs its
+// corners and its color.
+//
+//==========================================================================
+
+struct FSpriteRun
+{
+	unsigned int serial;	// 0 is never valid
+	unsigned int lastused;
+	FRenderStyle style;
+	FColormap colormap;
+	float trans;
+	int overrideshader;
+	BYTE styleflags;
+	bool fullbright, colorblending;
+	float threshold, mode;
+};
+
+struct FSpriteRunTexture
+{
+	unsigned int serial;	// the run it belongs to
+	const FMaterial *texture;
+	int translation;
+	float u0, v0, su, sv;
+	bool nobright;
+};
+
+struct FSpriteRunFog
+{
+	unsigned int serial;	// the run it belongs to
+	float params[3];
+};
+
+enum
+{
+	SPRITERUNS = 8,
+	SPRITERUN_TEXTURES = 1024
+};
+
+static FSpriteRun SpriteRuns[SPRITERUNS];
+static FSpriteRunTexture SpriteRunTextures[SPRITERUN_TEXTURES];
+static FSpriteRunFog SpriteRunFog[SPRITERUNS][256];
+static unsigned int SpriteRunSerial, SpriteRunFlushCount, SpriteRunUse;
+
+void GLSprite::BeginRuns()
+{
+	for (int i = 0; i < SPRITERUNS; i++) SpriteRuns[i].serial = SpriteRuns[i].lastused = 0;
+	SpriteRunUse = 0;
+}
+
+static inline FSpriteRunTexture &GetSpriteRunTexture(unsigned int serial, const FMaterial *texture, int translation)
+{
+	const size_t hash = ((size_t)texture >> 4) * 0x9E3779B1u + translation * 31 + serial;
+	return SpriteRunTextures[(hash ^ (hash >> 13)) & (SPRITERUN_TEXTURES - 1)];
+}
+
+static inline int FindSpriteRun(const GLSprite *sprite)
+{
+	for (int i = 0; i < SPRITERUNS; i++)
+	{
+		FSpriteRun &run = SpriteRuns[i];
+		if (run.serial != 0 && run.style.AsDWORD == sprite->RenderStyle.AsDWORD && run.trans == sprite->trans &&
+			run.fullbright == sprite->fullbright && run.styleflags == sprite->hw_styleflags &&
+			run.overrideshader == sprite->OverrideShader && run.colormap.LightColor == sprite->Colormap.LightColor &&
+			run.colormap.FadeColor == sprite->Colormap.FadeColor && run.colormap.colormap == sprite->Colormap.colormap &&
+			run.colormap.blendfactor == sprite->Colormap.blendfactor && run.colorblending == sprite->AllowColorBlending())
+		{
+			run.lastused = ++SpriteRunUse;
+			return i;
+		}
+	}
+	return -1;
+}
+
+// Draw calls this between BeginPrimitive and EndPrimitive, when nothing can change the render state anymore.
+void GLSprite::AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float mode, bool nobright) const
+{
+	// Everything that makes Draw change the sprite or that's kept in the render state per sprite
+	if (actor == NULL || glset.lightmode == 8 || RenderStyle.BlendOp != STYLEOP_Add || (gl_spritebrightfog && fullbright) ||
+		(RenderStyle.Flags & (STYLEF_RedIsAlpha | STYLEF_ColorIsFixed | STYLEF_InvertSource | STYLEF_InvertOverlay | STYLEF_FadeToBlack)))
+	{
+		return;
+	}
+
+	if (SpriteRunFlushCount != gl_Batch.FlushCount())
+	{
+		SpriteRunFlushCount = gl_Batch.FlushCount();
+		BeginRuns();
+	}
+	int i = FindSpriteRun(this);
+	if (i < 0)
+	{
+		i = 0;
+		for (int j = 1; j < SPRITERUNS; j++)
+		{
+			if (SpriteRuns[j].lastused < SpriteRuns[i].lastused) i = j;
+		}
+		if (++SpriteRunSerial == 0) SpriteRunSerial = 1;
+		const FSpriteRun run = { SpriteRunSerial, ++SpriteRunUse, RenderStyle, Colormap, trans, OverrideShader, hw_styleflags, fullbright, AllowColorBlending(), threshold, mode };
+		SpriteRuns[i] = run;
+	}
+	const unsigned int serial = SpriteRuns[i].serial;
+	const FSpriteRunTexture texture = { serial, gltexture, translation, atlas.u0, atlas.v0, atlas.su, atlas.sv, nobright };
+	GetSpriteRunTexture(serial, gltexture, translation) = texture;
+	SpriteRunFog[i][foglevel].serial = serial;
+	memcpy(SpriteRunFog[i][foglevel].params, gl_Batch.CurrentFogParams(), sizeof(SpriteRunFog[i][foglevel].params));
+}
+
+//==========================================================================
+//
+// Does the same as Draw in the translucent pass if a sprite like this is
+// in the current batch. Otherwise nothing is drawn and it returns false.
+//
+//==========================================================================
+
+bool GLSprite::DrawInRun()
+{
+	if (actor == NULL || modelframe != NULL || gltexture == NULL) return false;
+	const int i = FindSpriteRun(this);
+	if (i < 0) return false;
+	const FSpriteRun &run = SpriteRuns[i];
+	const FSpriteRunTexture &texture = GetSpriteRunTexture(run.serial, gltexture, translation);
+	if (texture.serial != run.serial || texture.texture != gltexture || texture.translation != translation) return false;
+
+	const int rel = getExtraLight();
+	BYTE light = lightlevel;
+	if (gl_light_sprites && gl_lights && GLRenderer->mLightCount && !fullbright && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP)
+	{
+		light = gl_SetSpriteLight(actor, lightlevel, rel, &Colormap, trans, ThingColor, false);
+	}
+	else
+	{
+		gl_SetColor(lightlevel, rel, &Colormap, trans, ThingColor, false);
+	}
+	const FSpriteRunFog &fog = SpriteRunFog[i][gl_isBlack(Colormap.FadeColor) ? light : foglevel];
+	if (fog.serial != run.serial) return false;
+
+	float corners[4][3];
+	GetCorners(corners);
+	gl_Batch.FogParams(fog.params[0], fog.params[1], fog.params[2]);
+	gl_Batch.SaveBlend();
+	gl_Batch.GlowDistance(run.threshold, texture.nobright ? run.mode + 4.f : run.mode);
+	gl_Batch.AddQuad(corners, texture.u0 + ul * texture.su, texture.u0 + ur * texture.su, texture.v0 + vt * texture.sv, texture.v0 + vb * texture.sv);
+	gl_Batch.RestoreBlend();
+	return true;
+}
+
+void GLSprite::Prefetch() const
+{
+	for (size_t line = 0; line < sizeof(GLSprite); line += 64) PREFETCH((const char *)this + line);
+}
+
+void GLSprite::PrefetchActor() const
+{
+	if (actor == NULL) return;
+	PREFETCH(&actor->x);
+	PREFETCH(&actor->renderflags);
+	PREFETCH(&actor->SpriteLight.color);
+}
+
+//==========================================================================
+//
 // 
 //
 //==========================================================================
@@ -286,13 +496,22 @@ void GLSprite::Draw(int pass)
 		gl_RenderState.SetFog(0, 0);
 	}
 
+	// Sprites in the translucent pass with different styles or alpha used to need a draw call
+	// each. With premultiplied alpha the blend settings are the same for all of them.
+	float premulthreshold = 0, premulmode = 0;
+	bool premultiply = !modelframe && pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
+		gl_Batch.GetPremultiplyParams(premulthreshold, premulmode);
+	bool nobright = false;
+
 	// With the sprite atlas only the texture coordinates change from sprite to sprite.
 	float aul = ul, aur = ur, avt = vt, avb = vb;
+	FSpriteAtlasEntry atlas;
+	bool inatlas = false;
 	if (gltexture)
 	{
-		FSpriteAtlasEntry atlas;
-		if (!modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas))
+		if (!modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas, premultiply ? &nobright : NULL))
 		{
+			inatlas = true;
 			aul = atlas.u0 + ul * atlas.su;
 			aur = atlas.u0 + ur * atlas.su;
 			avt = atlas.v0 + vt * atlas.sv;
@@ -304,14 +523,7 @@ void GLSprite::Draw(int pass)
 
 	if (!modelframe)
 	{
-		// [BB] Billboard stuff
-		const bool drawWithXYBillboard = UsesXYBillboard();
-
-		// Sprites in the translucent pass with different styles or alpha used to need a draw call
-		// each. With premultiplied alpha the blend settings are the same for all of them.
-		float premulthreshold = 0, premulmode = 0;
-		const bool premultiply = pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
-			gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanPremultiply();
+		premultiply = premultiply && gl_RenderState.CanPremultiply();
 		if (premultiply)
 		{
 			gl_Batch.SaveBlend();
@@ -320,44 +532,16 @@ void GLSprite::Draw(int pass)
 			gl_RenderState.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 			gl_RenderState.AlphaFunc(GL_GEQUAL, 0.f);
 			gl_RenderState.EnableAlphaTest(false);
-			gl_Batch.GlowDistance(premulthreshold, premulmode);
+			gl_Batch.GlowDistance(premulthreshold, nobright ? premulmode + 4.f : premulmode);
 		}
 		gl_RenderState.Apply();
 
-		Vector v1;
-		Vector v2;
-		Vector v3;
-		Vector v4;
-
-		if (drawWithXYBillboard)
-		{
-			// Rotate the sprite about the vector starting at the center of the sprite
-			// triangle strip and with direction orthogonal to where the player is looking
-			// in the x/y plane.
-			float xcenter = (x1 + x2)*0.5;
-			float ycenter = (y1 + y2)*0.5;
-			float zcenter = (z1 + z2)*0.5;
-			float angleRad = DEG2RAD(270. - float(GLRenderer->mAngles.Yaw));
-
-			Matrix3x4 mat;
-			mat.MakeIdentity();
-			mat.Translate(xcenter, zcenter, ycenter);
-			mat.Rotate(-sin(angleRad), 0, cos(angleRad), -GLRenderer->mAngles.Pitch);
-			mat.Translate(-xcenter, -zcenter, -ycenter);
-			v1 = mat * Vector(x1, z1, y1);
-			v2 = mat * Vector(x2, z1, y2);
-			v3 = mat * Vector(x1, z2, y1);
-			v4 = mat * Vector(x2, z2, y2);
-		}
-		else
-		{
-			v1 = Vector(x1, z1, y1);
-			v2 = Vector(x2, z1, y2);
-			v3 = Vector(x1, z2, y1);
-			v4 = Vector(x2, z2, y2);
-		}
+		float corners[4][3];
+		GetCorners(corners);
+		const float *v1 = corners[0], *v2 = corners[1], *v3 = corners[2], *v4 = corners[3];
 
 		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+		if (premultiply && inatlas) AddToRuns(atlas, premulthreshold, premulmode, nobright);
 		if (gltexture)
 		{
 			gl_Batch.TexCoord(aul, avt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
@@ -583,7 +767,16 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (thing==GLRenderer->mViewActor) return;
 
 	// Don't waste time projecting sprites that are definitely not visible.
-	if (thing == NULL || thing->sprite == 0 || !thing->IsVisibleToPlayer())
+	if (thing == NULL) return;
+	// [Karto] In a crowd most of the time in here was spent waiting for the things to come from the memory.
+	if (thing->snext != NULL)
+	{
+		const char *next = (const char *)thing->snext;
+		for (size_t line = 0; line <= myoffsetof(AActor, frame); line += 64) PREFETCH(next + line);
+		PREFETCH(next + myoffsetof(AActor, scaleX));
+		PREFETCH(next + myoffsetof(AActor, Translation));
+	}
+	if (thing->sprite == 0 || !thing->IsVisibleToPlayer())
 	{
 		return;
 	}

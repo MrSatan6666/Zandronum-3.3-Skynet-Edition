@@ -65,7 +65,18 @@ class FSpriteGrouper
 	static bool GetCells(const GLSprite *sprite, FCellRange &range);
 	static bool IsCompatible(const GLSprite *a, const void *atex, int astyle, const GLSprite *b, const void *btex, int bstyle);
 	static unsigned int GetHash(const GLSprite *sprite, const void *texture);
-	static const void *GetTexture(const GLSprite *sprite);
+	static const void *GetTexture(const GLSprite *sprite, int style);
+
+	// A crowd has thousands of sprites but only a few hundred different images.
+	struct FKnownTexture
+	{
+		const FMaterial *material;
+		int translation, colormap;
+		bool premultiplied;
+		const void *texture;
+	};
+	enum { KNOWN_TEXTURES = 512 };
+	FKnownTexture mKnown[KNOWN_TEXTURES];
 
 public:
 	// items are indices into sprites, the array will be reordered.

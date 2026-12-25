@@ -1240,6 +1240,16 @@ public:
 	FStrifeDialogueNode *SavedConversation;
 	BYTE				SavedFloatBobPhase;
 
+	// The dynamic light on the actor's sprite (see gl_GetSpriteLight)
+	struct
+	{
+		unsigned frame;
+		fixed_t x, y, z;
+		int desaturation;
+		float color[3];
+		bool changed;
+	} SpriteLight;
+
 	// ThingIDs
 	static void ClearTIDHashes ();
 	void AddToHash ();

@@ -928,9 +928,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 	gl_OcclusionMainView = mainview && toscreen && !renderStereo;
 
 	sector_t * retval;
-	gl_LinkQueuedLights();
-	extern unsigned gl_spritelightframe;
-	gl_spritelightframe++;	// the lights may have changed: sprite light lists are made again
+	gl_UpdateSpriteLights(gl_LinkQueuedLights());
 	R_SetupFrame (camera);
 	SetViewArea();
 	if (mLightBuffer != NULL) mLightBuffer->Begin();

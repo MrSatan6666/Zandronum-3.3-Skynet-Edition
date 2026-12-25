@@ -1604,6 +1604,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	if (seg->linedef->special==Line_Horizon)
 	{
 		SkyNormal(frontsector,v1,v2);
+		if (gl_setupretry) return;
 		DoHorizon(seg,frontsector, v1,v2);
 		return;
 	}
@@ -1614,6 +1615,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	{
 		// sector's sky
 		SkyNormal(frontsector,v1,v2);
+		if (gl_setupretry) return;
 		
 		// normal texture
 		gltexture=FMaterial::ValidateTexture(seg->sidedef->GetTexture(side_t::mid), true);
@@ -1654,6 +1656,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 
 		SkyTop(seg,frontsector,backsector,v1,v2);
 		SkyBottom(seg,frontsector,backsector,v1,v2);
+		if (gl_setupretry) return;
 		
 		// upper texture
 		if (frontsector->GetTexture(sector_t::ceiling)!=skyflatnum || backsector->GetTexture(sector_t::ceiling)!=skyflatnum)

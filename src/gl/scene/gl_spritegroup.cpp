@@ -41,6 +41,7 @@
 #include "gl/renderer/gl_renderer.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
+#include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
 
 //==========================================================================
@@ -197,12 +198,13 @@ unsigned int FSpriteGrouper::GetHash(const GLSprite *sprite, const void *texture
 //
 //==========================================================================
 
-const void *FSpriteGrouper::GetTexture(const GLSprite *sprite)
+const void *FSpriteGrouper::GetTexture(const GLSprite *sprite, int style)
 {
 	if (sprite->gltexture != NULL)
 	{
 		const int page = sprite->gltexture->GetSpriteAtlasPage(sprite->Colormap.colormap, sprite->translation);
-		if (page >= 0) return (const void *)(size_t)(page * 2 + 1 + (sprite->gltexture->tex->gl_info.Brightmap != NULL));
+		const bool bright = sprite->gltexture->tex->gl_info.Brightmap != NULL && (style < 0 || !gl_SpritesShareBrightmap());
+		if (page >= 0) return (const void *)(size_t)(page * 2 + 1 + bright);
 	}
 	return sprite->gltexture;
 }
@@ -224,10 +226,22 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 	mTextures.Resize(items.Size());
 	mStyles.Resize(items.Size());
 	int breaks = 0;
+	memset(mKnown, 0, sizeof(mKnown));
 	for (unsigned int i = 0; i < items.Size(); i++)
 	{
-		mTextures[i] = GetTexture(&sprites[items[i]]);
-		mStyles[i] = sprites[items[i]].PremultipliedTextureMode();
+		if (i + 6 < items.Size()) sprites[items[i + 6]].Prefetch();
+		const GLSprite &sprite = sprites[items[i]];
+		mStyles[i] = sprite.PremultipliedTextureMode();
+
+		const size_t hash = ((size_t)sprite.gltexture >> 4) + sprite.translation;
+		FKnownTexture &known = mKnown[(hash ^ (hash >> 9)) % KNOWN_TEXTURES];
+		if (sprite.gltexture == NULL || known.material != sprite.gltexture || known.translation != sprite.translation ||
+			known.colormap != sprite.Colormap.colormap || known.premultiplied != (mStyles[i] >= 0))
+		{
+			const FKnownTexture found = { sprite.gltexture, sprite.translation, sprite.Colormap.colormap, mStyles[i] >= 0, GetTexture(&sprite, mStyles[i]) };
+			known = found;
+		}
+		mTextures[i] = known.texture;
 		if (i > 0 && !IsCompatible(&sprites[items[i - 1]], mTextures[i - 1], mStyles[i - 1], &sprites[items[i]], mTextures[i], mStyles[i])) breaks++;
 	}
 	if (breaks * MIN_RUN < (int)items.Size()) return;

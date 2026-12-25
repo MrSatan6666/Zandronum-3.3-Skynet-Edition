@@ -1458,8 +1458,12 @@ bool CLIENT_ReadPacketHeader( BYTESTREAM_s *pByteStream )
 
 //*****************************************************************************
 //
+unsigned CLIENT_PacketsParsed;
+
 void CLIENT_ParsePacket( BYTESTREAM_s *pByteStream, bool bSequencedPacket )
 {
+	++CLIENT_PacketsParsed;
+
 	LONG	lCommand;
 
 	// We're currently parsing a packet.

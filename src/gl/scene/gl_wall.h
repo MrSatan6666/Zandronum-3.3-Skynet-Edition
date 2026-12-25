@@ -153,6 +153,8 @@ public:
 	seg_t * seg;			// this gives the easiest access to all other structs involved
 	subsector_t * sub;		// For polyobjects
 	FLightNode * dlightlist[2];	// for the light passes, set when the wall is put into a light list
+
+	void PrefetchSlot() const;
 private:
 
 	void CheckGlowing();
@@ -296,6 +298,8 @@ public:
 //==========================================================================
 
 
+struct FSpriteAtlasEntry;
+
 class GLSprite
 {
 public:
@@ -330,10 +334,16 @@ public:
 
 	void SplitSprite(sector_t * frontsector, bool translucent);
 	void SetLowerParam();
+	void GetCorners(float (&corners)[4][3]) const;
+	void AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float mode, bool nobright) const;
 
 public:
 
 	void Draw(int pass);
+	static void BeginRuns();
+	bool DrawInRun();
+	void Prefetch() const;
+	void PrefetchActor() const;
 	bool UsesXYBillboard() const;
 	bool AllowColorBlending() const;
 	int PremultipliedTextureMode() const;

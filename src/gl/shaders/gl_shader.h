@@ -126,6 +126,8 @@ public:
 // The global shader manager
 //
 //==========================================================================
+bool gl_SpritesShareBrightmap();
+
 class FShaderManager
 {
 	enum 

@@ -236,6 +236,17 @@ void GLWall::SetupLights()
 // (opaque ones, because static primitives are drawn after the others with the same state)
 static bool StaticWallPass;
 
+static unsigned int StaticWallId(const seg_t *seg, int type, int textured)
+{
+	const unsigned int side = seg->sidedef == seg->linedef->sidedef[0] ? 0 : 1;
+	return ((unsigned int)((seg->linedef - lines) * 2 + side) << 7 | type << 2 | (textured & 3)) + 1;
+}
+
+void GLWall::PrefetchSlot() const
+{
+	if (seg != NULL && seg->linedef != NULL && seg->sidedef != NULL) gl_Batch.PrefetchStatic(StaticWallId(seg, type, 3));
+}
+
 void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, const Plane *lightplane)
 {
 	texcoord tcs[4];
@@ -312,8 +323,7 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 	{
 		// Same line side, type and pass is the same wall. Each line side makes one
 		// wall per scene (the walk's validcount), whichever of its segs it was found by.
-		const unsigned int side = seg->sidedef == seg->linedef->sidedef[0] ? 0 : 1;
-		gl_Batch.EndStaticPrimitive(((unsigned int)((seg->linedef - lines) * 2 + side) << 7 | type << 2 | (textured & 3)) + 1);
+		gl_Batch.EndStaticPrimitive(StaticWallId(seg, type, textured));
 	}
 
 	vertexcount+=4;

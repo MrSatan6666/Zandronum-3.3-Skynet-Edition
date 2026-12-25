@@ -937,9 +937,12 @@ bool FMaterial::SpriteAtlasUsable(int cm, int overrideshader) const
 // Does the same as BindPatch, but with the image's atlas page.
 // Returns false if the sprite has to use BindPatch.
 //
+// A caller that can draw a sprite without a brightmap with the brightmap
+// shader passes nobright. It's set if the sprite has to be drawn that way.
+//
 //===========================================================================
 
-bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry)
+bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool *nobright)
 {
 	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
 
@@ -953,7 +956,7 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	if (translation <= 0) translation = -translation;
 	else translation = GLTranslationPalette::GetInternalTranslation(translation);
 
-	const bool bright = shaderindex == 3;
+	bool bright = shaderindex == 3;
 	if (bright)
 	{
 		if (!gl_SpriteAtlas.GetBright(mBaseLayer, translation, mTextureLayers[0].texture->gl_info.SystemTexture, entry)) return false;
@@ -961,6 +964,10 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	else
 	{
 		if (!gl_SpriteAtlas.Get(mBaseLayer, translation, entry)) return false;
+		if (nobright != NULL && gl_SpriteAtlas.HasBright(entry.page))
+		{
+			bright = *nobright = gl_RenderState.ShareBrightmapShader();
+		}
 	}
 	gl_SpriteAtlas.Bind(entry.page, bright);
 

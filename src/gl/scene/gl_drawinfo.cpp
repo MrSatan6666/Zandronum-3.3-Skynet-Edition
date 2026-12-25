@@ -104,6 +104,7 @@ void GLDrawList::Reset()
 	flats.Clear();
 	sprites.Clear();
 	drawitems.Clear();
+	hasmodels=false;
 }
 
 
@@ -611,6 +612,49 @@ struct FSpriteSortFarFirst
 	}
 };
 
+// Gives the same order as std::stable_sort with FSpriteSortFarFirst, but in linear time. The sprites normally
+// come in the order of their index, so only the depth is left to sort by. Returns false if they don't.
+static bool SortSpriteKeys(TArray<FSpriteSortKey> &keys, bool oldorder)
+{
+	struct FKey { unsigned int depth, item; };
+	static TArray<FKey> items, moreitems;
+	static TArray<FSpriteSortKey> sorted;
+	const unsigned int n = keys.Size();
+	const int BITS = 11, SIZE = 1 << BITS;
+	unsigned int counts[3][SIZE];
+
+	if (n < 256) return false;
+	items.Resize(n);
+	moreitems.Resize(n);
+	sorted.Resize(n);
+	FKey *from = &items[0], *to = &moreitems[0];
+	memset(counts, 0, sizeof(counts));
+	for (unsigned int i = 0; i < n; i++)
+	{
+		if (i > 0 && keys[i].index <= keys[i - 1].index) return false;
+		const FKey key = { ~((unsigned int)keys[i].depth ^ 0x80000000u), i };
+		from[oldorder ? i : n - 1 - i] = key;
+		for (int pass = 0; pass < 3; pass++) counts[pass][(key.depth >> (pass * BITS)) & (SIZE - 1)]++;
+	}
+	for (int pass = 0; pass < 3; pass++)
+	{
+		const int shift = pass * BITS;
+		unsigned int sum = 0;
+		if (counts[pass][(from[0].depth >> shift) & (SIZE - 1)] == n) continue;
+		for (int i = 0; i < SIZE; i++)
+		{
+			const unsigned int count = counts[pass][i];
+			counts[pass][i] = sum;
+			sum += count;
+		}
+		for (unsigned int i = 0; i < n; i++) to[counts[pass][(from[i].depth >> shift) & (SIZE - 1)]++] = from[i];
+		swapvalues(from, to);
+	}
+	for (unsigned int i = 0; i < n; i++) sorted[i] = keys[from[i].item];
+	memcpy(&keys[0], &sorted[0], n * sizeof(FSpriteSortKey));
+	return true;
+}
+
 SortNode * GLDrawList::SortSpriteList(SortNode * head)
 {
 	SortNode * n;
@@ -628,7 +672,10 @@ SortNode * GLDrawList::SortSpriteList(SortNode * head)
 		sortspritelist.Push(key);
 	}
 	FSpriteSortFarFirst order = { !!(i_compatflags & COMPATF_SPRITESORT) };
-	std::stable_sort(&sortspritelist[0], &sortspritelist[0] + sortspritelist.Size(), order);
+	if (!SortSpriteKeys(sortspritelist, order.oldorder))
+	{
+		std::stable_sort(&sortspritelist[0], &sortspritelist[0] + sortspritelist.Size(), order);
+	}
 	for(i=0;i<sortspritelist.Size();i++)
 	{
 		SortNode *node = sortspritelist[i].node;
@@ -648,7 +695,7 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 {
 	SortNode * node, * sn, * next;
 
-	sn=FindSortPlane(head);
+	sn=flats.Size() > 0? FindSortPlane(head) : NULL;
 	if (sn)
 	{
 		if (sn==head) head=head->next;
@@ -678,7 +725,7 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 	}
 	else
 	{
-		sn=FindSortWall(head);
+		sn=walls.Size() > 0? FindSortWall(head) : NULL;
 		if (sn)
 		{
 			if (sn==head) head=head->next;
@@ -766,7 +813,7 @@ void GLDrawList::DrawSortedItem(int i)
 {
 	// The order may only be changed if this reduces the number of draw calls.
 	if (gl_Batch.IsActive() && !GLRenderer->mStereoView && 
-		drawitems[i].rendertype == GLDIT_SPRITE && sprites[drawitems[i].index].modelframe == NULL)
+		drawitems[i].rendertype == GLDIT_SPRITE && (!hasmodels || sprites[drawitems[i].index].modelframe == NULL))
 	{
 		PendingSprites.Push(drawitems[i].index);
 	}
@@ -783,9 +830,16 @@ void GLDrawList::DrawPendingSprites()
 
 	RenderSprite.Clock();
 	SpriteGrouper.Reorder(PendingSprites, sprites);
-	for (unsigned int i = 0; i < PendingSprites.Size(); i++)
+	GLSprite::BeginRuns();
+	const unsigned int count = PendingSprites.Size();
+	for (unsigned int i = 0; i < count; i++)
 	{
-		sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);
+		GLSprite &sprite = sprites[PendingSprites[i]];
+		// [Karto] Sorted by distance they are all over the memory.
+		if (i + 6 < count) sprites[PendingSprites[i + 6]].Prefetch();
+		if (i + 3 < count) sprites[PendingSprites[i + 3]].PrefetchActor();
+		// The last one leaves the render state behind as if all had been drawn normally.
+		if (i + 1 == count || !sprite.DrawInRun()) sprite.Draw(GLPASS_TRANSLUCENT);
 	}
 	PendingSprites.Clear();
 	RenderSprite.Unclock();
@@ -840,6 +894,29 @@ void GLDrawList::DrawSorted()
 
 //==========================================================================
 //
+// The list is sorted by texture, so the next item is rarely close in memory.
+//
+//==========================================================================
+void GLDrawList::PrefetchItem(const GLDrawItem &item)
+{
+	const char *data;
+	size_t size;
+	if (item.rendertype == GLDIT_WALL)
+	{
+		data = (const char *)&walls[item.index];
+		size = sizeof(GLWall);
+	}
+	else if (item.rendertype == GLDIT_FLAT)
+	{
+		data = (const char *)&flats[item.index];
+		size = sizeof(GLFlat);
+	}
+	else return;
+	for (size_t line = 0; line < size; line += 64) PREFETCH(data + line);
+}
+
+//==========================================================================
+//
 //
 //
 //==========================================================================
@@ -850,6 +927,8 @@ void GLDrawList::Draw(int pass)
 	gl_Batch.Begin();
 	for(unsigned i=0;i<drawitems.Size();i++)
 	{
+		if (i + 6 < drawitems.Size()) PrefetchItem(drawitems[i + 6]);
+		if (i + 3 < drawitems.Size() && drawitems[i + 3].rendertype == GLDIT_WALL) walls[drawitems[i + 3].index].PrefetchSlot();
 		DoDraw(pass, i);
 	}
 	gl_Batch.End();
@@ -1065,6 +1144,7 @@ void GLDrawList::AddFlat(GLFlat * flat)
 void GLDrawList::AddSprite(GLSprite * sprite)
 {	
 	//@sync-drawinfo
+	if (sprite->modelframe != NULL) hasmodels=true;
 	drawitems.Push(GLDrawItem(GLDIT_SPRITE,sprites.Push(*sprite)));
 }
 

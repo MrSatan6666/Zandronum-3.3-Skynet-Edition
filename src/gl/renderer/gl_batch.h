@@ -154,15 +154,23 @@ struct FBatchStaticUpload
 	unsigned int dest, count;	// where it goes, in vertices or indices
 };
 
-struct FBatchVertex
+struct FBatchPosition
 {
 	float x, z, y;			// same order as in FFlatVertex
 	float u, v;
+};
+
+struct FBatchAttributes
+{
 	float color[4];
 	float fogparams[3];
 	float lightlevel;
 	float glowdist[2];
 	float lightindex;		// entry in the light buffer, -1 for no lights
+};
+
+struct FBatchVertex : public FBatchPosition, public FBatchAttributes
+{
 };
 
 class FRenderBatch
@@ -196,6 +204,16 @@ class FRenderBatch
 
 	bool mActive;
 	bool mArraysBound;
+
+	// [Karto] Mapping a buffer for each batch makes some drivers wait for their own thread each time. So there are two
+	// that stay mapped and take turns, if the driver can do that. The fence tells when the card is done with one.
+	struct FMappedBuffer
+	{
+		unsigned int buffer;
+		char *map;
+		GLsync fence;
+	};
+	FMappedBuffer mMappedVertices[2], mMappedIndices[2];
 
 	unsigned int mVertexBuffer, mIndexBuffer;
 	unsigned int mVertexPos, mIndexPos;		// Write positions inside the buffers
@@ -262,9 +280,23 @@ class FRenderBatch
 	FBlendState mSavedBlend;
 	float mSavedGlow[2];
 
+	// [Karto] The position doesn't go through mCurrent, because copying it all right after a part was written is slow.
+	void SetVertex(FBatchVertex &vertex, float x, float z, float y, float u, float v)
+	{
+		vertex.x = x;
+		vertex.z = z;
+		vertex.y = y;
+		vertex.u = u;
+		vertex.v = v;
+		static_cast<FBatchAttributes &>(vertex) = mCurrent;
+	}
+
 	void ApplyBlendState();
 	void BindArrays();
 	void UnbindArrays();
+	bool CreateMappedBuffers(unsigned int target, unsigned int size, FMappedBuffer *buffers);
+	void DeleteMappedBuffers(FMappedBuffer *buffers);
+	void RestartBuffer(unsigned int target);
 	void Upload(unsigned int target, unsigned int offset, unsigned int size, const void *data);
 	void DoFlush();
 	void DoFlushStream();
@@ -337,6 +369,7 @@ public:
 	// the same as last time, it's drawn from the static buffer instead. id must
 	// be the same for the same wall every frame and must not be 0.
 	void MarkStaticPrimitive();
+	void PrefetchStatic(unsigned int id) const;
 	void EndStaticPrimitive(unsigned int id);
 
 	// Vertex attributes
@@ -378,13 +411,17 @@ public:
 			return;
 		}
 		if (mVertexCount == mVertices.Size()) GrowVertexArray();
-		mCurrent.x = x;
-		mCurrent.z = z;
-		mCurrent.y = y;
-		mVertices[mVertexCount++] = mCurrent;
+		SetVertex(mVertices[mVertexCount++], x, z, y, mCurrent.u, mCurrent.v);
 	}
 
 	void EndPrimitive();
+
+	// A rectangle that needs the same render state as the last primitive. What was requested since then is ignored.
+	void AddQuad(const float (&corners)[4][3], float ul, float ur, float vt, float vb);
+
+	// Changes when the render state has changed since a primitive was added, but not only then.
+	unsigned int FlushCount() const { return mFlushCount; }
+	const float *CurrentFogParams() const { return mCurrent.fogparams; }
 
 	// Render state. These are only called by FRenderState and return false if the caller has to set the state itself.
 	bool BlendFunc(int src, int dst);

@@ -77,6 +77,7 @@ extern long gl_frameMS;
 
 // see FShaderManager::CheckShaderSources
 static bool gl_shaderlightbuffer = true;
+static bool gl_shadersharebright = true;
 static bool gl_shaderpremultiply = true;
 
 bool FShader::Load(const char * name, const char * vert_prog_lump, const char * frag_prog_lump, const char * proc_prog_lump, const char * defines)
@@ -549,6 +550,7 @@ void FShaderManager::CheckShaderSources()
 {
 	gl_shaderlightbuffer = ShaderLumpHas("shaders/glsl/main.fp", "LIGHTBUFFER") && ShaderLumpHas("shaders/glsl/main.vp", "LIGHTBUFFER");
 	gl_shaderpremultiply = ShaderLumpHas("shaders/glsl/main.fp", "PREMULTIPLY") && ShaderLumpHas("shaders/glsl/main.vp", "PREMULTIPLY");
+	gl_shadersharebright = gl_shaderpremultiply && ShaderLumpHas("shaders/glsl/main.fp", "NOBRIGHT") && ShaderLumpHas("shaders/glsl/func_brightmap.fp", "NOBRIGHT");
 	if (!gl_shaderlightbuffer || !gl_shaderpremultiply)
 	{
 		Printf("A mod replaces the main shaders: %s\n", !gl_shaderlightbuffer ? "no light buffer and no premultiplied sprites" : "no premultiplied sprites");
@@ -561,6 +563,12 @@ void FShaderManager::CheckShaderSources()
 			gl_shaderlightbuffer = false;
 		}
 	}
+}
+
+// True if premultiplied sprites with and without a brightmap can use the same shader.
+bool gl_SpritesShareBrightmap()
+{
+	return gl_shadersharebright;
 }
 
 bool FShaderManager::LightBufferOK() const

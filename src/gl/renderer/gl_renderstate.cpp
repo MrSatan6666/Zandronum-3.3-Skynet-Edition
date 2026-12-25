@@ -376,6 +376,21 @@ bool FRenderState::CanPremultiply() const
 
 //==========================================================================
 //
+// Switches a premultiplied sprite without a brightmap to the brightmap shader
+//
+//==========================================================================
+
+bool FRenderState::ShareBrightmapShader()
+{
+	if (!mBrightmapEnabled || mEffectState != 0 || !gl_SpritesShareBrightmap()) return false;
+	mEffectState = 3;
+	if (CanPremultiply()) return true;
+	mEffectState = 0;
+	return false;
+}
+
+//==========================================================================
+//
 // Apply State
 //
 //==========================================================================

@@ -89,6 +89,7 @@ public:
 	bool Get(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry);
 	bool GetBright(FGLTexture *tex, int translation, FGLTexture *brightmap, FSpriteAtlasEntry &entry);
 	void Bind(int page, bool bright);
+	bool HasBright(int page) const { return mPages[page].brighttexture != 0; }
 
 	void Invalidate(FGLTexture *tex);
 	void Reset();

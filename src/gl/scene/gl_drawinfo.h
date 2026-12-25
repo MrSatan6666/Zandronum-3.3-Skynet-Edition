@@ -98,6 +98,7 @@ struct GLDrawList
 	TArray<GLFlat> flats;
 	TArray<GLSprite> sprites;
 	TArray<GLDrawItem> drawitems;
+	bool hasmodels;		// some of the sprites are models
 	int SortNodeStart;
 	SortNode * sorted;
 
@@ -105,6 +106,7 @@ public:
 	GLDrawList()
 	{
 		next=NULL;
+		hasmodels=false;
 		SortNodeStart=-1;
 		sorted=NULL;
 	}
@@ -133,6 +135,7 @@ public:
 	SortNode * SortSpriteList(SortNode * head);
 	SortNode * DoSort(SortNode * head);
 	
+	void PrefetchItem(const GLDrawItem &item);
 	void DoDraw(int pass, int index);
 	void DoDrawSorted(SortNode * node);
 	void DrawSortedItem(int index);
