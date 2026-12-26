@@ -1006,15 +1006,41 @@ public:
 // info for drawing
 // NOTE: The first member variable *must* be x.
 	fixed_t	 		x,y,z;
-	AActor			*snext, **sprev;	// links in sector (if needed)
+
+// These are the fields that TickAtRest reads. They're kept together, because with
+// thousands of actors most of the time is spent on waiting for their memory.
+	fixed_t			velx, vely, velz;	// velocity
 	angle_t			angle;
+	fixed_t			floorz;				// highest of contacted secs
+	SDWORD			tics;				// state tic counter
+	DWORD			flags;
+	DWORD			flags2;			// Heretic flags
+	DWORD			flags3;			// [RH] Hexen/Heretic actor-dependant behavior made flaggable
+	DWORD			flags4;			// [RH] Even more flags!
+	DWORD			flags5;			// OMG! We need another one.
+	DWORD			flags6;			// Shit! Where did all the flags go?
+	DWORD			flags7;			// 
+	DWORD			effects;			// [RH] see p_effect.h
+	int				waterlevel;		// 0=none, 1=feet, 2=waist, 3=eyes
+	int PoisonDurationReceived; // Duration left for receiving poison damage.
+	// [RH] Used to interpolate the view to get >35 FPS
+	fixed_t PrevX, PrevY, PrevZ;
+	angle_t PrevAngle;
+	FState			*state;
+	player_t		*player;		// only valid if type of APlayerPawn
+	struct sector_t	*Sector;
+	struct sector_t	*floorsector;
+	AActor			*BlockingMobj;	// Actor that blocked the last move
+	TObjPtr<AInventory>	Inventory;		// [RH] This actor's inventory
+	BYTE			boomwaterlevel;	// splash information for non-swimmable water sectors
+
+	AActor			*snext, **sprev;	// links in sector (if needed)
 	int				sprite;				// used to find patch_t and flip value
 	BYTE			frame;				// sprite frame to draw
 	fixed_t			scaleX, scaleY;		// Scaling values; FRACUNIT is normal size
 	FRenderStyle	RenderStyle;		// Style to draw this actor with
 	DWORD			renderflags;		// Different rendering flags
 	FTextureID		picnum;				// Draw this instead of sprite if valid
-	DWORD			effects;			// [RH] see p_effect.h
 	unsigned		EffectSlot;			// place in the list of actors that may have effects + 1 (see P_TrackEffects)
 	fixed_t			alpha;
 	DWORD			fillcolor;			// Color to draw when STYLE_Shaded
@@ -1023,29 +1049,17 @@ public:
 	fixed_t			pitch;
 	angle_t			roll;	// This was fixed_t before, which is probably wrong
 	FBlockNode		*BlockNode;			// links in blocks (if needed)
-	struct sector_t	*Sector;
 	subsector_t *		subsector;
-	fixed_t			floorz, ceilingz;	// closest together of contacted secs
+	fixed_t			ceilingz;		// lowest of contacted secs
 	fixed_t			dropoffz;		// killough 11/98: the lowest floor over all contacted Sectors.
 
-	struct sector_t	*floorsector;
 	FTextureID		floorpic;			// contacted sec floorpic
 	struct sector_t	*ceilingsector;
 	FTextureID		ceilingpic;			// contacted sec ceilingpic
 	fixed_t			radius, height;		// for movement checking
 	fixed_t			projectilepassheight;	// height for clipping projectile movement against this actor
-	fixed_t			velx, vely, velz;	// velocity
-	SDWORD			tics;				// state tic counter
-	FState			*state;
 	SDWORD			Damage;			// For missiles and monster railgun
 	int				projectileKickback;
-	DWORD			flags;
-	DWORD			flags2;			// Heretic flags
-	DWORD			flags3;			// [RH] Hexen/Heretic actor-dependant behavior made flaggable
-	DWORD			flags4;			// [RH] Even more flags!
-	DWORD			flags5;			// OMG! We need another one.
-	DWORD			flags6;			// Shit! Where did all the flags go?
-	DWORD			flags7;			// 
 
 	// [BB] If 0, everybody can see the actor, if > 0, only members of team (VisibleToTeam-1) can see it.
 	DWORD			VisibleToTeam;
@@ -1074,7 +1088,6 @@ public:
 									// player to freeze a bit after teleporting
 	SDWORD			threshold;		// if > 0, the target will be chased
 									// no matter what (even if shot)
-	player_t		*player;		// only valid if type of APlayerPawn
 	TObjPtr<AActor>	LastLookActor;	// Actor last looked for (if TIDtoHate != 0)
 	fixed_t			SpawnPoint[3]; 	// For nightmare respawn
 	WORD			SpawnAngle;
@@ -1098,8 +1111,6 @@ public:
 
 	AActor			*inext, **iprev;// Links to other mobjs in same bucket
 	TObjPtr<AActor> goal;			// Monster's goal if not chasing anything
-	int				waterlevel;		// 0=none, 1=feet, 2=waist, 3=eyes
-	BYTE			boomwaterlevel;	// splash information for non-swimmable water sectors
 	BYTE			MinMissileChance;// [RH] If a random # is > than this, then missile attack.
 	SBYTE			LastLookPlayerNumber;// Player number last looked for (if TIDtoHate == 0)
 	WORD			BounceFlags;	// which bouncing type?
@@ -1122,7 +1133,6 @@ public:
 	FString *		Tag;			// Strife's tag name.
 	int				DesignatedTeam;	// Allow for friendly fire cacluations to be done on non-players.
 
-	AActor			*BlockingMobj;	// Actor that blocked the last move
 	line_t			*BlockingLine;	// Line that blocked the last move
 
 	int PoisonDamage; // Damage received per tic from poison.
@@ -1132,14 +1142,12 @@ public:
 
 	int PoisonDamageReceived; // Damage received per tic from poison.
 	FNameNoInit PoisonDamageTypeReceived; // Damage type received by poison.
-	int PoisonDurationReceived; // Duration left for receiving poison damage.
 	int PoisonPeriodReceived; // How often poison damage is applied. (Every X tics.)
 	TObjPtr<AActor> Poisoner; // Last source of received poison damage.
 
 	// a linked list of sectors where this object appears
 	struct msecnode_t	*touching_sectorlist;				// phares 3/14/98
 
-	TObjPtr<AInventory>	Inventory;		// [RH] This actor's inventory
 	DWORD			InventoryID;	// A unique ID to keep track of inventory items
 
 	//Added by MC:
@@ -1210,10 +1218,6 @@ public:
 
 	// [BC] End of ST stuff.
 
-	// [RH] Used to interpolate the view to get >35 FPS
-	fixed_t PrevX, PrevY, PrevZ;
-	angle_t PrevAngle;
-
 	// [BB] Last tic in which the server sent a xyz-position / movedir update about this actor to the clients.
 	int	lastNetXUpdateTic, lastNetYUpdateTic, lastNetZUpdateTic, lastNetVelXUpdateTic, lastNetVelYUpdateTic, lastNetVelZUpdateTic, lastNetMovedirUpdateTic;
 
@@ -1263,6 +1267,7 @@ private:
 	friend bool P_IsTIDUsed(int tid);
 
 	sector_t *LinkToWorldForMapThing ();
+	bool TickAtRest ();
 
 public:
 	void LinkToWorld (bool buggy=false);

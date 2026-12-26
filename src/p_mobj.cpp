@@ -3966,11 +3966,99 @@ void AActor::SetAngle(angle_t ang, bool interpolate)
 	}
 }
 
+//==========================================================================
+//
+// AActor :: TickAtRest
+//
+// Most actors have nothing to do most of the time: they lie around, or wait
+// for their next state. If Tick wouldn't do anything but advance the tic
+// counter, this does that and returns true. Whatever isn't certain here is
+// left to Tick, so anything that's added to Tick must be checked here, too.
+//
+//==========================================================================
+
+inline bool AActor::TickAtRest ()
+{
+	if ((velx | vely | velz) != 0 || (tics <= 1 && tics != -1) || state == NULL || player != NULL)
+		return false;
+
+	if ((flags7 & MF7_HANDLENODELAY) || (level.flags2 & LEVEL2_FROZEN) || CLIENT_PREDICT_IsPredicting ())
+		return false;
+
+	if (flags5 & MF5_NOINTERACTION)
+	{
+		if (!(flags & MF_NOBLOCKMAP))
+			return false;
+	}
+	else
+	{
+		if (z != floorz || waterlevel != 0 || boomwaterlevel != 0 ||
+			PoisonDurationReceived != 0 || Sector == NULL || level.Scrolls != NULL)
+			return false;
+
+		if ((flags & (MF_MISSILE | MF_SKULLFLY | MF_STEALTH | MF_UNMORPHED)) ||
+			(flags2 & (MF2_BLASTED | MF2_WINDTHRUST)) ||
+			(flags4 & (MF4_VFRICTION | MF4_SCROLLMOVE)) ||
+			(flags6 & (MF6_TOUCHY | MF6_BOSSCUBE)) ||
+			(effects & (FX_ROCKET | FX_GRENADE | FX_VISIBILITYPULSE)))
+			return false;
+
+		// See Crash
+		if (((flags & MF_CORPSE) || (flags6 & MF6_KILLED)) && !(flags3 & MF3_CRASHED) &&
+			!(flags & MF_ICECORPSE) && !(flags6 & MF6_DONTCORPSE))
+			return false;
+
+		if (Inventory != NULL)
+			return false;
+
+		// See UpdateWaterLevel
+		if ((Sector->MoreFlags & SECF_UNDERWATER) || Sector->heightsec != NULL || Sector->e->XFloor.ffloors.Size () != 0)
+			return false;
+
+		// It may slide down a steep slope.
+		if ((flags & MF_SOLID) && !(flags & (MF_NOCLIP | MF_NOGRAVITY | MF_NOBLOCKMAP)) &&
+			(floorsector->floorplane.c < STEEPSLOPE || floorsector->e->XFloor.ffloors.Size () != 0))
+			return false;
+	}
+
+	// It may respawn, but most of the time it only counts the tics.
+	if (tics == -1 && NETWORK_InClientMode () == false &&
+		((flags5 & MF5_ALWAYSRESPAWN) ||
+		((flags3 & MF3_ISMONSTER) && !(flags2 & MF2_DORMANT) && !(flags5 & MF5_NEVERRESPAWN))))
+	{
+		const int respawn_monsters = G_SkillProperty (SKILLP_Respawn);
+		if (respawn_monsters || (flags5 & MF5_ALWAYSRESPAWN))
+		{
+			if (G_SkillProperty (SKILLP_RespawnLimit) > 0)
+				return false;
+			if ((SWORD)(movecount + 1) >= respawn_monsters && !(level.time & 31))
+				return false;
+			movecount++;
+		}
+	}
+
+	if (PrevX != x || PrevY != y || PrevZ != z || PrevAngle != angle)
+	{
+		PrevX = x;
+		PrevY = y;
+		PrevZ = z;
+		PrevAngle = angle;
+	}
+	if (!(flags5 & MF5_NOINTERACTION) && BlockingMobj != NULL)
+		BlockingMobj = NULL;
+	if (tics != -1)
+		tics--;
+	return true;
+}
+
 //
 // P_MobjThinker
 //
 void AActor::Tick ()
 {
+	if (TickAtRest ())
+		return;
+
 	// [BB] Start to measure how much outbound net traffic this call of AActor::Tick() needs.
 	NETWORK_StartTrafficMeasurement ( );
 

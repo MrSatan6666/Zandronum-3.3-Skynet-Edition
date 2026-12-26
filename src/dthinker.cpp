@@ -416,9 +416,21 @@ void DThinker::DestroyMostThinkersInList (FThinkerList &list, int stat)
 	}
 }
 
+// The thinkers of the last tic in the order they were ticked, to know which ones
+// will most likely come next. They may be gone by now, so these must never be
+// accessed. They're only good for asking for their memory ahead of time, and it
+// doesn't matter if that's wrong.
+static TArray<const void *> ThinkerOrder[2];	// this tic's and last tic's
+static int ThisOrder;
+static unsigned int LastOrderPos;
+
 void DThinker::RunThinkers ()
 {
 	int i, count;
+
+	ThisOrder ^= 1;
+	ThinkerOrder[ThisOrder].Clear ();
+	LastOrderPos = 0;
 
 	ThinkCycles.Reset();
 
@@ -451,6 +463,35 @@ void DThinker::RunThinkers ()
 #endif
 // How much of an actor Tick() usually reads
 enum { THINKER_PREFETCH = 576 };
+// How much of it is enough to find out that there's nothing to do (see AActor::TickAtRest)
+enum { THINKER_PREFETCH_REST = 256 };
+// How many thinkers to look ahead for that
+enum { THINKER_LOOKAHEAD = 6 };
+
+static inline void PrefetchThinkers (const void *node)
+{
+	enum { SEARCH = 16 };
+	const TArray<const void *> &LastOrder = ThinkerOrder[ThisOrder ^ 1];
+	const unsigned int size = LastOrder.Size ();
+
+	ThinkerOrder[ThisOrder].Push (node);
+	// Skip those that are gone. If this one is new, stay here.
+	for (unsigned int i = LastOrderPos; i < size && i < LastOrderPos + SEARCH; i++)
+	{
+		if (LastOrder[i] == node)
+		{
+			LastOrderPos = i + 1;
+			if (i + THINKER_LOOKAHEAD < size)
+			{
+				for (size_t line = 0; line < THINKER_PREFETCH_REST; line += 64)
+				{
+					PREFETCH_MEMORY ((const char *)LastOrder[i + THINKER_LOOKAHEAD] + line);
+				}
+			}
+			break;
+		}
+	}
+}
 
 int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 {
@@ -466,6 +507,7 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 	{
 		++count;
 		NextToThink = node->NextThinker;
+		PrefetchThinkers (node);
 		// Most of the time here is spent on waiting for the next thinker's
 		// memory, so ask for it now. That's only a hint: it doesn't matter
 		// if it's something smaller than an actor.
@@ -493,8 +535,7 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 			// [BC] Don't tick the consoleplayer's actor in client
 			// mode, because that's done in the main prediction function
 			if (( NETWORK_InClientMode() == false ) ||
-				( node->IsKindOf( RUNTIME_CLASS( AActor )) == false ) ||
-				( static_cast<AActor *>( node ) != players[consoleplayer].mo ))
+				( node != static_cast<DThinker *>( players[consoleplayer].mo )))
 			{
 				node->Tick();
 			}
