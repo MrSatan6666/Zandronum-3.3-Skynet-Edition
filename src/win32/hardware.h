@@ -61,6 +61,9 @@ void I_CreateRenderer();
 
 void I_SaveWindowedPos ();
 void I_RestoreWindowedPos ();
+void I_FitWindow (int width, int height, bool growonly);
+struct tagMINMAXINFO;
+void I_GetWindowLimits (tagMINMAXINFO *info, int width, int height);
 
 void I_SetFPSLimit(int limit);
 

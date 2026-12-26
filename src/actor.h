@@ -1007,11 +1007,12 @@ public:
 // NOTE: The first member variable *must* be x.
 	fixed_t	 		x,y,z;
 
-// These are the fields that TickAtRest reads. They're kept together, because with
+// These are the fields that TickQuickly reads. They're kept together, because with
 // thousands of actors most of the time is spent on waiting for their memory.
 	fixed_t			velx, vely, velz;	// velocity
 	angle_t			angle;
-	fixed_t			floorz;				// highest of contacted secs
+	fixed_t			floorz, ceilingz;	// closest together of contacted secs
+	fixed_t			radius, height;		// for movement checking
 	SDWORD			tics;				// state tic counter
 	DWORD			flags;
 	DWORD			flags2;			// Heretic flags
@@ -1050,13 +1051,11 @@ public:
 	angle_t			roll;	// This was fixed_t before, which is probably wrong
 	FBlockNode		*BlockNode;			// links in blocks (if needed)
 	subsector_t *		subsector;
-	fixed_t			ceilingz;		// lowest of contacted secs
 	fixed_t			dropoffz;		// killough 11/98: the lowest floor over all contacted Sectors.
 
 	FTextureID		floorpic;			// contacted sec floorpic
 	struct sector_t	*ceilingsector;
 	FTextureID		ceilingpic;			// contacted sec ceilingpic
-	fixed_t			radius, height;		// for movement checking
 	fixed_t			projectilepassheight;	// height for clipping projectile movement against this actor
 	SDWORD			Damage;			// For missiles and monster railgun
 	int				projectileKickback;
@@ -1267,7 +1266,7 @@ private:
 	friend bool P_IsTIDUsed(int tid);
 
 	sector_t *LinkToWorldForMapThing ();
-	bool TickAtRest ();
+	bool TickQuickly ();
 
 public:
 	void LinkToWorld (bool buggy=false);

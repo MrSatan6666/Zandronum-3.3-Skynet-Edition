@@ -3968,18 +3968,21 @@ void AActor::SetAngle(angle_t ang, bool interpolate)
 
 //==========================================================================
 //
-// AActor :: TickAtRest
+// AActor :: TickQuickly
 //
-// Most actors have nothing to do most of the time: they lie around, or wait
-// for their next state. If Tick wouldn't do anything but advance the tic
-// counter, this does that and returns true. Whatever isn't certain here is
-// left to Tick, so anything that's added to Tick must be checked here, too.
+// Most actors have next to nothing to do most of the time: they lie around,
+// wait for their next state, or, like smoke and blood, rise or fall freely.
+// If Tick wouldn't do anything else, this does that and returns true. Whatever
+// isn't certain here is left to Tick, so anything that's added to Tick must be
+// checked here, too.
 //
 //==========================================================================
 
-inline bool AActor::TickAtRest ()
+inline bool AActor::TickQuickly ()
 {
-	if ((velx | vely | velz) != 0 || (tics <= 1 && tics != -1) || state == NULL || player != NULL)
+	fixed_t newz = z, newvelz = velz;
+
+	if ((velx | vely) != 0 || (tics <= 1 && tics != -1) || state == NULL || player != NULL)
 		return false;
 
 	if ((flags7 & MF7_HANDLENODELAY) || (level.flags2 & LEVEL2_FROZEN) || CLIENT_PREDICT_IsPredicting ())
@@ -3987,12 +3990,12 @@ inline bool AActor::TickAtRest ()
 
 	if (flags5 & MF5_NOINTERACTION)
 	{
-		if (!(flags & MF_NOBLOCKMAP))
+		if (velz != 0 || !(flags & MF_NOBLOCKMAP))
 			return false;
 	}
 	else
 	{
-		if (z != floorz || waterlevel != 0 || boomwaterlevel != 0 ||
+		if (waterlevel != 0 || boomwaterlevel != 0 ||
 			PoisonDurationReceived != 0 || Sector == NULL || level.Scrolls != NULL)
 			return false;
 
@@ -4003,8 +4006,21 @@ inline bool AActor::TickAtRest ()
 			(effects & (FX_ROCKET | FX_GRENADE | FX_VISIBILITYPULSE)))
 			return false;
 
+		if (velz != 0 || z != floorz)
+		{
+			// See P_ZMovement
+			if ((flags & (MF_SPECIAL | MF_FLOAT)) || (flags2 & (MF2_PASSMOBJ | MF2_FLOORCLIP)) ||
+				(zacompatflags & ZACOMPATF_OLD_ZDOOM_ZMOVEMENT))
+				return false;
+
+			newz += velz;
+			if (newz <= floorz || newz + height > ceilingz)
+				return false;
+			if (!(flags & MF_NOGRAVITY))
+				newvelz -= GetGravity ();
+		}
 		// See Crash
-		if (((flags & MF_CORPSE) || (flags6 & MF6_KILLED)) && !(flags3 & MF3_CRASHED) &&
+		else if (((flags & MF_CORPSE) || (flags6 & MF6_KILLED)) && !(flags3 & MF3_CRASHED) &&
 			!(flags & MF_ICECORPSE) && !(flags6 & MF6_DONTCORPSE))
 			return false;
 
@@ -4044,6 +4060,13 @@ inline bool AActor::TickAtRest ()
 		PrevZ = z;
 		PrevAngle = angle;
 	}
+	if (newz != z)
+	{
+		z = newz;
+		STFlags |= STFL_POSITIONCHANGED;
+	}
+	if (newvelz != velz)
+		velz = newvelz;
 	if (!(flags5 & MF5_NOINTERACTION) && BlockingMobj != NULL)
 		BlockingMobj = NULL;
 	if (tics != -1)
@@ -4056,7 +4079,7 @@ inline bool AActor::TickAtRest ()
 //
 void AActor::Tick ()
 {
-	if (TickAtRest ())
+	if (TickQuickly ())
 		return;
 
 	// [BB] Start to measure how much outbound net traffic this call of AActor::Tick() needs.

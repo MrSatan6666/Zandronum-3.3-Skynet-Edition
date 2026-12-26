@@ -463,7 +463,7 @@ void DThinker::RunThinkers ()
 #endif
 // How much of an actor Tick() usually reads
 enum { THINKER_PREFETCH = 576 };
-// How much of it is enough to find out that there's nothing to do (see AActor::TickAtRest)
+// How much of it is enough for those with next to nothing to do (see AActor::TickQuickly)
 enum { THINKER_PREFETCH_REST = 256 };
 // How many thinkers to look ahead for that
 enum { THINKER_LOOKAHEAD = 6 };
