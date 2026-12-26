@@ -477,6 +477,15 @@ extern TArray<line_t *> spechit;
 
 
 bool	P_TestMobjLocation (AActor *mobj);
+
+// Exists while a monster tries one direction after the other, see P_ChaseDirBlocked.
+struct FChaseDirTries
+{
+	FChaseDirTries (AActor *actor);
+	~FChaseDirTries ();
+};
+bool	P_ChaseDirBlocked (AActor *actor, fixed_t x, fixed_t y);
+void	P_ForgetChaseDirActors ();
 bool	P_TestMobjZ (AActor *mobj, bool quick=true, AActor **pOnmobj = NULL);
 bool	P_CheckPosition (AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bool actorsonly=false);
 bool	P_CheckPosition (AActor *thing, fixed_t x, fixed_t y, bool actorsonly=false);

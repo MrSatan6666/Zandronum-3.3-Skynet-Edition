@@ -37,6 +37,7 @@
 #include "network.h"
 
 #include "dthinker.h"
+#include "prefetch.h"
 #include "stats.h"
 #include "p_local.h"
 #include "statnums.h"
@@ -455,12 +456,6 @@ void DThinker::RunThinkers ()
 	ThinkCycles.Unclock();
 }
 
-#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
-#include <xmmintrin.h>
-#define PREFETCH_MEMORY(p) _mm_prefetch((const char *)(p), _MM_HINT_T0)
-#else
-#define PREFETCH_MEMORY(p) (void)0
-#endif
 // How much of an actor Tick() usually reads
 enum { THINKER_PREFETCH = 576 };
 // How much of it is enough for those with next to nothing to do (see AActor::TickQuickly)

@@ -34,6 +34,7 @@
 
 #include "doomdef.h"
 #include "p_local.h"
+#include "prefetch.h"
 #include "p_lnspec.h"
 #include "p_effect.h"
 #include "p_terrain.h"
@@ -1407,6 +1408,228 @@ MOVEMENT CLIPPING
 
 //==========================================================================
 //
+// P_ChaseDirBlocked
+//
+// A monster that needs a new direction tries up to nine of them. In a crowd,
+// most are blocked by the actors around it, and P_CheckPosition would look for
+// these again each time. But a try that fails because of an actor changes
+// nothing, so they can be collected once for all tries.
+//
+// Returns true only if it's certain that P_TryMove would fail at x, y because
+// of an actor. The state is then the same as after that, except that
+// BlockingMobj can be another one of the actors in the way. (Nothing looks at
+// that for monsters.) If it returns false, P_TryMove must find out.
+//
+//==========================================================================
+
+static struct
+{
+	enum { MAXACTORS = 48 };
+
+	AActor *Mover;					// NULL if nobody is looking for a direction
+	int Tries;
+	bool Ready;						// Actors is valid
+	fixed_t x, y, z, Reach;
+	unsigned int LinkCount;
+	unsigned int Count;
+	struct							// those that can block the mover
+	{
+		fixed_t x, y;
+		fixed_t Dist;				// closer than this means that they touch
+		fixed_t OldDist;			// distance from the mover
+		AActor *Actor;
+	} Actors[MAXACTORS];
+} ChaseDir;
+
+FChaseDirTries::FChaseDirTries (AActor *actor)
+{
+	ChaseDir.Mover = NULL;
+	// The first try often succeeds. Then it's not worth it to collect the actors,
+	// unless one of them has just been in the way.
+	ChaseDir.Tries = (actor->BlockingMobj != NULL);
+	ChaseDir.Ready = false;
+
+	// Only for those that P_CheckPosition does nothing special for.
+	if (actor->player == NULL &&
+		!(actor->flags & (MF_MISSILE | MF_SKULLFLY | MF_NOCLIP)) &&
+		!(actor->flags2 & MF2_BLASTED) &&
+		(!(actor->BounceFlags & BOUNCE_MBF) || (actor->flags & MF_SOLID)) &&
+		!(i_compatflags & COMPATF_NO_PASSMOBJ) &&
+		NETWORK_InClientMode () == false)
+	{
+		ChaseDir.Mover = actor;
+	}
+}
+
+FChaseDirTries::~FChaseDirTries ()
+{
+	ChaseDir.Mover = NULL;
+}
+
+// Must be called when something could have changed the actors.
+void P_ForgetChaseDirActors ()
+{
+	ChaseDir.Ready = false;
+}
+
+// Returns false if there's an actor that P_CheckPosition could do something to.
+static bool P_CollectChaseDirActors (AActor *actor)
+{
+	enum { MAXNEAR = 128 };
+	const fixed_t reach = abs (actor->Speed);
+	const FBoundingBox box (actor->x, actor->y, actor->radius + reach);
+	const int maxy = GetSafeBlockY (box.Top () - bmaporgy);
+	const int miny = GetSafeBlockY (box.Bottom () - bmaporgy);
+	const int maxx = GetSafeBlockX (box.Right () - bmaporgx);
+	const int minx = GetSafeBlockX (box.Left () - bmaporgx);
+	const fixed_t top = actor->z + actor->height;
+
+	ChaseDir.x = actor->x;
+	ChaseDir.y = actor->y;
+	ChaseDir.z = actor->z;
+	ChaseDir.Reach = reach;
+	ChaseDir.LinkCount = FBlockNode::LinkCount;
+	ChaseDir.Count = 0;
+
+	// First find out who's near, ...
+	const FBlockNode *nodes[MAXNEAR];
+	unsigned int numnodes = 0;
+
+	for (int by = MAX (miny, 0); by <= maxy && by < bmapheight; by++)
+	{
+		for (int bx = MAX (minx, 0); bx <= maxx && bx < bmapwidth; bx++)
+		{
+			const FBlockThings &things = blockthings[by * bmapwidth + bx];
+			const unsigned int skip = (bx > minx ? FBlockNode::NOTLEFT : 0) | (by > miny ? FBlockNode::NOTBOTTOM : 0);
+
+			for (unsigned int i = 0; i < things.Count; i++)
+			{
+				const FBlockThing &copy = things.Things[i];
+				const fixed_t dist = copy.radius + actor->radius + reach;
+
+				if ((abs (copy.x - actor->x) >= dist) | (abs (copy.y - actor->y) >= dist))
+					continue;
+				// It was already in another block.
+				if (copy.Span & skip)
+					continue;
+				if (things.Nodes[i] == NULL)
+					continue;
+				if (numnodes == MAXNEAR)
+					return false;
+				nodes[numnodes++] = things.Nodes[i];
+				PREFETCH_MEMORY (things.Nodes[i]);
+			}
+		}
+	}
+	// ... then get all of them from memory at the same time, ...
+	for (unsigned int i = 0; i < numnodes; i++)
+	{
+		PREFETCH_MEMORY (&nodes[i]->Me->x);
+		PREFETCH_MEMORY (&nodes[i]->Me->flags6);
+	}
+	// ... and see who matters.
+	for (unsigned int i = 0; i < numnodes; i++)
+	{
+		AActor *th = nodes[i]->Me;
+
+		if (th == actor)
+			continue;
+		if ((th->flags6 & (MF6_TOUCHY | MF6_BUMPSPECIAL)) || (th->flags2 & MF2_PUSHABLE) ||
+			((th->flags & MF_SPECIAL) && (actor->flags & MF_PICKUP)))
+			return false;
+		// It must be able to block at all, ...
+		if ((!(th->flags & MF_SOLID) || (th->flags & MF_NOCLIP) ||
+			!((actor->flags & MF_SOLID) || (actor->flags6 & MF6_BLOCKEDBYSOLIDACTORS))) &&
+			(!(actor->flags3 & th->flags3 & MF3_DONTOVERLAP) || !(th->flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE))))
+			continue;
+		// ... be at the same height, ...
+		if (actor->z >= th->z + th->height || top <= th->z)
+			continue;
+		// ... and not be something to step up on or to pass through.
+		if (th->player == NULL && !(actor->flags & MF_FLOAT) &&
+			th->z + th->height - actor->z <= actor->MaxStepHeight)
+			continue;
+		if ((th->flags2 | actor->flags2) & MF2_THRUACTORS)
+			continue;
+		if ((actor->flags6 & MF6_THRUSPECIES) && actor->GetSpecies () == th->GetSpecies ())
+			continue;
+		if (P_CheckUnblock (actor, th))
+			continue;
+		if (ChaseDir.Count < ChaseDir.MAXACTORS)
+		{
+			ChaseDir.Actors[ChaseDir.Count].x = th->x;
+			ChaseDir.Actors[ChaseDir.Count].y = th->y;
+			ChaseDir.Actors[ChaseDir.Count].Dist = th->radius + actor->radius;
+			ChaseDir.Actors[ChaseDir.Count].OldDist = P_AproxDistance (th->x - actor->x, th->y - actor->y);
+			ChaseDir.Actors[ChaseDir.Count].Actor = th;
+			ChaseDir.Count++;
+		}
+	}
+	return true;
+}
+
+bool P_ChaseDirBlocked (AActor *actor, fixed_t x, fixed_t y)
+{
+	if (ChaseDir.Mover != actor || ChaseDir.Tries++ == 0)
+		return false;
+
+	if (!ChaseDir.Ready || ChaseDir.LinkCount != FBlockNode::LinkCount ||
+		ChaseDir.x != actor->x || ChaseDir.y != actor->y || ChaseDir.z != actor->z)
+	{
+		if (!P_CollectChaseDirActors (actor))
+		{
+			ChaseDir.Mover = NULL;
+			return false;
+		}
+		ChaseDir.Ready = true;
+	}
+	if (abs (x - actor->x) > ChaseDir.Reach || abs (y - actor->y) > ChaseDir.Reach)
+		return false;
+
+	for (unsigned int i = 0; i < ChaseDir.Count; i++)
+	{
+		const fixed_t dx = ChaseDir.Actors[i].x - x;
+		const fixed_t dy = ChaseDir.Actors[i].y - y;
+
+		if ((abs (dx) >= ChaseDir.Actors[i].Dist) | (abs (dy) >= ChaseDir.Actors[i].Dist))
+			continue;
+		// Like PIT_CheckThing, let it move away from those it's stuck in.
+		if (P_AproxDistance (dx, dy) > ChaseDir.Actors[i].OldDist || (x == actor->x && y == actor->y))
+			continue;
+
+		AActor *th = ChaseDir.Actors[i].Actor;
+
+		// If its radius was changed, it may not be linked into all blocks that it
+		// touches. Then P_CheckPosition wouldn't always find it.
+		const FBoundingBox box (x, y, actor->radius);
+		const int maxy = GetSafeBlockY (box.Top () - bmaporgy);
+		const int miny = GetSafeBlockY (box.Bottom () - bmaporgy);
+		const int maxx = GetSafeBlockX (box.Right () - bmaporgx);
+		const int minx = GetSafeBlockX (box.Left () - bmaporgx);
+
+		for (const FBlockNode *node = th->BlockNode; node != NULL; node = node->NextBlock)
+		{
+			const int bx = node->BlockIndex % bmapwidth;
+			const int by = node->BlockIndex / bmapwidth;
+
+			if (bx < minx || bx > maxx || by < miny || by > maxy)
+				continue;
+
+			const FBlockThing &copy = blockthings[node->BlockIndex].Things[node->Index];
+			if (abs (copy.x - x) < copy.radius + actor->radius && abs (copy.y - y) < copy.radius + actor->radius)
+			{
+				spechit.Clear ();
+				actor->BlockingLine = NULL;
+				actor->BlockingMobj = th;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+//==========================================================================
+//
 // P_ClientIgnoresActors
 //
 // Most projectiles are never stopped on clients: the server tells them when
@@ -2311,6 +2534,8 @@ pushline:
 			P_DamageMobj(tm.thing, NULL, NULL, tm.thing->Mass >> 5, NAME_Melee);
 		}
 		numSpecHitTemp = (int)spechit.Size();
+		if (numSpecHitTemp > 0)
+			P_ForgetChaseDirActors();
 		while (numSpecHitTemp > 0)
 		{
 			// see which lines were pushed
