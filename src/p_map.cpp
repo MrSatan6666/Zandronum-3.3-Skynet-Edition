@@ -701,6 +701,8 @@ bool PIT_CheckLine(line_t *ld, const FBoundingBox &box, FCheckPosition &tm)
 	if (box.BoxOnLineSide(ld) != -1)
 		return true;
 
+	tm.TouchesNoLines = false;
+
 	// A line has been hit
 	/*
 	=
@@ -1405,6 +1407,29 @@ MOVEMENT CLIPPING
 
 //==========================================================================
 //
+// P_ClientIgnoresActors
+//
+// Most projectiles are never stopped on clients: the server tells them when
+// one hits something (see CLIENT_CanClipMovement). So there's no need to look
+// for the actors in their way, which takes long if there are thousands.
+// It's still done for those that do something to actors they touch.
+//
+//==========================================================================
+
+static bool P_ClientIgnoresActors(AActor *thing)
+{
+	return (thing->flags & MF_MISSILE)
+		&& NETWORK_InClientMode()
+		&& !(thing->flags & (MF_SOLID | MF_SPECIAL | MF_SKULLFLY))
+		&& !(thing->flags2 & (MF2_RIP | MF2_BLASTED | MF2_PASSMOBJ))
+		&& !(thing->flags6 & MF6_TOUCHY)
+		&& thing->PoisonDamage <= 0
+		&& !thing->HasSpecialMissileHit()
+		&& !CLIENT_CanClipMovement(thing);
+}
+
+//==========================================================================
+//
 // P_CheckPosition
 // This is purely informative, nothing is modified
 // (except things picked up and missile damage applied).
@@ -1440,6 +1465,7 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 
 	tm.x = x;
 	tm.y = y;
+	tm.TouchesNoLines = false;
 
 	newsec = P_PointInSector(x, y);
 	tm.ceilingline = thing->BlockingLine = NULL;
@@ -1509,7 +1535,9 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 
 	tm.stepthing = NULL;
 	FBoundingBox box(x, y, thing->radius);
+	tm.CheckedRadius = thing->radius;
 
+	if (!tm.IgnoreActors)
 	{
 		// PIT_CheckThing does nothing for actors that aren't near.
 		FBlockThingsIterator it2(box, thing, x, y);
@@ -1588,6 +1616,7 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 
 	bool good = true;
 	const bool unrestrictedSpectator = P_IsSpectatorUnrestricted(thing);
+	tm.TouchesNoLines = !unrestrictedSpectator;
 
 	while ((ld = it.Next()))
 	{
@@ -1902,6 +1931,7 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 	line_t* 	ld;
 	sector_t*	oldsec = thing->Sector;	// [RH] for sector actions
 	sector_t*	newsec;
+	bool		touchesNoLines, staysLinked;
 
 	tm.floatok = false;
 	oldz = thing->z;
@@ -1910,6 +1940,7 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 		thing->z = onfloor->ZatPoint(x, y);
 	}
 	thing->flags6 |= MF6_INTRYMOVE;
+	tm.IgnoreActors = P_ClientIgnoresActors(thing);
 	// [WS] For clients, check to see if we are allowed to clip our actor's movement.
 	if (!P_CheckPosition(thing, x, y, tm) && CLIENT_CanClipMovement(thing))
 	{
@@ -2145,7 +2176,16 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 	}
 
 	// the move is ok, so link the thing into its new position
-	thing->UnlinkFromWorld();
+	touchesNoLines = tm.TouchesNoLines && tm.CheckedRadius == thing->radius;
+	// On clients, a projectile that's still in the same single sector can stay linked there.
+	staysLinked = tm.IgnoreActors && touchesNoLines && tm.sector == thing->Sector
+		&& (thing->flags & (MF_NOBLOCKMAP | MF_NOSECTOR)) == MF_NOBLOCKMAP
+		&& thing->touching_sectorlist != NULL
+		&& thing->touching_sectorlist->m_sector == tm.sector
+		&& thing->touching_sectorlist->m_tnext == NULL;
+
+	if (!staysLinked)
+		thing->UnlinkFromWorld();
 
 	oldx = thing->x;
 	oldy = thing->y;
@@ -2162,7 +2202,10 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 	// [BC] Flag this thing as having moved.
 	thing->STFlags |= STFL_POSITIONCHANGED;
 
-	thing->LinkToWorld();
+	if (staysLinked)
+		thing->subsector = R_PointInSubsector(x, y);
+	else
+		thing->LinkToWorld(tm.sector, touchesNoLines);
 
 	if (thing->flags2 & MF2_FLOORCLIP)
 	{

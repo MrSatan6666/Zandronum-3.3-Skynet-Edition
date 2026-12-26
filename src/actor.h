@@ -835,6 +835,8 @@ public:
 	// Returns -1 for normal behavior, 0 to return false, and 1 to return true.
 	// I'm not sure I like it this way, but it will do for now.
 	virtual int SpecialMissileHit (AActor *victim);
+	// True for classes that have their own SpecialMissileHit
+	virtual bool HasSpecialMissileHit () const { return false; }
 
 	// Returns true if it's okay to switch target to "other" after being attacked by it.
 	virtual bool OkayToSwitchTarget (AActor *other);
@@ -1264,7 +1266,8 @@ private:
 
 public:
 	void LinkToWorld (bool buggy=false);
-	void LinkToWorld (sector_t *sector);
+	// touchesNoLines: nothing but the sector itself is touched at the new position
+	void LinkToWorld (sector_t *sector, bool touchesNoLines=false);
 
 	// Must be called after changing x, y or radius of an actor that's linked
 	// into the world without unlinking and linking it again: collision

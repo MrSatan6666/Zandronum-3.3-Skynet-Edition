@@ -350,7 +350,7 @@ void AActor::LinkToWorld (bool buggy)
 	LinkToWorld (sec);
 }
 
-void AActor::LinkToWorld (sector_t *sec)
+void AActor::LinkToWorld (sector_t *sec, bool touchesNoLines)
 {
 	if (sec == NULL)
 	{
@@ -385,7 +385,9 @@ void AActor::LinkToWorld (sector_t *sec)
 		// When a node is deleted, its sector links (the links starting
 		// at sector_t->touching_thinglist) are broken. When a node is
 		// added, new sector links are created.
-		P_CreateSecNodeList (this, x, y);
+		// If it's in the same single sector as before, the list is already right.
+		if (!touchesNoLines || sector_list == NULL || sector_list->m_sector != sec || sector_list->m_tnext != NULL)
+			P_CreateSecNodeList (this, x, y);
 		touching_sectorlist = sector_list;	// Attach to thing
 		sector_list = NULL;		// clear for next time
     }

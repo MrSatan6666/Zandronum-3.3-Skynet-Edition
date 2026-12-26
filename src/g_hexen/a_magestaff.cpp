@@ -64,6 +64,7 @@ class AMageStaffFX2 : public AActor
 	DECLARE_CLASS(AMageStaffFX2, AActor)
 public:
 	int SpecialMissileHit (AActor *victim);
+	bool HasSpecialMissileHit () const { return true; }
 	bool SpecialBlastHandling (AActor *source, fixed_t strength);
 };
 

@@ -449,6 +449,11 @@ struct FCheckPosition
 	bool			DoRipping;
 	AActor			*LastRipped;
 	int				PushTime;
+	// in: don't check actors, see P_ClientIgnoresActors
+	bool			IgnoreActors;
+	// out: the lines were checked, and none of them is touched with this radius
+	bool			TouchesNoLines;
+	fixed_t			CheckedRadius;
 
 	FCheckPosition(bool rip=false)
 	{
@@ -456,6 +461,9 @@ struct FCheckPosition
 		LastRipped = NULL;
 		PushTime = 0;
 		FromPMove = false;
+		IgnoreActors = false;
+		TouchesNoLines = false;
+		CheckedRadius = 0;
 	}
 };
 

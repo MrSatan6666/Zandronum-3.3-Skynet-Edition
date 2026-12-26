@@ -32,6 +32,7 @@ class ALightning : public AActor
 	DECLARE_CLASS (ALightning, AActor)
 public:
 	int SpecialMissileHit (AActor *victim);
+	bool HasSpecialMissileHit () const { return true; }
 };
 
 IMPLEMENT_CLASS(ALightning)
@@ -85,6 +86,7 @@ class ALightningZap : public AActor
 	DECLARE_CLASS (ALightningZap, AActor)
 public:
 	int SpecialMissileHit (AActor *thing);
+	bool HasSpecialMissileHit () const { return true; }
 };
 
 IMPLEMENT_CLASS (ALightningZap)
