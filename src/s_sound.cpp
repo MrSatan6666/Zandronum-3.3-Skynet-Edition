@@ -143,6 +143,7 @@ int S_SoundCurveSize;
 FBoolCVar noisedebug ("noise", false, 0);	// [RH] Print sound debugging info?
 CVAR (Int, snd_channels, 32, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)	// number of channels available
 CVAR (Bool, snd_flipstereo, false, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+CVAR (Bool, snd_skipfar, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)	// don't start sounds that nobody can hear
 
 // [AK] Prevents any music changes as if a playlist was playing, originally from ZCC.
 CVAR (Bool, snd_lockmusic, false, CVAR_ARCHIVE);
@@ -609,6 +610,93 @@ void S_UnloadSound (sfxinfo_t *sfx)
 
 //==========================================================================
 //
+// Finding the sounds of an actor or with an ID
+//
+// With thousands of monsters, hundreds of sounds start in every tic, and each
+// went through the list of all sounds several times. The sounds are now also
+// kept in short lists by actor, by ID and by original ID. Several actors or IDs
+// can share one, so the callers still compare everything that they did before.
+// The order is the same as in the full list.
+//
+// The idea is from Aiur850's Zandronum-MultiThread.
+//
+//==========================================================================
+
+enum { SNDHASH_ACTOR, SNDHASH_ID, SNDHASH_ORGID, NUM_SNDHASHES };
+enum { SNDHASH_SIZE = 256 };
+
+// With more sounds than this, new ones that are out of earshot are not started at all.
+// The sound system can only mix snd_channels of them (32 by default) anyway.
+enum { MANY_SOUNDS = 64 };
+static int NumChannels;		// Number of sounds in the list.
+
+static FSoundChan *SoundHash[NUM_SNDHASHES][SNDHASH_SIZE];
+static QWORD NextSoundOrder;
+
+static inline FSoundChan **S_ActorHash(const AActor *actor)
+{
+	size_t key = (size_t)actor;
+	return &SoundHash[SNDHASH_ACTOR][((key >> 4) ^ (key >> 12)) & (SNDHASH_SIZE - 1)];
+}
+
+static inline FSoundChan **S_IDHash(int which, int id)
+{
+	return &SoundHash[which][(unsigned)id & (SNDHASH_SIZE - 1)];
+}
+
+static void S_AddToHash(FSoundChan *chan, int which, FSoundChan **link)
+{
+	// Usually this is the newest sound, so it goes first. A sound that is given to
+	// another actor keeps its age.
+	while (*link != NULL && (*link)->Order > chan->Order)
+	{
+		link = &(*link)->HashNext[which];
+	}
+	chan->HashNext[which] = *link;
+	chan->HashPrev[which] = link;
+	if (*link != NULL)
+	{
+		(*link)->HashPrev[which] = &chan->HashNext[which];
+	}
+	*link = chan;
+}
+
+static void S_RemoveFromHash(FSoundChan *chan, int which)
+{
+	if (chan->HashPrev[which] != NULL)
+	{
+		*(chan->HashPrev[which]) = chan->HashNext[which];
+		if (chan->HashNext[which] != NULL)
+		{
+			chan->HashNext[which]->HashPrev[which] = chan->HashPrev[which];
+		}
+		chan->HashNext[which] = NULL;
+		chan->HashPrev[which] = NULL;
+	}
+}
+
+// Must be called whenever the source of a sound has changed.
+static void S_HashChannelActor(FSoundChan *chan)
+{
+	S_RemoveFromHash(chan, SNDHASH_ACTOR);
+	if (chan->SourceType == SOURCE_Actor)
+	{
+		S_AddToHash(chan, SNDHASH_ACTOR, S_ActorHash(chan->Actor));
+	}
+}
+
+// Must be called when a channel has been filled in.
+static void S_HashChannel(FSoundChan *chan)
+{
+	S_HashChannelActor(chan);
+	S_RemoveFromHash(chan, SNDHASH_ID);
+	S_AddToHash(chan, SNDHASH_ID, S_IDHash(SNDHASH_ID, chan->SoundID));
+	S_RemoveFromHash(chan, SNDHASH_ORGID);
+	S_AddToHash(chan, SNDHASH_ORGID, S_IDHash(SNDHASH_ORGID, chan->OrgID));
+}
+
+//==========================================================================
+//
 // S_GetChannel
 //
 // Returns a free channel for the system sound interface.
@@ -631,6 +719,8 @@ FISoundChannel *S_GetChannel(void *syschan)
 	}
 	S_LinkChannel(chan, &Channels);
 	chan->SysChannel = syschan;
+	chan->Order = ++NextSoundOrder;
+	NumChannels++;
 	return chan;
 }
 
@@ -645,6 +735,11 @@ FISoundChannel *S_GetChannel(void *syschan)
 void S_ReturnChannel(FSoundChan *chan)
 {
 	S_UnlinkChannel(chan);
+	for (int i = 0; i < NUM_SNDHASHES; ++i)
+	{
+		S_RemoveFromHash(chan, i);
+	}
+	NumChannels--;
 	memset(chan, 0, sizeof(*chan));
 	S_LinkChannel(chan, &FreeChannels);
 }
@@ -865,6 +960,84 @@ static void CalcPolyobjSoundOrg(const FPolyObj *poly, fixed_t *x, fixed_t *y, fi
 	poly->ClosestPoint(*x, *y, *x, *y, &side);
 	sec = side->sector;
 	*z = clamp(*z, sec->floorplane.ZatPoint(*x, *y), sec->ceilingplane.ZatPoint(*x, *y));
+}
+
+//==========================================================================
+//
+// S_StaysSilent
+//
+// Returns true if a sound from this actor is out of earshot and doesn't need
+// to be started. With few sounds, that's only if it's also too far away for the
+// listener to get into earshot before it has ended.
+//
+// On a map with thousands of monsters, nearly all of their sounds are out of
+// earshot. They filled the sound system's channels, so that each new sound cut
+// off an older one, which then was started again in the next tic, and so on.
+//
+//==========================================================================
+
+static bool S_StaysSilent(AActor *actor, const sfxinfo_t *sfx, const FVector3 &pos, const SoundListener &listener,
+	const FRolloffInfo *rolloff, float attenuation, int channel, int chanflags)
+{
+	AActor *camera = players[consoleplayer].camera;
+
+	if (!snd_skipfar || !listener.valid || actor == NULL || actor == camera || actor->player != NULL)
+	{
+		return false;
+	}
+	// A looping sound is started only once, and something may ask if it's still playing.
+	if (chanflags & (CHAN_LOOP | CHAN_AREA | CHAN_UI | CHAN_NOPAUSE | CHAN_LISTENERZ))
+	{
+		return false;
+	}
+	// Logarithmic rolloff never gets silent. See S_GetRolloff.
+	if (rolloff->RolloffType == ROLLOFF_Log || !(attenuation > 0))
+	{
+		return false;
+	}
+
+	float range = MAX(rolloff->MinDistance, rolloff->MaxDistance) / attenuation;
+	float distsq = (pos - listener.position).LengthSquared();
+	if (!(distsq > range * range))
+	{
+		return false;
+	}
+
+	if (NumChannels <= MANY_SOUNDS)
+	{
+		unsigned int length = GSnd->GetMSLength(sfx->data);
+		if (length == 0)
+		{ // Unknown.
+			return false;
+		}
+
+		// How far can both of them get in that time? Players run at up to about 20 units per
+		// tic. Many projectiles get their speed only after their sound has started.
+		float listenerspeed = MAX(30.f, FIXED2FLOAT(abs(camera->velx)) + FIXED2FLOAT(abs(camera->vely)) + FIXED2FLOAT(abs(camera->velz)));
+		float actorspeed = MAX(FIXED2FLOAT(abs(actor->Speed)), FIXED2FLOAT(abs(actor->velx)) + FIXED2FLOAT(abs(actor->vely)) + FIXED2FLOAT(abs(actor->velz)));
+		// A lower pitch makes it longer.
+		float tics = length * (TICRATE * 1.25f / 1000.f) + 2;
+
+		range += tics * (listenerspeed + actorspeed);
+		if (!(distsq > range * range))
+		{
+			return false;
+		}
+	}
+
+	// A sound sequence waits for its sounds to end. These use CHAN_BODY, which
+	// COMPATF_MAGICSILENCE changes to CHAN_WEAPON.
+	if (channel == CHAN_BODY || (i_compatflags & COMPATF_MAGICSILENCE))
+	{
+		for (DSeqNode *seq = DSeqNode::FirstSequence(); seq != NULL; seq = seq->NextSequence())
+		{
+			if (seq->Source() == actor)
+			{
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 //==========================================================================
@@ -1092,7 +1265,8 @@ static FSoundChan *S_StartSound(AActor *actor, const sector_t *sec, const FPolyO
 	// If this actor is already playing something on the selected channel, stop it.
 	if (type != SOURCE_None && ((actor == NULL && channel != CHAN_AUTO) || (actor != NULL && S_IsChannelUsed(actor, channel, &seen))))
 	{
-		for (chan = Channels; chan != NULL; chan = chan->NextChan)
+		const bool byactor = (type == SOURCE_Actor);
+		for (chan = byactor ? *S_ActorHash(actor) : Channels; chan != NULL; chan = byactor ? chan->HashNext[SNDHASH_ACTOR] : chan->NextChan)
 		{
 			if (chan->SourceType == type && chan->EntChannel == channel)
 			{
@@ -1148,6 +1322,10 @@ static FSoundChan *S_StartSound(AActor *actor, const sector_t *sec, const FPolyO
 		{
 			SoundListener listener;
 			S_SetListener(listener, players[consoleplayer].camera);
+			if (S_StaysSilent(actor, sfx, pos, listener, rolloff, attenuation, channel, chanflags))
+			{
+				return NULL;
+			}
 			chan = (FSoundChan*)GSnd->StartSound3D (sfx->data, &listener, volume, rolloff, attenuation, pitch, basepriority, pos, vel, channel, startflags, NULL);
 		}
 		else
@@ -1190,6 +1368,7 @@ static FSoundChan *S_StartSound(AActor *actor, const sector_t *sec, const FPolyO
 		case SOURCE_Unattached:	chan->Point[0] = pt->X; chan->Point[1] = pt->Y; chan->Point[2] = pt->Z;	break;
 		default:										break;
 		}
+		S_HashChannel(chan);
 	}
 	return chan;
 }
@@ -1465,7 +1644,7 @@ sfxinfo_t *S_LoadSound(sfxinfo_t *sfx)
 
 bool S_CheckSingular(int sound_id)
 {
-	for (FSoundChan *chan = Channels; chan != NULL; chan = chan->NextChan)
+	for (FSoundChan *chan = *S_IDHash(SNDHASH_ORGID, sound_id); chan != NULL; chan = chan->HashNext[SNDHASH_ORGID])
 	{
 		if (chan->OrgID == sound_id)
 		{
@@ -1498,7 +1677,7 @@ bool S_CheckSoundLimit(sfxinfo_t *sfx, const FVector3 &pos, int near_limit, floa
 	FSoundChan *chan;
 	int count;
 	
-	for (chan = Channels, count = 0; chan != NULL && count < near_limit; chan = chan->NextChan)
+	for (chan = *S_IDHash(SNDHASH_ID, int(sfx - &S_sfx[0])), count = 0; chan != NULL && count < near_limit; chan = chan->HashNext[SNDHASH_ID])
 	{
 		if (!(chan->ChanFlags & CHAN_EVICTED) && &S_sfx[chan->SoundID] == sfx)
 		{
@@ -1581,10 +1760,10 @@ void S_StopSound (int channel)
 
 void S_StopSound (AActor *actor, int channel)
 {
-	FSoundChan *chan = Channels;
+	FSoundChan *chan = *S_ActorHash(actor);
 	while (chan != NULL)
 	{
-		FSoundChan *next = chan->NextChan;
+		FSoundChan *next = chan->HashNext[SNDHASH_ACTOR];
 		if (chan->SourceType == SOURCE_Actor &&
 			chan->Actor == actor &&
 			(chan->EntChannel == channel || (i_compatflags & COMPATF_MAGICSILENCE)))
@@ -1728,15 +1907,16 @@ void S_RelinkSound (AActor *from, AActor *to)
 	if (from == NULL)
 		return;
 
-	FSoundChan *chan = Channels;
+	FSoundChan *chan = *S_ActorHash(from);
 	while (chan != NULL)
 	{
-		FSoundChan *next = chan->NextChan;
+		FSoundChan *next = chan->HashNext[SNDHASH_ACTOR];
 		if (chan->SourceType == SOURCE_Actor && chan->Actor == from)
 		{
 			if (to != NULL)
 			{
 				chan->Actor = to;
+				S_HashChannelActor(chan);
 			}
 			else if (!(chan->ChanFlags & CHAN_LOOP))
 			{
@@ -1745,6 +1925,7 @@ void S_RelinkSound (AActor *from, AActor *to)
 				chan->Point[0] = FIXED2FLOAT(from->x);
 				chan->Point[1] = FIXED2FLOAT(from->z);
 				chan->Point[2] = FIXED2FLOAT(from->y);
+				S_HashChannelActor(chan);
 			}
 			else
 			{
@@ -1764,7 +1945,7 @@ void S_RelinkSound (AActor *from, AActor *to)
 
 bool S_ChangeSoundVolume(AActor *actor, int channel, float volume)
 {
-	for (FSoundChan *chan = Channels; chan != NULL; chan = chan->NextChan)
+	for (FSoundChan *chan = *S_ActorHash(actor); chan != NULL; chan = chan->HashNext[SNDHASH_ACTOR])
 	{
 		if (chan->SourceType == SOURCE_Actor &&
 			chan->Actor == actor &&
@@ -1789,7 +1970,7 @@ bool S_GetSoundPlayingInfo (const AActor *actor, int sound_id)
 {
 	if (sound_id > 0)
 	{
-		for (FSoundChan *chan = Channels; chan != NULL; chan = chan->NextChan)
+		for (FSoundChan *chan = *S_ActorHash(actor); chan != NULL; chan = chan->HashNext[SNDHASH_ACTOR])
 		{
 			if (chan->OrgID == sound_id &&
 				chan->SourceType == SOURCE_Actor &&
@@ -1852,7 +2033,7 @@ static bool S_IsChannelUsed(AActor *actor, int channel, int *seen)
 	{
 		return true;
 	}
-	for (FSoundChan *chan = Channels; chan != NULL; chan = chan->NextChan)
+	for (FSoundChan *chan = *S_ActorHash(actor); chan != NULL; chan = chan->HashNext[SNDHASH_ACTOR])
 	{
 		if (chan->SourceType == SOURCE_Actor && chan->Actor == actor)
 		{
@@ -1879,7 +2060,7 @@ bool S_IsActorPlayingSomething (AActor *actor, int channel, int sound_id)
 		channel = 0;
 	}
 
-	for (FSoundChan *chan = Channels; chan != NULL; chan = chan->NextChan)
+	for (FSoundChan *chan = *S_ActorHash(actor); chan != NULL; chan = chan->HashNext[SNDHASH_ACTOR])
 	{
 		if (chan->SourceType == SOURCE_Actor && chan->Actor == actor)
 		{
@@ -2034,17 +2215,12 @@ void S_EvictAllChannels()
 //
 // S_RestoreEvictedChannel
 //
-// Recursive helper for S_RestoreEvictedChannels().
+// Helper for S_RestoreEvictedChannels().
 //
 //==========================================================================
 
-void S_RestoreEvictedChannel(FSoundChan *chan)
+static void S_RestoreEvictedChannel(FSoundChan *chan)
 {
-	if (chan == NULL)
-	{
-		return;
-	}
-	S_RestoreEvictedChannel(chan->NextChan);
 	if (chan->ChanFlags & CHAN_EVICTED)
 	{
 		S_RestartSound(chan);
@@ -2077,8 +2253,20 @@ void S_RestoreEvictedChannel(FSoundChan *chan)
 
 void S_RestoreEvictedChannels()
 {
-	// Restart channels in the same order they were originally played.
-	S_RestoreEvictedChannel(Channels);
+	// Restart channels in the same order they were originally played, so the last one in the
+	// list comes first. This called itself for each one, which used up the stack and crashed
+	// the game if there were many thousands of them.
+	static TArray<FSoundChan *> chans;
+
+	chans.Clear();
+	for (FSoundChan *chan = Channels; chan != NULL; chan = chan->NextChan)
+	{
+		chans.Push(chan);
+	}
+	for (unsigned int i = chans.Size(); i-- != 0; )
+	{
+		S_RestoreEvictedChannel(chans[i]);
+	}
 }
 
 //==========================================================================
@@ -2354,6 +2542,7 @@ void S_StopChannel(FSoundChan *chan)
 			if (chan->SourceType == SOURCE_Actor)
 			{
 				chan->Actor = NULL;
+				S_HashChannelActor(chan);
 			}
 		}
 		GSnd->StopChannel(chan);
@@ -2470,6 +2659,7 @@ void S_SerializeSounds(FArchive &arc)
 		{
 			chan = (FSoundChan*)S_GetChannel(NULL);
 			arc << *chan;
+			S_HashChannel(chan);
 			// Sounds always start out evicted when restored from a save.
 			chan->ChanFlags |= CHAN_EVICTED | CHAN_ABSTIME;
 		}

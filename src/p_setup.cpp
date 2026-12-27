@@ -846,29 +846,40 @@ void P_FloodZone (sector_t *sec, int zonenum)
 	if (sec->ZoneNumber == zonenum)
 		return;
 
+	// This called itself for each neighbour, which used up the stack on maps
+	// with very many connected sectors.
+	TArray<sector_t *> tocheck;
+
 	sec->ZoneNumber = zonenum;
+	tocheck.Push(sec);
 
-	for (i = 0; i < sec->linecount; ++i)
+	while (tocheck.Pop(sec))
 	{
-		line_t *check = sec->lines[i];
-		sector_t *other;
-
-		if (check->sidedef[1] == NULL || (check->flags & ML_ZONEBOUNDARY))
-			continue;
-
-		if (check->frontsector == sec)
+		for (i = 0; i < sec->linecount; ++i)
 		{
-			assert(check->backsector != NULL);
-			other = check->backsector;
-		}
-		else
-		{
-			assert(check->frontsector != NULL);
-			other = check->frontsector;
-		}
+			line_t *check = sec->lines[i];
+			sector_t *other;
 
-		if (other->ZoneNumber != zonenum)
-			P_FloodZone (other, zonenum);
+			if (check->sidedef[1] == NULL || (check->flags & ML_ZONEBOUNDARY))
+				continue;
+
+			if (check->frontsector == sec)
+			{
+				assert(check->backsector != NULL);
+				other = check->backsector;
+			}
+			else
+			{
+				assert(check->frontsector != NULL);
+				other = check->frontsector;
+			}
+
+			if (other->ZoneNumber != zonenum)
+			{
+				other->ZoneNumber = zonenum;
+				tocheck.Push(other);
+			}
+		}
 	}
 }
 
