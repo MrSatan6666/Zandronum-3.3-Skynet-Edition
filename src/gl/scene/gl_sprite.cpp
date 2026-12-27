@@ -91,7 +91,7 @@ enum HWRenderStyle
 {
 	STYLEHW_Normal,			// default
 	STYLEHW_Solid,			// drawn solid (needs special treatment for sprites)
-	STYLEHW_NoAlphaTest,	// disable alpha test
+	STYLEHW_NoAlphaTest = GLSprite::NoAlphaTest,	// disable alpha test
 };
 
 
@@ -145,9 +145,54 @@ int GLSprite::PremultipliedTextureMode() const
 //==========================================================================
 bool GLSprite::UsesXYBillboard() const
 {
-	return ( (particle && gl_billboard_particles) || (!(actor && actor->renderflags & RF_FORCEYBILLBOARD)
+	return ( (particle && gl_billboard_particles) || (!(actor && actorflags & RF_FORCEYBILLBOARD)
 	         //&& GLRenderer->mViewActor != NULL
-	         && (gl_billboard_mode == 1 || (actor && actor->renderflags & RF_FORCEXYBILLBOARD ))) );
+	         && (gl_billboard_mode == 1 || (actor && actorflags & RF_FORCEXYBILLBOARD ))) );
+}
+
+//==========================================================================
+//
+// The corners in the order of a triangle strip, as x, z, y
+//
+//==========================================================================
+
+void GLSprite::GetCorners(bool xybillboard, float (*corners)[3]) const
+{
+	Vector v[4];
+
+	if (xybillboard)
+	{
+		// Rotate the sprite about the vector starting at the center of the sprite
+		// triangle strip and with direction orthogonal to where the player is looking
+		// in the x/y plane.
+		float xcenter = (x1 + x2)*0.5;
+		float ycenter = (y1 + y2)*0.5;
+		float zcenter = (z1 + z2)*0.5;
+		float angleRad = DEG2RAD(270. - float(GLRenderer->mAngles.Yaw));
+
+		Matrix3x4 mat;
+		mat.MakeIdentity();
+		mat.Translate(xcenter, zcenter, ycenter);
+		mat.Rotate(-sin(angleRad), 0, cos(angleRad), -GLRenderer->mAngles.Pitch);
+		mat.Translate(-xcenter, -zcenter, -ycenter);
+		v[0] = mat * Vector(x1, z1, y1);
+		v[1] = mat * Vector(x2, z1, y2);
+		v[2] = mat * Vector(x1, z2, y1);
+		v[3] = mat * Vector(x2, z2, y2);
+	}
+	else
+	{
+		v[0] = Vector(x1, z1, y1);
+		v[1] = Vector(x2, z1, y2);
+		v[2] = Vector(x1, z2, y1);
+		v[3] = Vector(x2, z2, y2);
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		corners[i][0] = v[i][0];
+		corners[i][1] = v[i][1];
+		corners[i][2] = v[i][2];
+	}
 }
 
 //==========================================================================
@@ -324,38 +369,9 @@ void GLSprite::Draw(int pass)
 		}
 		gl_RenderState.Apply();
 
-		Vector v1;
-		Vector v2;
-		Vector v3;
-		Vector v4;
-
-		if (drawWithXYBillboard)
-		{
-			// Rotate the sprite about the vector starting at the center of the sprite
-			// triangle strip and with direction orthogonal to where the player is looking
-			// in the x/y plane.
-			float xcenter = (x1 + x2)*0.5;
-			float ycenter = (y1 + y2)*0.5;
-			float zcenter = (z1 + z2)*0.5;
-			float angleRad = DEG2RAD(270. - float(GLRenderer->mAngles.Yaw));
-
-			Matrix3x4 mat;
-			mat.MakeIdentity();
-			mat.Translate(xcenter, zcenter, ycenter);
-			mat.Rotate(-sin(angleRad), 0, cos(angleRad), -GLRenderer->mAngles.Pitch);
-			mat.Translate(-xcenter, -zcenter, -ycenter);
-			v1 = mat * Vector(x1, z1, y1);
-			v2 = mat * Vector(x2, z1, y2);
-			v3 = mat * Vector(x1, z2, y1);
-			v4 = mat * Vector(x2, z2, y2);
-		}
-		else
-		{
-			v1 = Vector(x1, z1, y1);
-			v2 = Vector(x2, z1, y2);
-			v3 = Vector(x1, z2, y1);
-			v4 = Vector(x2, z2, y2);
-		}
+		float corners[4][3];
+		GetCorners(drawWithXYBillboard, corners);
+		const float *v1 = corners[0], *v2 = corners[1], *v3 = corners[2], *v4 = corners[3];
 
 		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
 		if (gltexture)
@@ -1000,6 +1016,11 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	// end of light calculation
 
 	actor=thing;
+	actorflags = thing->renderflags;
+	lightx = thing->x;
+	lighty = thing->y;
+	lightz = thing->z + (thing->height>>1);
+	lightsub = thing->subsector;
 	// on a helper thread a stand-in, which is replaced when the sprite goes into the draw list
 	index = gl_setupsink != NULL ? gl_setupsink->NextSpriteIndex() : GLRenderer->gl_spriteindex++;
 	particle=NULL;

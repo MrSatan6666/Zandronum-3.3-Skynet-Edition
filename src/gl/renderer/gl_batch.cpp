@@ -62,6 +62,7 @@ int batch_drawcalls, batch_primitives, batch_cached;
 
 FRenderBatch::FRenderBatch()
 {
+	mVertexSource = NULL;
 	mActive = mArraysBound = false;
 	mVertexBuffer = mIndexBuffer = 0;
 	mVertexPos = mIndexPos = 0;
@@ -388,7 +389,8 @@ void FRenderBatch::DoFlushStream()
 
 	// The indices are already absolute. PrepareVertexSpace made sure that the
 	// new vertices fit at mVertexPos, which is where mBatchBase points to.
-	if (vertexsize > 0) Upload(GL_ARRAY_BUFFER, mVertexPos, vertexsize, &mVertices[0]);
+	if (vertexsize > 0) Upload(GL_ARRAY_BUFFER, mVertexPos, vertexsize, mVertexSource != NULL ? mVertexSource : &mVertices[0]);
+	mVertexSource = NULL;
 	Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, indexsize, &mIndices[0]);
 	// The lights these primitives use must be in the GL buffer.
 	if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
@@ -1068,6 +1070,66 @@ void FRenderBatch::EndPrimitive()
 	}
 
 	if (mVertexCount >= MAX_BATCH_VERTICES || mIndexCount >= MAX_BATCH_INDICES) DoFlush();
+}
+
+//==========================================================================
+//
+// Many quads at once are sent from where they are. Few are added to the others.
+//
+//==========================================================================
+
+void FRenderBatch::AddQuads(const FBatchVertex *vertices, unsigned int count)
+{
+	enum { MANY_QUADS = 256 };
+
+	if (count == 0) return;
+
+	// Leave the current attributes as if each had been added with BeginPrimitive and so on.
+	const float glow0 = mCurrent.glowdist[0], glow1 = mCurrent.glowdist[1];
+	mCurrent = vertices[count * 4 - 1];
+	mCurrent.glowdist[0] = glow0;
+	mCurrent.glowdist[1] = glow1;
+	mAttrKeyValid = false;
+
+	while (count > 0)
+	{
+		if (count >= MANY_QUADS && mVertexCount > 0) DoFlush();
+		if (mVertexCount == 0) PrepareVertexSpace();
+
+		const unsigned int room = MIN<unsigned int>((MAX_BATCH_VERTICES + 3 - mVertexCount) / 4, (MAX_BATCH_INDICES + 5 - mIndexCount) / 6);
+		const unsigned int n = MIN(room, count);
+		const bool direct = mVertexCount == 0 && n >= MANY_QUADS;
+		if (direct)
+		{
+			mVertexSource = vertices;
+		}
+		else
+		{
+			while (mVertexCount + n * 4 > mVertices.Size()) GrowVertexArray();
+			memcpy(&mVertices[mVertexCount], vertices, n * 4 * sizeof(FBatchVertex));
+		}
+
+		if (mIndexCount + n * 6 > mIndices.Size()) mIndices.Reserve(MAX(4096u, mIndices.Size() + n * 6));
+		unsigned int *index = &mIndices[mIndexCount];
+		unsigned int first = mBatchBase + mVertexCount;
+		for (unsigned int i = 0; i < n; i++, first += 4, index += 6)
+		{
+			// The same two triangles as in AddIndices
+			index[0] = first;
+			index[1] = first + 1;
+			index[2] = first + 2;
+			index[3] = first + 2;
+			index[4] = first + 1;
+			index[5] = first + 3;
+		}
+		mVertexCount += n * 4;
+		mIndexCount += n * 6;
+		batch_primitives += n;
+		vertices += n * 4;
+		count -= n;
+
+		if (direct || mVertexCount >= MAX_BATCH_VERTICES || mIndexCount >= MAX_BATCH_INDICES) DoFlush();
+	}
 }
 
 //==========================================================================

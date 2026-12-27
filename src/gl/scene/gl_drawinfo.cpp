@@ -597,7 +597,11 @@ struct FSpriteSortKey
 {
 	int depth;
 	int index;
-	SortNode *node;
+	union
+	{
+		SortNode *node;
+		int item;
+	};
 };
 
 struct FSpriteSortFarFirst
@@ -624,7 +628,7 @@ SortNode * GLDrawList::SortSpriteList(SortNode * head)
 	for(n=head;n;n=n->next)
 	{
 		const GLSprite *s = &sprites[drawitems[n->itemindex].index];
-		FSpriteSortKey key = { s->depth, s->index, n };
+		FSpriteSortKey key = { s->depth, s->index, { n } };
 		sortspritelist.Push(key);
 	}
 	FSpriteSortFarFirst order = { !!(i_compatflags & COMPATF_SPRITESORT) };
@@ -637,6 +641,92 @@ SortNode * GLDrawList::SortSpriteList(SortNode * head)
 		parent=node;
 	}
 	return sortspritelist[0].node;
+}
+
+//==========================================================================
+//
+// Gives the same order for a list with nothing but sprites, without the
+// nodes and in linear time.
+//
+//==========================================================================
+
+void GLDrawList::SortOnlySprites(TArray<int> &order)
+{
+	struct FKey
+	{
+		unsigned int depth;		// so that a larger one comes later
+		int item;
+	};
+	static TArray<FKey> keys, temp;
+
+	const unsigned int n = drawitems.Size();
+	const bool oldorder = !!(i_compatflags & COMPATF_SPRITESORT);
+	keys.Resize(n);
+	temp.Resize(n);
+	order.Resize(n);
+
+	// Sprites with the same depth must be sorted by their index, which goes up in the list,
+	// so all that's needed is to put them in that order first. Those with the same index
+	// (parts of the same sprite) stay as they are.
+	bool ascending = true;
+	int lastindex = INT_MIN;
+	unsigned int i = 0;
+	while (i < n && ascending)
+	{
+		const int index = sprites[drawitems[i].index].index;
+		if (index < lastindex) ascending = false;
+		lastindex = index;
+		unsigned int end = i + 1;
+		while (end < n && sprites[drawitems[end].index].index == index) end++;
+		unsigned int dest = oldorder ? i : n - end;
+		for (; i < end; i++, dest++)
+		{
+			keys[dest].depth = ~((unsigned int)sprites[drawitems[i].index].depth ^ 0x80000000u);
+			keys[dest].item = i;
+		}
+	}
+	if (!ascending)
+	{
+		static TArray<FSpriteSortKey> sortkeys;
+		sortkeys.Resize(n);
+		for (i = 0; i < n; i++)
+		{
+			const GLSprite &s = sprites[drawitems[i].index];
+			sortkeys[i].depth = s.depth;
+			sortkeys[i].index = s.index;
+			sortkeys[i].item = i;
+		}
+		FSpriteSortFarFirst farfirst = { oldorder };
+		std::stable_sort(&sortkeys[0], &sortkeys[0] + n, farfirst);
+		for (i = 0; i < n; i++) order[i] = sortkeys[i].item;
+		return;
+	}
+
+	enum { BITS = 11, SIZE = 1 << BITS };
+	static unsigned int counts[3][SIZE];
+	memset(counts, 0, sizeof(counts));
+	for (i = 0; i < n; i++)
+	{
+		const unsigned int depth = keys[i].depth;
+		counts[0][depth & (SIZE - 1)]++;
+		counts[1][(depth >> BITS) & (SIZE - 1)]++;
+		counts[2][depth >> (2 * BITS)]++;
+	}
+	FKey *from = &keys[0], *to = &temp[0];
+	for (int pass = 0; pass < 3; pass++)
+	{
+		const int shift = pass * BITS;
+		unsigned int sum = 0;
+		for (i = 0; i < SIZE; i++)
+		{
+			const unsigned int c = counts[pass][i];
+			counts[pass][i] = sum;
+			sum += c;
+		}
+		for (i = 0; i < n; i++) to[counts[pass][(from[i].depth >> shift) & (SIZE - 1)]++] = from[i];
+		std::swap(from, to);
+	}
+	for (i = 0; i < n; i++) order[i] = from[i].item;
 }
 
 //==========================================================================
@@ -761,6 +851,7 @@ void GLDrawList::DoDraw(int pass, int i)
 //==========================================================================
 static TArray<int> PendingSprites;
 static FSpriteGrouper SpriteGrouper;
+static FSpriteQuads SpriteQuads;
 
 void GLDrawList::DrawSortedItem(int i)
 {
@@ -782,10 +873,18 @@ void GLDrawList::DrawPendingSprites()
 	if (PendingSprites.Size() == 0) return;
 
 	RenderSprite.Clock();
-	SpriteGrouper.Reorder(PendingSprites, sprites);
-	for (unsigned int i = 0; i < PendingSprites.Size(); i++)
+	const bool quads = SpriteQuads.Make(PendingSprites, sprites);
+	const bool reordered = SpriteGrouper.Reorder(PendingSprites, sprites, quads ? &SpriteQuads.Infos() : NULL);
+	if (quads)
 	{
-		sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);
+		SpriteQuads.Draw(PendingSprites, reordered ? &SpriteGrouper.Order() : NULL, sprites);
+	}
+	else
+	{
+		for (unsigned int i = 0; i < PendingSprites.Size(); i++)
+		{
+			sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);
+		}
 	}
 	PendingSprites.Clear();
 	RenderSprite.Unclock();
@@ -826,6 +925,17 @@ void GLDrawList::DoDrawSorted(SortNode * head)
 void GLDrawList::DrawSorted()
 {
 	if (drawitems.Size()==0) return;
+
+	if (walls.Size() == 0 && flats.Size() == 0 && sprites.Size() == drawitems.Size())
+	{
+		static TArray<int> order;
+		SortOnlySprites(order);
+		gl_Batch.Begin();
+		for (unsigned int i = 0; i < order.Size(); i++) DrawSortedItem(order[i]);
+		DrawPendingSprites();
+		gl_Batch.End();
+		return;
+	}
 
 	if (!sorted)
 	{

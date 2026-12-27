@@ -2,8 +2,82 @@
 #define __GL_SPRITEGROUP_H
 
 #include "tarray.h"
+#include "doomtype.h"
+#include "gl/renderer/gl_batch.h"
 
 class GLSprite;
+
+//==========================================================================
+//
+// FSpriteQuads
+//
+// Works out the vertices of many translucent sprites at once, on several
+// threads. This is only done for ordinary ones, whose image is in the sprite
+// atlas and that need no special drawing code. All others are left out and
+// have to be drawn with GLSprite::Draw.
+//
+// The vertices are the same as Draw would make, bit for bit. To be sure, the
+// first sprite of each run is drawn with Draw and compared.
+//
+//==========================================================================
+
+struct FSpriteQuadInfo
+{
+	const void *texture;	// as FSpriteGrouper::GetTexture
+	int style;				// as GLSprite::PremultipliedTextureMode
+	bool found;				// the two above are valid
+	bool valid;				// there are vertices
+
+	bool nofog;				// can be drawn with any fog
+	bool bright;
+	short page;
+	int effect;
+	int fogset;
+	PalEntry fogcolor;
+	float warptime;
+
+	// for FSpriteGrouper::IsCompatible
+	PalEntry fadecolor;
+	int overrideshader;
+	int colormap;
+
+	bool SameState(const FSpriteQuadInfo &o) const
+	{
+		return page == o.page && bright == o.bright && style == o.style && effect == o.effect && warptime == o.warptime;
+	}
+};
+
+class FSpriteQuads
+{
+	TArray<FSpriteQuadInfo> mInfos;
+	TArray<FBatchVertex> mVertices;
+	int mGeneration;				// of the atlas
+
+	// Only for the time while they are made
+	const int *mItems;
+	const GLSprite *mSprites;
+	FBatchVertex mBase;
+	int mFogMode;
+	int mExtraLight;
+	bool mLights;
+	bool mPremultiply[4];			// by shader index
+
+	void MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatchVertex *vertices) const;
+	void MakeQuads(unsigned from, unsigned to);
+	static void MakeQuadsFunc(void *self, unsigned from, unsigned to)
+	{
+		static_cast<FSpriteQuads *>(self)->MakeQuads(from, to);
+	}
+
+public:
+	enum { MIN_SPRITES = 64 };		// not worth it with less
+
+	// False if the current settings need the normal way for all sprites.
+	bool Make(const TArray<int> &items, const TArray<GLSprite> &sprites);
+	// Draws the sprites. items may have been reordered, then order says where each was before.
+	void Draw(const TArray<int> &items, const TArray<int> *order, TArray<GLSprite> &sprites);
+	const TArray<FSpriteQuadInfo> &Infos() const { return mInfos; }
+};
 
 //==========================================================================
 //
@@ -54,6 +128,7 @@ class FSpriteGrouper
 	TArray<int> mResult;
 	TArray<const void *> mTextures;	// texture or atlas page of each item
 	TArray<int> mStyles;			// premultiplied texture mode of each item, -1 if not premultiplied
+	TArray<int> mOrder;
 	int mHash[HASH_SIZE];
 
 	// The last group with a sprite in this cell, plus mCellBase. Anything below mCellBase
@@ -68,9 +143,12 @@ class FSpriteGrouper
 	static const void *GetTexture(const GLSprite *sprite);
 
 public:
-	// items are indices into sprites, the array will be reordered.
 	FSpriteGrouper() : mCellBase(0x40000000) {}
-	void Reorder(TArray<int> &items, const TArray<GLSprite> &sprites);
+	// items are indices into sprites. Returns true if the array has been reordered. infos can
+	// be what's already known about the items, or NULL.
+	bool Reorder(TArray<int> &items, const TArray<GLSprite> &sprites, const TArray<FSpriteQuadInfo> *infos);
+	// Where each item was before, if it has been reordered.
+	const TArray<int> &Order() const { return mOrder; }
 };
 
 #endif

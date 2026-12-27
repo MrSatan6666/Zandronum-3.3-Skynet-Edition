@@ -3449,3 +3449,193 @@ CCMD(gl_walkthreads_info)
 		Printf(" of the view\n");
 	}
 }
+
+//==========================================================================
+//
+// Threads for work that can be cut into independent pieces, when the setup
+// thread and its helpers have nothing to do. The main thread takes pieces,
+// too, and never waits for a thread that hasn't started with one, so this
+// can't take longer than doing it alone if the other cores are busy.
+//
+//==========================================================================
+
+class FTaskPool
+{
+	enum
+	{
+		AUTOMAX = 5,			// most threads gl_helperthreads -1 uses here
+		MAXTHREADS = 7,
+		SPINMICROSECONDS = 100
+	};
+
+	char mPad0[64];
+	std::atomic<unsigned> mTask;	// counts up
+	std::atomic<bool> mOpen;		// there may be pieces left
+	char mPad1[64];
+	std::atomic<unsigned> mNext;	// start of the next piece
+	char mPad2[64];
+	std::atomic<int> mInside;		// threads that may be using the task
+	char mPad3[64];
+	unsigned mCount, mPiece;
+	void (*mFunc)(void *, unsigned, unsigned);
+	void *mContext;
+	std::exception_ptr mError;		// protected by mMutex
+	unsigned mMXCSR;
+	int mThreads;
+	std::mutex mMutex;
+	std::condition_variable mWake;
+	int mSleeping;
+
+	void Work()
+	{
+		const unsigned count = mCount, piece = mPiece;
+		for (;;)
+		{
+			const unsigned from = mNext.fetch_add(piece, std::memory_order_relaxed);
+			if (from >= count) return;
+			mFunc(mContext, from, MIN(from + piece, count));
+		}
+	}
+
+	void ThreadLoop()
+	{
+		SetupThreadFPU(mMXCSR);
+		gl_insetuphelper = true;
+		unsigned last = 0;
+		for (;;)
+		{
+			auto start = std::chrono::steady_clock::now();
+			int spins = 0;
+			while (mTask.load(std::memory_order_acquire) == last)
+			{
+				SetupPause();
+				if (++spins < 256) continue;
+				spins = 0;
+				if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(SPINMICROSECONDS))
+				{
+					std::unique_lock<std::mutex> lock(mMutex);
+					mSleeping++;
+					while (mTask.load(std::memory_order_acquire) == last) mWake.wait(lock);
+					mSleeping--;
+				}
+			}
+			last = mTask.load(std::memory_order_acquire);
+
+			// The main thread closes the task and then waits until nobody is inside, so either
+			// it sees this thread or this thread sees that it's closed.
+			mInside.fetch_add(1, std::memory_order_seq_cst);
+			if (mOpen.load(std::memory_order_seq_cst))
+			{
+				try
+				{
+					Work();
+				}
+				catch (...)
+				{
+					std::lock_guard<std::mutex> lock(mMutex);
+					mError = std::current_exception();
+				}
+			}
+			mInside.fetch_sub(1, std::memory_order_seq_cst);
+		}
+	}
+
+	void Close()
+	{
+		mOpen.store(false, std::memory_order_seq_cst);
+		int spins = 0;
+		while (mInside.load(std::memory_order_seq_cst) > 0)
+		{
+			SetupPause();
+			if (++spins > 4096) std::this_thread::yield();
+		}
+	}
+
+public:
+	FTaskPool()
+	{
+		mTask.store(0);
+		mOpen.store(false);
+		mNext.store(0);
+		mInside.store(0);
+		mThreads = 0;
+		mSleeping = 0;
+#ifdef SETUP_X86
+		mMXCSR = _mm_getcsr();
+#else
+		mMXCSR = 0;
+#endif
+	}
+
+	static int WantedThreads()
+	{
+		if (gl_helperthreads == 0) return 0;
+		const int cores = WalkCores();
+		if (gl_helperthreads > 0) return clamp<int>(gl_helperthreads, 0, MIN<int>(cores - 1, MAXTHREADS));
+		return clamp<int>(cores - 2, 0, AUTOMAX);
+	}
+
+	void Prepare()
+	{
+		const int wanted = WantedThreads();
+		while (mThreads < wanted)
+		{
+			// Like the setup thread, these live until the program ends.
+			std::thread *t = new std::thread(&FTaskPool::ThreadLoop, this);
+			t->detach();
+			mThreads++;
+		}
+	}
+
+	void Run(unsigned count, unsigned piece, void (*func)(void *, unsigned, unsigned), void *context)
+	{
+		mCount = count;
+		mPiece = piece;
+		mFunc = func;
+		mContext = context;
+		mError = nullptr;
+		mNext.store(0, std::memory_order_relaxed);
+		mOpen.store(true, std::memory_order_seq_cst);
+		{
+			std::lock_guard<std::mutex> lock(mMutex);
+			mTask.fetch_add(1, std::memory_order_acq_rel);
+			if (mSleeping > 0) mWake.notify_all();
+		}
+		try
+		{
+			Work();
+		}
+		catch (...)
+		{
+			Close();
+			throw;
+		}
+		Close();
+		if (mError) std::rethrow_exception(mError);
+	}
+};
+
+void gl_RunParallel(unsigned count, unsigned piece, void (*func)(void *, unsigned, unsigned), void *context)
+{
+	static FTaskPool *pool;
+	static bool failed;
+
+	if (count > piece && !failed && FTaskPool::WantedThreads() > 0)
+	{
+		try
+		{
+			if (pool == NULL) pool = new FTaskPool;
+			pool->Prepare();
+		}
+		catch (...)
+		{
+			failed = true;	// no more threads
+		}
+		if (!failed)
+		{
+			pool->Run(count, piece, func, context);
+			return;
+		}
+	}
+	func(context, 0, count);
+}

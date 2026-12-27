@@ -299,6 +299,7 @@ public:
 class GLSprite
 {
 public:
+	enum { NoAlphaTest = 2 };	// STYLEHW_NoAlphaTest in gl_sprite.cpp
 	friend struct GLDrawList;
 	friend void Mod_RenderModel(GLSprite * spr, model_t * mdl, int framenumber);
 
@@ -328,6 +329,12 @@ public:
 	AActor * actor;
 	particle_t * particle;
 
+	// What drawing needs from the actor. With many sprites, getting it from the
+	// actors again took longer than everything that was done with it.
+	DWORD actorflags;		// renderflags
+	fixed_t lightx, lighty, lightz;
+	subsector_t * lightsub;
+
 	void SplitSprite(sector_t * frontsector, bool translucent);
 	void SetLowerParam();
 
@@ -335,6 +342,7 @@ public:
 
 	void Draw(int pass);
 	bool UsesXYBillboard() const;
+	void GetCorners(bool xybillboard, float (*corners)[3]) const;
 	bool AllowColorBlending() const;
 	int PremultipliedTextureMode() const;
 	void PutSprite(bool translucent);
@@ -363,6 +371,11 @@ void gl_GetSpriteLight(AActor * thing, int lightlevel, int rellight, FColormap *
 
 int gl_SetSpriteLighting(FRenderStyle style, AActor *thing, int lightlevel, int rellight, FColormap *cm, 
 						  PalEntry ThingColor, float alpha, bool fullbright, bool weapon);
+
+// The parts of gl_SetSpriteLight, for any thread. gl_PrepareSpriteLights must have been called for the subsector.
+void gl_PrepareSpriteLights(subsector_t *subsec);
+int gl_CalcSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, const subsector_t *subsec, int lightlevel, int rellight,
+					   const FColormap *cm, PalEntry ThingColor, float *rgb);
 
 int gl_SetSpriteLight(particle_t * thing, int lightlevel, int rellight, FColormap *cm, float alpha, PalEntry ThingColor = 0xffffff);
 void gl_GetLightForThing(AActor * thing, float upper, float lower, float & r, float & g, float & b);

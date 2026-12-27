@@ -42,6 +42,20 @@
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
 #include "gl/textures/gl_material.h"
+#include "gl/textures/gl_spriteatlas.h"
+#include "gl/renderer/gl_renderstate.h"
+#include "gl/renderer/gl_lightdata.h"
+#include "gl/dynlights/gl_dynlight.h"
+#include "gl/system/gl_interface.h"
+#include "gl/system/gl_cvars.h"
+#include "gl/data/gl_data.h"
+#include "gl/gl_functions.h"
+#include "g_level.h"
+#include "doomstat.h"
+#include "prefetch.h"
+
+EXTERN_CVAR(Bool, gl_spritepremultiply)
+EXTERN_CVAR(Bool, gl_spritebrightfog)
 
 //==========================================================================
 //
@@ -215,9 +229,9 @@ const void *FSpriteGrouper::GetTexture(const GLSprite *sprite)
 //
 //==========================================================================
 
-void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites)
+bool FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites, const TArray<FSpriteQuadInfo> *infos)
 {
-	if (items.Size() < MIN_SPRITES) return;
+	if (items.Size() < MIN_SPRITES) return false;
 
 	// When most sprites already are in the same atlas page the work below
 	// takes longer than the few draw calls it could save.
@@ -226,11 +240,27 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 	int breaks = 0;
 	for (unsigned int i = 0; i < items.Size(); i++)
 	{
-		mTextures[i] = GetTexture(&sprites[items[i]]);
-		mStyles[i] = sprites[items[i]].PremultipliedTextureMode();
+		if (infos != NULL && (*infos)[i].found)
+		{
+			mTextures[i] = (*infos)[i].texture;
+			mStyles[i] = (*infos)[i].style;
+			if (i > 0 && (*infos)[i - 1].found && mStyles[i] >= 0)
+			{
+				// The same as IsCompatible for two images in the atlas, without getting the sprites
+				const FSpriteQuadInfo &a = (*infos)[i - 1], &b = (*infos)[i];
+				if (a.texture != b.texture || a.style != b.style || a.overrideshader != b.overrideshader ||
+					a.colormap != b.colormap || a.fadecolor.d != b.fadecolor.d) breaks++;
+				continue;
+			}
+		}
+		else
+		{
+			mTextures[i] = GetTexture(&sprites[items[i]]);
+			mStyles[i] = sprites[items[i]].PremultipliedTextureMode();
+		}
 		if (i > 0 && !IsCompatible(&sprites[items[i - 1]], mTextures[i - 1], mStyles[i - 1], &sprites[items[i]], mTextures[i], mStyles[i])) breaks++;
 	}
-	if (breaks * MIN_RUN < (int)items.Size()) return;
+	if (breaks * MIN_RUN < (int)items.Size()) return false;
 
 	mGroups.Clear();
 	mNextItem.Resize(items.Size());
@@ -310,12 +340,219 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 	mCellBase += mGroups.Size();
 
 	mResult.Clear();
+	mOrder.Clear();
 	for (unsigned int i = 0; i < mGroups.Size(); i++)
 	{
 		for (int item = mGroups[i].firstitem; item >= 0; item = mNextItem[item])
 		{
 			mResult.Push(items[item]);
+			mOrder.Push(item);
 		}
 	}
 	items = mResult;
+	return true;
+}
+
+//==========================================================================
+//
+// FSpriteQuads
+//
+//==========================================================================
+
+bool FSpriteQuads::Make(const TArray<int> &items, const TArray<GLSprite> &sprites)
+{
+	OVERRIDE_FOGMODE_IF_NECESSARY
+
+	if (items.Size() < MIN_SPRITES || !gl_Batch.IsActive() || !gl_spritepremultiply || gl.shadermodel != 4 || gl_spritebrightfog ||
+		gl_fixedcolormap != CM_DEFAULT || glset.lightmode == 8 || gl_fogmode == 0 || !gl_RenderState.IsBrightmapEnabled()) return false;
+
+	mGeneration = gl_SpriteAtlas.Generation();
+	if (mGeneration == -1) return false;
+
+	mPremultiply[0] = gl_RenderState.CanPremultiplyShader(0);
+	mPremultiply[1] = mPremultiply[2] = false;
+	mPremultiply[3] = gl_RenderState.CanPremultiplyShader(3);
+	mFogMode = gl_fogmode;
+	mExtraLight = getExtraLight();
+	mBase = gl_Batch.GetCurrent();
+	mLights = gl_light_sprites && gl_lights && GLRenderer->mLightCount;
+	if (mLights)
+	{
+		// The threads only read the light lists. In the order of the list, not of the items, because that's faster.
+		const subsector_t *last = NULL;
+		for (unsigned i = 0; i < sprites.Size(); i++)
+		{
+			const GLSprite &sprite = sprites[i];
+			if (sprite.actor == NULL || sprite.lightsub == last) continue;
+			last = sprite.lightsub;
+			gl_PrepareSpriteLights(sprite.lightsub);
+		}
+	}
+
+	mInfos.Resize(items.Size());
+	mVertices.Resize(items.Size() * 4);
+	mItems = &items[0];
+	mSprites = &sprites[0];
+	gl_RunParallel(items.Size(), 256, MakeQuadsFunc, this);
+	return true;
+}
+
+void FSpriteQuads::MakeQuads(unsigned from, unsigned to)
+{
+	for (unsigned i = from; i < to; i++)
+	{
+		// They are sorted by distance, so they are all over the place in memory.
+		if (i + 8 < to)
+		{
+			const char *next = (const char *)&mSprites[mItems[i + 8]];
+			PREFETCH_MEMORY(next);
+			PREFETCH_MEMORY(next + 64);
+			PREFETCH_MEMORY(next + 128);
+			PREFETCH_MEMORY(next + 192);
+		}
+		MakeQuad(mSprites[mItems[i]], mInfos[i], &mVertices[i * 4]);
+	}
+}
+
+// This must do the same as GLSprite::Draw for the translucent pass, but it must not change
+// anything, because it runs on several threads.
+void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatchVertex *vertices) const
+{
+	info.found = info.valid = false;
+	if (sprite.gltexture == NULL || sprite.modelframe != NULL || sprite.Colormap.colormap != CM_DEFAULT) return;
+	if (!sprite.gltexture->IsTransparencyKnown()) return;
+
+	// Brightmaps are not used with fog.
+	const bool blackfade = gl_isBlack(sprite.Colormap.FadeColor);
+	const bool brightmap = blackfade && !(level.flags & LEVEL_HASFADETABLE) && sprite.RenderStyle.BlendOp == STYLEOP_Add;
+
+	FSpriteAtlasEntry atlas;
+	if (!sprite.gltexture->FindSpriteAtlas(sprite.translation, sprite.OverrideShader, brightmap, atlas, info.effect, info.warptime)) return;
+
+	info.texture = (const void *)(size_t)(atlas.page * 2 + 1 + (sprite.gltexture->tex->gl_info.Brightmap != NULL));
+	info.style = sprite.PremultipliedTextureMode();
+	info.overrideshader = sprite.OverrideShader;
+	info.colormap = sprite.Colormap.colormap;
+	info.fadecolor = sprite.Colormap.FadeColor;
+	info.found = true;
+
+	if (info.style < 0 || !mPremultiply[info.effect] || sprite.actor == NULL || sprite.RenderStyle.BlendOp != STYLEOP_Add ||
+		(sprite.RenderStyle.Flags & (STYLEF_RedIsAlpha | STYLEF_ColorIsFixed | STYLEF_InvertSource | STYLEF_InvertOverlay | STYLEF_FadeToBlack))) return;
+
+	int tm, sb, db, be;
+	gl_GetRenderStyle(sprite.RenderStyle, false, sprite.AllowColorBlending(), &tm, &sb, &db, &be);
+	float blendmode;
+	if (sb == GL_SRC_ALPHA && db == GL_ONE_MINUS_SRC_ALPHA) blendmode = 0.f;
+	else if (sb == GL_SRC_ALPHA && db == GL_ONE) blendmode = 1.f;
+	else if (sb == GL_ONE && db == GL_ZERO) blendmode = 2.f;
+	else if (sb == GL_SRC_COLOR && db == GL_ONE) blendmode = 3.f;
+	else return;
+
+	// Light
+	float rgb[3];
+	BYTE lightlevel;
+	if (mLights && !sprite.fullbright)
+	{
+		lightlevel = gl_CalcSpriteLight(sprite.actor, sprite.lightx, sprite.lighty, sprite.lightz, sprite.lightsub,
+			sprite.lightlevel, mExtraLight, &sprite.Colormap, sprite.ThingColor, rgb);
+	}
+	else
+	{
+		lightlevel = sprite.lightlevel;
+		gl_SetColor(lightlevel, mExtraLight, &sprite.Colormap, &rgb[0], &rgb[1], &rgb[2], sprite.ThingColor, false);
+	}
+
+	// Fog
+	FFogSettings fog;
+	gl_CalcFog(blackfade ? lightlevel : sprite.foglevel, mExtraLight, &sprite.Colormap, sprite.RenderStyle.DestAlpha == STYLEALPHA_One, fog);
+
+	FBatchVertex vertex = mBase;
+	vertex.color[0] = rgb[0];
+	vertex.color[1] = rgb[1];
+	vertex.color[2] = rgb[2];
+	vertex.color[3] = sprite.trans;
+	info.nofog = !fog.enabled;
+	if (info.nofog)
+	{
+		info.fogset = 0;
+		info.fogcolor = 0;
+		vertex.fogparams[0] = 1.f;
+		vertex.fogparams[1] = 0.f;
+		vertex.fogparams[2] = 0.f;
+	}
+	else
+	{
+		const float LOG2E = 1.442692f;	// see FRenderState::ApplyBatched
+		info.fogset = (fog.color & 0xffffff) == 0 ? mFogMode : -mFogMode;
+		info.fogcolor = fog.color;
+		vertex.fogparams[0] = fog.lightfactor;
+		vertex.fogparams[1] = fog.lightdist;
+		vertex.fogparams[2] = fog.density * (-LOG2E / 64000.f);
+	}
+	vertex.glowdist[0] = sprite.hw_styleflags == GLSprite::NoAlphaTest ? -1.f : sprite.trans * gl_mask_sprite_threshold;
+	vertex.glowdist[1] = blendmode;
+
+	// Corners
+	const float u1 = atlas.u0 + sprite.ul * atlas.su, u2 = atlas.u0 + sprite.ur * atlas.su;
+	const float v1 = atlas.v0 + sprite.vt * atlas.sv, v2 = atlas.v0 + sprite.vb * atlas.sv;
+	float corners[4][3];
+	sprite.GetCorners(sprite.UsesXYBillboard(), corners);
+	for (int i = 0; i < 4; i++)
+	{
+		vertex.x = corners[i][0];
+		vertex.z = corners[i][1];
+		vertex.y = corners[i][2];
+		vertex.u = (i & 1) ? u2 : u1;
+		vertex.v = i >= 2 ? v2 : v1;
+		vertices[i] = vertex;
+	}
+	info.page = atlas.page;
+	info.bright = info.effect == 3;
+	info.valid = true;
+}
+
+void FSpriteQuads::Draw(const TArray<int> &items, const TArray<int> *order, TArray<GLSprite> &sprites)
+{
+	const unsigned count = items.Size();
+	unsigned i = 0;
+
+	while (i < count)
+	{
+		const unsigned firstpos = order != NULL ? (*order)[i] : i;
+		sprites[items[i]].Draw(GLPASS_TRANSLUCENT);
+		i++;
+
+		// Everything that has the same state can follow without having to set it again. The last
+		// sprite is always drawn the normal way, so that all settings are what they would be.
+		const FSpriteQuadInfo &first = mInfos[firstpos];
+		if (i + 1 >= count || !first.valid || gl_SpriteAtlas.Generation() != mGeneration) continue;
+		bool only;
+		if (!gl_Batch.IsLastQuad(&mVertices[firstpos * 4], only)) continue;
+		int fogset;
+		PalEntry fogcolor;
+		if (!gl_RenderState.GetBatchFog(fogset, fogcolor)) continue;
+
+		unsigned start = i;
+		while (i + 1 < count)
+		{
+			const FSpriteQuadInfo &info = mInfos[order != NULL ? (*order)[i] : i];
+			if (!info.valid || !info.SameState(first) || (!info.nofog && (info.fogset != fogset || info.fogcolor.d != fogcolor.d))) break;
+			i++;
+		}
+		if (start == i) continue;
+		if (order == NULL)
+		{
+			if (only)
+			{
+				// Send it together with the others
+				gl_Batch.RemoveOnlyQuad();
+				start--;
+			}
+			gl_Batch.AddQuads(&mVertices[start * 4], i - start);
+		}
+		else
+		{
+			for (unsigned k = start; k < i; k++) gl_Batch.AddQuads(&mVertices[(*order)[k] * 4], 1);
+		}
+	}
 }

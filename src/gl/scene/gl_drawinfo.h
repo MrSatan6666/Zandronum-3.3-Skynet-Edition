@@ -91,6 +91,11 @@ struct SortNode
 //
 //==========================================================================
 
+// Calls func(context, from, to) for all numbers below count, in pieces of up to 'piece', on
+// several threads, one of them this one. It must not use OpenGL and not change anything that
+// another piece uses. For small counts it's all done on this thread.
+void gl_RunParallel(unsigned count, unsigned piece, void (*func)(void *, unsigned, unsigned), void *context);
+
 struct GLDrawList
 {
 //private:
@@ -137,6 +142,7 @@ public:
 	void DoDrawSorted(SortNode * node);
 	void DrawSortedItem(int index);
 	void DrawPendingSprites();
+	void SortOnlySprites(TArray<int> &order);
 	void DrawSorted();
 	void Draw(int pass);
 	

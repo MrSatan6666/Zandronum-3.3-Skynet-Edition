@@ -165,6 +165,10 @@ public:
 	void BindPatch(int cm, int translation = 0, int overrideshader = 0);
 	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry);
 	int GetSpriteAtlasPage(int cm, int translation);
+	// The place that BindSpriteAtlas would use, with the ordinary colormap. False if that
+	// can't be told without changing anything, so that any thread can use it.
+	bool FindSpriteAtlas(int translation, int overrideshader, bool brightmap, FSpriteAtlasEntry &entry, int &shaderindex, float &warptime) const;
+	bool IsTransparencyKnown() const { return mBaseLayer->bIsTransparent != -1; }
 
 	unsigned char * CreateTexBuffer(int cm, int translation, int & w, int & h, bool expand = false, bool allowhires=true) const
 	{

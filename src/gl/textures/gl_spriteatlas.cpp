@@ -407,6 +407,27 @@ bool FSpriteAtlas::Get(FGLTexture *tex, int translation, FSpriteAtlasEntry &entr
 	return entry.page >= 0;
 }
 
+bool FSpriteAtlas::Find(const FGLTexture *tex, int translation, bool bright, FSpriteAtlasEntry &entry) const
+{
+	if (mResetPending) return false;
+
+	int index;
+	if (translation == 0)
+	{
+		if (tex->mAtlasGen != mGeneration) return false;
+		index = tex->mAtlasIndex;
+	}
+	else
+	{
+		FKey key = { const_cast<FGLTexture *>(tex), translation };
+		auto it = mTranslated.find(key);
+		if (it == mTranslated.end()) return false;
+		index = it->second;
+	}
+	entry = mEntries[index];
+	return entry.page >= 0 && (!bright || entry.bright > 0);
+}
+
 //==========================================================================
 //
 // The same, but also puts the brightmap at the same place in the page's

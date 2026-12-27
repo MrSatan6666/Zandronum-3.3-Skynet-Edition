@@ -89,6 +89,10 @@ public:
 	bool Get(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry);
 	bool GetBright(FGLTexture *tex, int translation, FGLTexture *brightmap, FSpriteAtlasEntry &entry);
 	void Bind(int page, bool bright);
+	// Like Get and GetBright, but false if the image isn't there yet. Changes nothing.
+	bool Find(const FGLTexture *tex, int translation, bool bright, FSpriteAtlasEntry &entry) const;
+	// All places are valid as long as this is the same and not -1.
+	int Generation() const { return mResetPending ? -1 : mGeneration; }
 
 	void Invalidate(FGLTexture *tex);
 	void Reset();

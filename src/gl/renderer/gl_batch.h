@@ -203,6 +203,7 @@ class FRenderBatch
 	TArray<FBatchVertex> mVertices;
 	TArray<unsigned int> mIndices;
 	unsigned int mVertexCount, mIndexCount;	// used entries of these arrays, they never shrink
+	const FBatchVertex *mVertexSource;		// NULL, or where the vertices of the next flush are instead
 
 	int mPrimType;
 	unsigned int mPrimStart;
@@ -385,6 +386,22 @@ public:
 	}
 
 	void EndPrimitive();
+
+	// Finished quads, 4 vertices each in the order of a triangle strip. Everything else
+	// must be the same as for the last primitive (see FSpriteQuads).
+	void AddQuads(const FBatchVertex *vertices, unsigned int count);
+	// Whether the last primitive is this quad, and if so, whether it's the only one in the batch.
+	bool IsLastQuad(const FBatchVertex *vertices, bool &only) const
+	{
+		if (!mActive || mVertexCount < 4 || memcmp(&mVertices[mVertexCount - 4], vertices, 4 * sizeof(FBatchVertex)) != 0) return false;
+		only = mVertexCount == 4 && mIndexCount == 6;
+		return true;
+	}
+	void RemoveOnlyQuad()
+	{
+		mVertexCount = mIndexCount = 0;
+	}
+	const FBatchVertex &GetCurrent() const { return mCurrent; }
 
 	// Render state. These are only called by FRenderState and return false if the caller has to set the state itself.
 	bool BlendFunc(int src, int dst);

@@ -202,6 +202,18 @@ public:
 	}
 
 	bool CanPremultiply() const;
+	// The same for an ordinary texture with this shader (see FSpriteQuads)
+	bool CanPremultiplyShader(int shaderindex) const;
+
+	bool IsBrightmapEnabled() const { return mBrightmapEnabled; }
+
+	// The fog that the batch's current primitives are drawn with. False if there's no such state.
+	bool GetBatchFog(int &fogset, PalEntry &fogcolor) const
+	{
+		fogset = mBatchKey.FogSet;
+		fogcolor = mBatchKey.FogColor;
+		return mBatchKeyValid;
+	}
 
 	void SetCameraPos(float x, float y, float z)
 	{
