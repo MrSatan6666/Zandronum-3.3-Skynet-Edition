@@ -1202,4 +1202,6 @@ AActor	*ACS_GetScriptDamagePointers( unsigned int pointer ); // [AK]
 // [BB] Export DoGiveInv
 bool	DoGiveInv(AActor *actor, const PClass *info, int amount);
 
+FString ACS_GetScriptName(int script);	// for messages
+
 #endif //__P_ACS_H__

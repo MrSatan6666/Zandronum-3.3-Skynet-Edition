@@ -928,17 +928,22 @@ void GLDrawList::DrawPendingSprites()
 
 	RenderSprite.Clock();
 	const bool quads = SpriteQuads.Make(PendingSprites, sprites);
+	SpriteOrder.Clock();
 	const bool reordered = SpriteGrouper.Reorder(PendingSprites, sprites, quads ? &SpriteQuads.Infos() : NULL);
+	SpriteOrder.Unclock();
 	if (quads)
 	{
 		SpriteQuads.Draw(PendingSprites, reordered ? &SpriteGrouper.Order() : NULL, sprites);
 	}
 	else
 	{
+		SpriteSingle.Clock();
+		sprite_singles += PendingSprites.Size();
 		for (unsigned int i = 0; i < PendingSprites.Size(); i++)
 		{
 			sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);
 		}
+		SpriteSingle.Unclock();
 	}
 	PendingSprites.Clear();
 	RenderSprite.Unclock();
@@ -983,7 +988,9 @@ void GLDrawList::DrawSorted()
 	if (walls.Size() == 0 && flats.Size() == 0 && sprites.Size() == drawitems.Size())
 	{
 		// PendingSprites is always empty here.
+		SpriteSort.Clock();
 		const bool nomodels = SortOnlySprites(PendingSprites);
+		SpriteSort.Unclock();
 		gl_Batch.Begin();
 		if (!nomodels || !gl_Batch.IsActive() || GLRenderer->mStereoView)
 		{

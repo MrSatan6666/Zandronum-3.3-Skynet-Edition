@@ -41,6 +41,7 @@
 #include "gl/renderer/gl_renderer.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
+#include "gl/utility/gl_clock.h"
 #include "gl/textures/gl_material.h"
 #include "gl/textures/gl_spriteatlas.h"
 #include "gl/renderer/gl_renderstate.h"
@@ -379,14 +380,18 @@ bool FSpriteQuads::Make(const TArray<int> &items, const TArray<GLSprite> &sprite
 	mLights = gl_light_sprites && gl_lights && GLRenderer->mLightCount;
 	if (mLights)
 	{
+		SpriteLight.Clock();
 		PrepareLights(sprites);
+		SpriteLight.Unclock();
 	}
 
 	mInfos.Resize(items.Size());
 	mVertices.Resize(items.Size() * 4);
 	mItems = &items[0];
 	mSprites = &sprites[0];
+	SpriteMake.Clock();
 	gl_RunParallel(items.Size(), 256, MakeQuadsFunc, this);
+	SpriteMake.Unclock();
 	return true;
 }
 
@@ -564,7 +569,10 @@ void FSpriteQuads::Draw(const TArray<int> &items, const TArray<int> *order, TArr
 	while (i < count)
 	{
 		const unsigned firstpos = order != NULL ? (*order)[i] : i;
+		SpriteSingle.Clock();
 		sprites[items[i]].Draw(GLPASS_TRANSLUCENT);
+		SpriteSingle.Unclock();
+		sprite_singles++;
 		i++;
 
 		// Everything that has the same state can follow without having to set it again. The last
@@ -585,6 +593,7 @@ void FSpriteQuads::Draw(const TArray<int> &items, const TArray<int> *order, TArr
 			i++;
 		}
 		if (start == i) continue;
+		sprite_runs++;
 		if (order == NULL)
 		{
 			if (only)

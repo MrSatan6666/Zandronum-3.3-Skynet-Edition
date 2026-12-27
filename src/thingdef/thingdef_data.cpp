@@ -540,6 +540,15 @@ FPropertyInfo *FindProperty(const char * string)
 //
 //==========================================================================
 
+const char *FindFunctionName(actionf_p func)
+{
+	for (unsigned i = 0; i < AFTable.Size(); i++)
+	{
+		if (AFTable[i].Function == func) return AFTable[i].Name;
+	}
+	return "(unknown)";
+}
+
 AFuncDesc *FindFunction(const char * string)
 {
 	int min = 0, max = AFTable.Size()-1;

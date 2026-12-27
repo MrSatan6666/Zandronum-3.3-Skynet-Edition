@@ -47,6 +47,12 @@
 // [BB] New #includes.
 #include "cl_demo.h"
 #include "doomstat.h"
+#include "c_dispatch.h"
+#include "templates.h"
+#include <chrono>
+#include <unordered_map>
+#include "p_acs.h"
+#include "thingdef/thingdef.h"
 
 
 static cycle_t ThinkCycles;
@@ -425,9 +431,137 @@ static TArray<const void *> ThinkerOrder[2];	// this tic's and last tic's
 static int ThisOrder;
 static unsigned int LastOrderPos;
 
+//==========================================================================
+//
+// See FThinkProfile
+//
+//==========================================================================
+
+bool ThinkProfiling;
+
+struct FThinkCost
+{
+	long long Time = 0;		// ns
+	unsigned Count = 0;
+};
+enum { THINKPROFILE_TICS = 35 };
+
+static std::unordered_map<const void *, FThinkCost> ThinkCosts[3];		// by FThinkProfile::EKind
+static long long ThinkNested;	// what the current scope must not count, because it was in another one
+static int ThinkProfileTics, ThinkProfileThinkers;
+static double ThinkProfileTotal, ThinkProfileMax, ThinkProfileGC;
+static FString ThinkProfileText;
+
+static long long ThinkProfileTime()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void FThinkProfile::FScope::Start()
+{
+	OuterNested = ThinkNested;
+	ThinkNested = 0;
+	StartTime = ThinkProfileTime();
+}
+
+void FThinkProfile::FScope::End()
+{
+	const long long time = ThinkProfileTime() - StartTime;
+	FThinkCost &cost = ThinkCosts[Kind][Key];
+	cost.Count++;
+	if (Kind == THING)
+	{
+		cost.Time += time;
+		ThinkNested = OuterNested;
+	}
+	else
+	{
+		cost.Time += time - ThinkNested;
+		ThinkNested = OuterNested + time;
+	}
+}
+
+void P_CallProfiled(actionf_p func, AActor *self, AActor *stateowner, FState *state, int parameters, StateCallData *statecall)
+{
+	FThinkProfile::FScope profile (FThinkProfile::FUNCTION, (const void *)func);
+	func(self, stateowner, state, parameters, statecall);
+}
+
+static void ClearThinkProfile()
+{
+	for (int i = 0; i < 3; i++) ThinkCosts[i].clear();
+	ThinkNested = 0;
+	ThinkProfileTics = ThinkProfileThinkers = 0;
+	ThinkProfileTotal = ThinkProfileMax = ThinkProfileGC = 0;
+}
+
+static void AppendThinkCosts(FString &out, int kind, unsigned max)
+{
+	struct FItem
+	{
+		const void *key;
+		FThinkCost cost;
+		static int Compare(const void *a, const void *b)
+		{
+			const long long x = ((const FItem *)a)->cost.Time, y = ((const FItem *)b)->cost.Time;
+			return x < y ? 1 : x > y ? -1 : 0;
+		}
+	};
+	TArray<FItem> items;
+	for (auto &it : ThinkCosts[kind])
+	{
+		FItem item = { it.first, it.second };
+		items.Push(item);
+	}
+	if (items.Size() == 0) return;
+	qsort(&items[0], items.Size(), sizeof(FItem), FItem::Compare);
+	for (unsigned i = 0; i < items.Size() && i < max; i++)
+	{
+		FString name;
+		if (kind == FThinkProfile::THING) name = ((const PClass *)items[i].key)->TypeName.GetChars();
+		else if (kind == FThinkProfile::FUNCTION) name = FindFunctionName((actionf_p)items[i].key);
+		else name = ACS_GetScriptName((int)(intptr_t)items[i].key);
+		out.AppendFormat("  %6.2f ms %6.0f x  %s\n", items[i].cost.Time * 1e-6 / ThinkProfileTics, (double)items[i].cost.Count / ThinkProfileTics, name.GetChars());
+	}
+}
+
+static void MakeThinkProfileText(FString &out, unsigned max)
+{
+	if (ThinkProfileTics == 0) return;
+	out.Format("Think times per tic: %.1f ms (longest %.1f), %d thinkers, cleaning up memory %.2f ms\n",
+		ThinkProfileTotal / ThinkProfileTics, ThinkProfileMax, ThinkProfileThinkers / ThinkProfileTics, ThinkProfileGC / ThinkProfileTics);
+	out += "All that these things do:\n";
+	AppendThinkCosts(out, FThinkProfile::THING, max);
+	out += "Functions (part of the above):\n";
+	AppendThinkCosts(out, FThinkProfile::FUNCTION, max);
+	if (ThinkCosts[FThinkProfile::SCRIPT].size() > 0)
+	{
+		out += "Scripts:\n";
+		AppendThinkCosts(out, FThinkProfile::SCRIPT, max);
+	}
+}
+
+static FString ThinkProfileLongText;
+
+ADD_STAT (thinktimes)
+{
+	return ThinkProfileText;
+}
+
+// The same as text that can be copied, with more lines.
+CCMD (dumpthinktimes)
+{
+	if (ThinkProfileLongText.Len() == 0) Printf("Turn on \"stat thinktimes\" first and wait a second.\n");
+	else Printf("%s", ThinkProfileLongText.GetChars());
+}
+
 void DThinker::RunThinkers ()
 {
 	int i, count;
+
+	static FStat *const profilestat = FStat::FindStat("thinktimes");
+	ThinkProfiling = profilestat != NULL && profilestat->IsActive();
+	if (!ThinkProfiling && ThinkProfileTics > 0) ClearThinkProfile();
 
 	ThisOrder ^= 1;
 	ThinkerOrder[ThisOrder].Clear ();
@@ -454,6 +588,20 @@ void DThinker::RunThinkers ()
 	} while (count != 0);
 
 	ThinkCycles.Unclock();
+
+	if (ThinkProfiling)
+	{
+		ThinkProfiling = false;
+		const double time = ThinkCycles.TimeMS();
+		ThinkProfileTotal += time;
+		ThinkProfileMax = MAX(ThinkProfileMax, time);
+		if (++ThinkProfileTics >= THINKPROFILE_TICS)
+		{
+			MakeThinkProfileText(ThinkProfileText, 8);
+			MakeThinkProfileText(ThinkProfileLongText, 30);
+			ClearThinkProfile();
+		}
+	}
 }
 
 // How much of an actor Tick() usually reads
@@ -532,10 +680,18 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 			if (( NETWORK_InClientMode() == false ) ||
 				( node != static_cast<DThinker *>( players[consoleplayer].mo )))
 			{
+				FThinkProfile::FScope profile (FThinkProfile::THING, ThinkProfiling ? node->GetClass () : NULL);
 				node->Tick();
 			}
 			node->ObjectFlags &= ~OF_JustSpawned;
-			GC::CheckGC();
+			if (ThinkProfiling)
+			{
+				const long long start = ThinkProfileTime ();
+				GC::CheckGC();
+				ThinkProfileGC += (ThinkProfileTime () - start) * 1e-6;
+				ThinkProfileThinkers++;
+			}
+			else GC::CheckGC();
 		}
 		node = NextToThink;
 	}

@@ -44,6 +44,7 @@
 #include "gl/shaders/gl_shader.h"
 #include "gl/dynlights/gl_lightbuffer.h"
 #include "gl/scene/gl_drawinfo.h"
+#include "gl/utility/gl_clock.h"
 
 // This can be turned off in case there are problems with a driver.
 CVAR(Bool, gl_batching, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
@@ -1115,7 +1116,9 @@ void FRenderBatch::AddQuads(const FBatchVertex *vertices, unsigned int count)
 
 	if (count >= MANY_QUADS)
 	{
+		SpriteFlush.Clock();
 		Flush();
+		SpriteFlush.Unclock();
 		DrawQuads(vertices, count);
 		return;
 	}
@@ -1187,6 +1190,7 @@ void FRenderBatch::DrawQuads(const FBatchVertex *vertices, unsigned int count)
 		const unsigned int size = n * QUAD_SIZE;
 
 		mVertexPos = (mVertexPos + QUAD_SIZE - 1) / QUAD_SIZE * QUAD_SIZE;
+		SpriteSpace.Clock();
 		if (mVertexPos + size > VERTEX_BUFFER_SIZE) RestartVertexBuffer();
 
 		void *map = NULL;
@@ -1197,15 +1201,22 @@ void FRenderBatch::DrawQuads(const FBatchVertex *vertices, unsigned int count)
 		}
 		if (map != NULL)
 		{
+			SpriteSpace.Unclock();
 			FQuadCopy copy = { vertices, (FBatchVertex *)map };
+			SpriteCopy.Clock();
 			gl_RunParallel(n, 512, CopyQuads, &copy);
+			SpriteCopy.Unclock();
+			SpriteSpace.Clock();
 			glUnmapBuffer(GL_ARRAY_BUFFER);
 		}
 		else
 		{
 			glBufferSubData(GL_ARRAY_BUFFER, mVertexPos, size, vertices);
 		}
+		SpriteSpace.Unclock();
+		SpriteCall.Clock();
 		glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_INT, (const char *)NULL + mVertexPos / QUAD_SIZE * 6 * sizeof(unsigned int));
+		SpriteCall.Unclock();
 
 		mVertexPos += size;
 		mFlushCount++;

@@ -22,6 +22,8 @@
 glcycle_t RenderWall,SetupWall,ClipWall,SplitWall;
 glcycle_t RenderFlat,SetupFlat;
 glcycle_t RenderSprite,SetupSprite;
+glcycle_t SpriteSort, SpriteLight, SpriteMake, SpriteOrder, SpriteSingle, SpriteFlush, SpriteSpace, SpriteCopy, SpriteCall;
+int sprite_runs, sprite_singles;
 glcycle_t All, Finish, PortalAll, Bsp;
 glcycle_t ProcessAll;
 glcycle_t RenderAll;
@@ -136,6 +138,16 @@ void ResetProfilingData()
 	SetupFlat.Reset();
 	RenderSprite.Reset();
 	SetupSprite.Reset();
+	SpriteSort.Reset();
+	SpriteLight.Reset();
+	SpriteMake.Reset();
+	SpriteOrder.Reset();
+	SpriteSingle.Reset();
+	SpriteFlush.Reset();
+	SpriteSpace.Reset();
+	SpriteCopy.Reset();
+	SpriteCall.Reset();
+	sprite_runs = sprite_singles = 0;
 
 	batch_primitives=batch_drawcalls=batch_cached=0;
 	flatvertices=flatprimitives=vertexcount=0;
@@ -157,9 +169,14 @@ static void AppendRenderTimes(FString &str)
 	str.AppendFormat("W: Render=%2.3f, Split = %2.3f, Setup=%2.3f, Clip=%2.3f\n"
 		"F: Render=%2.3f, Setup=%2.3f\n"
 		"S: Render=%2.3f, Setup=%2.3f\n"
+		"S render parts: Lights=%2.3f, Make=%2.3f, Order=%2.3f, Single=%2.3f, Flush=%2.3f, Space=%2.3f, Copy=%2.3f, Call=%2.3f (Sort=%2.3f)\n"
+		"S: %d sprites, %d big draws, %d drawn alone, %d draw calls in all\n"
 		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Finish=%2.3f\n",
 	RenderWall.TimeMS(), SplitWall.TimeMS(), setupwall, clipwall, RenderFlat.TimeMS(), SetupFlat.TimeMS(),
-	RenderSprite.TimeMS(), SetupSprite.TimeMS(), All.TimeMS() + Finish.TimeMS(), RenderAll.TimeMS(),
+	RenderSprite.TimeMS(), SetupSprite.TimeMS(),
+	SpriteLight.TimeMS(), SpriteMake.TimeMS(), SpriteOrder.TimeMS(), SpriteSingle.TimeMS(), SpriteFlush.TimeMS(), SpriteSpace.TimeMS(), SpriteCopy.TimeMS(), SpriteCall.TimeMS(), SpriteSort.TimeMS(),
+	rendered_sprites, sprite_runs, sprite_singles, batch_drawcalls,
+	All.TimeMS() + Finish.TimeMS(), RenderAll.TimeMS(),
 	ProcessAll.TimeMS(), bsp, PortalAll.TimeMS(), Finish.TimeMS());
 }
 

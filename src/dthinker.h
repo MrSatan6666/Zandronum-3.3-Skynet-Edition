@@ -154,4 +154,43 @@ public:
 	}
 };
 
+//==========================================================================
+//
+// stat thinktimes: which things, functions and scripts the time goes to.
+// Nothing is measured unless this stat is on.
+//
+//==========================================================================
+
+extern bool ThinkProfiling;
+
+class FThinkProfile
+{
+public:
+	enum EKind
+	{
+		THING,			// all that a class of thinkers does
+		FUNCTION,		// an action function, without other functions and scripts it calls
+		SCRIPT			// an ACS script, also without
+	};
+	struct FScope
+	{
+		FScope(EKind kind, const void *key) : On(ThinkProfiling), Kind(kind), Key(key)
+		{
+			if (On) Start();
+		}
+		~FScope()
+		{
+			if (On) End();
+		}
+	private:
+		bool On;
+		EKind Kind;
+		const void *Key;
+		long long StartTime, OuterNested;
+
+		void Start();
+		void End();
+	};
+};
+
 #endif //__DTHINKER_H__

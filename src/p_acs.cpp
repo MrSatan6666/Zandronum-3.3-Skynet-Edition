@@ -940,6 +940,11 @@ static FString ScriptPresentation(int script)
 	return out;
 }
 
+FString ACS_GetScriptName(int script)
+{
+	return ScriptPresentation(script);
+}
+
 //============================================================================
 //
 // P_MarkWorldVarStrings
@@ -9194,6 +9199,7 @@ static bool CharArrayParms(int &capacity, int &offset, int &a, FACSStackMemory& 
 
 int DLevelScript::RunScript ()
 {
+	FThinkProfile::FScope profile (FThinkProfile::SCRIPT, (const void *)(intptr_t)script);
 	DACSThinker *controller = DACSThinker::ActiveThinker;
 	ACSLocalVariables locals(localvars, numlocalvars);
 	ACSLocalArrays noarrays;
