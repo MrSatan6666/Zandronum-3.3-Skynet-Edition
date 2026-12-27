@@ -645,6 +645,7 @@ void SERVER_Destruct( void )
 
 void			SERVERCONSOLE_UpdateStatistics( void );
 void			SERVERCONSOLE_UpdateScoreboard( void );
+void			SERVERCONSOLE_ShowUpdates( void );
 
 //*****************************************************************************
 //
@@ -907,6 +908,9 @@ void SERVER_Tick( void )
 
 		//DObject::EndFrame ();
 	}
+
+	// Show the new scores in the server's window, no matter how many there were.
+	SERVERCONSOLE_ShowUpdates( );
 /*
 	if ( 1 )
 	{
@@ -4866,7 +4870,8 @@ void SERVER_STATISTIC_AddToOutboundDataTransfer( ULONG ulNumBytes )
 	g_qwTotalOutboundDataTransferred += ulNumBytes;
 	g_lCurrentOutboundDataTransfer += ulNumBytes;
 
-	SERVERCONSOLE_UpdateStatistics( );
+	// This is called for every packet, so don't update the server's window here. It waits for
+	// another thread each time. SERVER_Tick updates it once per second.
 }
 
 //*****************************************************************************
@@ -4897,7 +4902,7 @@ void SERVER_STATISTIC_AddToInboundDataTransfer( ULONG ulNumBytes )
 	g_qwTotalInboundDataTransferred += ulNumBytes;
 	g_lCurrentInboundDataTransfer += ulNumBytes;
 
-	SERVERCONSOLE_UpdateStatistics( );
+	// See SERVER_STATISTIC_AddToOutboundDataTransfer.
 }
 
 //*****************************************************************************

@@ -105,6 +105,11 @@ static	bool				g_bScrollConsoleOnNewline = false;
 // Array of player indicies for the scoreboard.
 static	LONG				g_lPlayerIndicies[MAXPLAYERS];
 
+// What has to be updated in the window by SERVERCONSOLE_ShowUpdates. Only the server's thread uses these.
+static	ULONG				g_ulPlayerInfoToUpdate[MAXPLAYERS];
+static	bool				g_bUpdatePlayerInfo = false;
+static	bool				g_bUpdateScoreboard = false;
+
 static	bool				g_bServerLoaded = false;
 static	IPStringArray		g_EditBanAddress;
 static	SYSTEMTIME			g_EditBanDate;
@@ -140,6 +145,8 @@ EXTERN_CVAR( Bool, sv_markchatlines );
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 
 static	void		serverconsole_ScoreboardRightClicked( void );
+static	void		serverconsole_SetPlayerInfo( LONG lPlayer, ULONG ulUpdateFlags );
+static	void		serverconsole_SetScoreboard( void );
 BOOL	CALLBACK	serverconsole_BanPlayerSimpleCallback( HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam );
 BOOL	CALLBACK	serverconsole_BanPlayerAdvancedCallback( HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam );
 
@@ -1882,13 +1889,54 @@ void SERVERCONSOLE_UpdateBroadcasting( void )
 
 //*****************************************************************************
 //
+// Changing anything in the window waits for the window's thread. This used to be done for every
+// kill, so killing many monsters at once made the server stop for a moment. Now the changes are
+// only noted, and shown together once per tic.
+//
 void SERVERCONSOLE_UpdateScoreboard( void )
 {
-	int labels[4] = { IDC_SCOREBOARD1, IDC_SCOREBOARD2, IDC_SCOREBOARD3, IDC_SCOREBOARD4, };
+	g_bUpdateScoreboard = true;
+}
 
-	// Clear the labels.
-	for ( int i = 0; i < 4; i++ )
-		SetDlgItemText( g_hDlg, labels[i], "" );
+//*****************************************************************************
+//
+void SERVERCONSOLE_ShowUpdates( void )
+{
+	if ( g_bUpdatePlayerInfo )
+	{
+		g_bUpdatePlayerInfo = false;
+
+		for ( LONG lIdx = 0; lIdx < MAXPLAYERS; lIdx++ )
+		{
+			const ULONG ulUpdateFlags = g_ulPlayerInfoToUpdate[lIdx];
+
+			if ( ulUpdateFlags != 0 )
+			{
+				g_ulPlayerInfoToUpdate[lIdx] = 0;
+				serverconsole_SetPlayerInfo( lIdx, ulUpdateFlags );
+			}
+		}
+	}
+
+	if ( g_bUpdateScoreboard )
+	{
+		g_bUpdateScoreboard = false;
+		serverconsole_SetScoreboard( );
+	}
+}
+
+//*****************************************************************************
+//
+static void serverconsole_SetScoreboard( void )
+{
+	const int labels[4] = { IDC_SCOREBOARD1, IDC_SCOREBOARD2, IDC_SCOREBOARD3, IDC_SCOREBOARD4, };
+	FString text[4];
+
+	// What the window shows now. Most of the time only one of the strings has changed, or none.
+	static FString shownText[4], shownWideText;
+	static bool shown = false;
+	static bool wideTextShown = false;
+	static int wideVisible = -1;	// unknown
 
 	// Build the strings.
 	if ( gamestate == GS_LEVEL )
@@ -1917,20 +1965,36 @@ void SERVERCONSOLE_UpdateScoreboard( void )
 		for ( std::list<FString>::iterator i = ScoreboardNotices.begin( ); i != ScoreboardNotices.end( ); ++i )
 		{
 			if ( index < 4 )
-				SetDlgItemText( g_hDlg, labels[index++], *i );
+				text[index++] = *i;
 		}
 
 		// If we just have one label, center it.
 		if ( index == 1 )
 		{
-			ShowWindow( GetDlgItem( g_hDlg, IDC_SCOREBOARDW ), SW_SHOW );
-			SetDlgItemText( g_hDlg, IDC_SCOREBOARDW, ScoreboardNotices.front( ).GetChars( ));
+			if ( wideVisible != 1 )
+				ShowWindow( GetDlgItem( g_hDlg, IDC_SCOREBOARDW ), SW_SHOW );
+			if (( wideTextShown == false ) || ( shownWideText.Compare( text[0] ) != 0 ))
+				SetDlgItemText( g_hDlg, IDC_SCOREBOARDW, text[0].GetChars( ));
+			shownWideText = text[0];
+			wideTextShown = true;
+			wideVisible = 1;
 		}
-		else
+		else if ( wideVisible != 0 )
 		{
 			ShowWindow( GetDlgItem( g_hDlg, IDC_SCOREBOARDW ), SW_HIDE );
+			wideVisible = 0;
 		}
 	}
+
+	for ( int i = 0; i < 4; i++ )
+	{
+		if (( shown == false ) || ( shownText[i].Compare( text[i] ) != 0 ))
+		{
+			SetDlgItemText( g_hDlg, labels[i], text[i].GetChars( ));
+			shownText[i] = text[i];
+		}
+	}
+	shown = true;
 }
 
 //*****************************************************************************
@@ -2146,13 +2210,25 @@ void SERVERCONSOLE_ReListPlayers( void )
 		g_lPlayerIndicies[lIndex] = lIdx;
 
 		// Initialize all the fields for this player.
-		SERVERCONSOLE_UpdatePlayerInfo( lIdx, UDF_NAME|UDF_FRAGS|UDF_PING|UDF_TIME );
+		serverconsole_SetPlayerInfo( lIdx, UDF_NAME|UDF_FRAGS|UDF_PING|UDF_TIME );
 	}
 }
 
 //*****************************************************************************
 //
 void SERVERCONSOLE_UpdatePlayerInfo( LONG lPlayer, ULONG ulUpdateFlags )
+{
+	if (( lPlayer < 0 ) || ( lPlayer >= MAXPLAYERS ))
+		return;
+
+	// See SERVERCONSOLE_ShowUpdates.
+	g_ulPlayerInfoToUpdate[lPlayer] |= ulUpdateFlags;
+	g_bUpdatePlayerInfo = true;
+}
+
+//*****************************************************************************
+//
+static void serverconsole_SetPlayerInfo( LONG lPlayer, ULONG ulUpdateFlags )
 {
 	LVITEM		Item;
 	FString		message;
