@@ -38,6 +38,7 @@
 **
 */
 
+#include "prefetch.h"
 #include "gl/system/gl_system.h"
 #include "p_lnspec.h"
 #include "p_local.h"
@@ -1719,6 +1720,312 @@ static inline void AddLines(FWalker &w, subsector_t * sub, sector_t * sector, se
 
 //==========================================================================
 //
+// Sectors with very many things
+//
+// The setup thread starts when a scene has many walls, but a big open map
+// can have thousands of monsters and hardly any walls. Their sprites are
+// made here in chunks, on this thread and those of gl_RunParallel, and then
+// go into the draw list in the same order and with the same sort index as
+// if they had been made one by one.
+//
+// As on the helpers of the setup thread, a chunk that would create or change
+// something shared stops with FSetupHelperAbort and is made again by this
+// thread alone.
+//
+//==========================================================================
+
+enum
+{
+	MANY_THINGS = 256,			// with less, they're made one by one
+	THINGCHUNK = 64				// things per chunk
+};
+
+struct FThingSink : public FSetupSink
+{
+	TArray<GLSprite> mSprites;
+	TArray<BYTE> mLists;
+	unsigned mJob;				// which call of MakeManyThings this is for
+	int mIndices;				// sort indices given out
+
+	FThingSink() : mJob(0), mIndices(0) {}
+
+	virtual void Add(GLWall *, int)
+	{
+		throw FSetupHelperAbort();
+	}
+
+	virtual void AddSprite(GLSprite *sprite, int list)
+	{
+		mSprites.Push(*sprite);
+		mLists.Push((BYTE)list);
+	}
+
+	virtual int NextSpriteIndex()
+	{
+		return mIndices++;
+	}
+};
+
+struct FThingChunk
+{
+	FThingSink *sink;			// NULL: must be made by the main thread
+	unsigned start, count;		// sprites in the sink
+	int firstindex, indices;	// sort indices used, and the first one of them in the sink
+	int list;					// the draw list for all of them, -1 if there are none, -2 if they differ
+	unsigned dest;				// place in the draw list
+	int destindex;				// the real sort index of the first one
+};
+
+struct FThingJob
+{
+	unsigned job;
+	sector_t *front;
+	area_t area;
+	AActor **things;
+	unsigned numthings;
+	FThingChunk *chunks;
+	GLSprite *dest;				// the first one in the draw list
+	GLDrawItem *destitems;
+	int destindex;
+};
+
+static inline void PrefetchThing(const AActor *thing)
+{
+	// what GLSprite::Process reads
+	PREFETCH_MEMORY(&thing->x);
+	PREFETCH_MEMORY(&thing->PrevX);
+	PREFETCH_MEMORY(&thing->renderflags);
+	PREFETCH_MEMORY(&thing->subsector);
+	PREFETCH_MEMORY(&thing->velx);
+	PREFETCH_MEMORY(&thing->flags);
+	PREFETCH_MEMORY(&thing->Translation);
+}
+
+static void MakeThingChunk(const FThingJob &job, unsigned c)
+{
+	static thread_local FThingSink *threadsink;
+
+	FThingChunk &chunk = job.chunks[c];
+	chunk.sink = NULL;
+
+	FSetupSink *const oldsink = gl_setupsink;
+	const bool oldhelper = gl_insetuphelper;
+	const area_t oldarea = in_area;
+	try
+	{
+		if (threadsink == NULL) threadsink = new FThingSink;
+		FThingSink *sink = threadsink;
+		if (sink->mJob != job.job)
+		{
+			sink->mJob = job.job;
+			sink->mSprites.Clear();
+			sink->mLists.Clear();
+			sink->mIndices = 0;
+		}
+		chunk.start = sink->mSprites.Size();
+		chunk.firstindex = sink->mIndices;
+
+		gl_setupsink = sink;
+		gl_insetuphelper = true;
+		in_area = job.area;
+		const unsigned first = c * THINGCHUNK;
+		const unsigned last = MIN(first + THINGCHUNK, job.numthings);
+		for (unsigned i = first; i < last; i++)
+		{
+			if (i + 4 < last) PrefetchThing(job.things[i + 4]);
+			GLRenderer->ProcessSprite(job.things[i], job.front);
+		}
+		chunk.count = sink->mSprites.Size() - chunk.start;
+		chunk.indices = sink->mIndices - chunk.firstindex;
+		chunk.list = -1;
+		for (unsigned i = 0; i < chunk.count; i++)
+		{
+			const int list = sink->mLists[chunk.start + i];
+			if (i == 0) chunk.list = list;
+			else if (chunk.list != list) chunk.list = -2;
+		}
+		chunk.sink = sink;
+	}
+	catch (...)
+	{
+		// FSetupHelperAbort, or an error that the main thread will get again. What's already in
+		// the sink is not used.
+	}
+	gl_setupsink = oldsink;
+	gl_insetuphelper = oldhelper;
+	in_area = oldarea;
+}
+
+static void MakeThingChunks(void *context, unsigned from, unsigned to)
+{
+	const FThingJob &job = *(const FThingJob *)context;
+	for (unsigned c = from; c < to; c++) MakeThingChunk(job, c);
+}
+
+static void CopyThingChunks(void *context, unsigned from, unsigned to)
+{
+	const FThingJob &job = *(const FThingJob *)context;
+	for (unsigned c = from; c < to; c++)
+	{
+		const FThingChunk &chunk = job.chunks[c];
+		for (unsigned i = 0; i < chunk.count; i++)
+		{
+			GLSprite &sprite = job.dest[chunk.dest + i];
+			sprite = chunk.sink->mSprites[chunk.start + i];
+			sprite.index += chunk.destindex - chunk.firstindex;
+			job.destitems[chunk.dest + i] = GLDrawItem(GLDIT_SPRITE, job.destindex + chunk.dest + i);
+		}
+	}
+}
+
+// Lists the things of a sector. Going from one to the next has to wait for the memory of each,
+// so this gets them early in the order that they had the last time. That's only a guess and
+// doesn't change the result. These pointers may be to things that don't exist anymore, so they
+// must not be used for anything else.
+static TArray<AActor *> &ListThings(sector_t *sec)
+{
+	struct FThingList
+	{
+		sector_t *sec;
+		int current;
+		TArray<AActor *> things[2];
+	};
+	enum { NUMLISTS = 8, AHEAD = 32 };
+	static FThingList lists[NUMLISTS];
+
+	FThingList &list = lists[(sec - sectors) & (NUMLISTS - 1)];
+	if (list.sec != sec)
+	{
+		list.sec = sec;
+		list.things[list.current].Clear();
+	}
+	const TArray<AActor *> &last = list.things[list.current];
+	list.current ^= 1;
+	TArray<AActor *> &things = list.things[list.current];
+	things.Clear();
+
+	const size_t nextoffset = (size_t)((char *)&sec->thinglist->snext - (char *)sec->thinglist);
+	const unsigned numlast = last.Size();
+	unsigned pos = 0;
+	int misses = 0;
+	for (AActor *thing = sec->thinglist; thing != NULL; thing = thing->snext)
+	{
+		things.Push(thing);
+		if (pos < numlast)
+		{
+			if (last[pos] == thing)
+			{
+				pos++;
+				misses = 0;
+			}
+			else
+			{
+				// It's new, or some that were before it have left.
+				for (unsigned skip = 1; skip <= 4 && pos + skip < numlast; skip++)
+				{
+					if (last[pos + skip] == thing)
+					{
+						pos += skip + 1;
+						misses = 0;
+						break;
+					}
+				}
+				if (++misses > 8) pos++;
+			}
+			if (pos + AHEAD < numlast) PREFETCH_MEMORY((const char *)last[pos + AHEAD] + nextoffset);
+		}
+	}
+	return things;
+}
+
+static void MakeManyThings(sector_t *sec, sector_t *front)
+{
+	static unsigned jobs;
+	static TArray<FThingChunk> chunks;
+
+	TArray<AActor *> &things = ListThings(sec);
+	const unsigned numchunks = (things.Size() + THINGCHUNK - 1) / THINGCHUNK;
+	chunks.Resize(numchunks);
+
+	FThingJob job;
+	if (++jobs == 0) jobs = 1;
+	job.job = jobs;
+	job.front = front;
+	job.area = in_area;
+	job.things = &things[0];
+	job.numthings = things.Size();
+	job.chunks = &chunks[0];
+	job.dest = NULL;
+	job.destitems = NULL;
+	job.destindex = 0;
+	gl_RunParallel(numchunks, 1, MakeThingChunks, &job);
+
+	// Nearly always, everything goes into the same list.
+	unsigned count = 0;
+	int indices = 0, list = -1;
+	bool same = true;
+	for (unsigned c = 0; c < numchunks && same; c++)
+	{
+		FThingChunk &chunk = chunks[c];
+		if (chunk.sink == NULL)
+		{
+			same = false;
+			break;
+		}
+		chunk.dest = count;
+		chunk.destindex = GLRenderer->gl_spriteindex + indices;
+		count += chunk.count;
+		indices += chunk.indices;
+		if (list == -1) list = chunk.list;
+		if (list == -2 || (chunk.list != -1 && chunk.list != list)) same = false;
+	}
+	if (same)
+	{
+		GLRenderer->gl_spriteindex += indices;
+		rendered_sprites += indices;
+		if (count == 0) return;
+		GLDrawList &drawlist = gl_drawinfo->drawlists[list];
+		job.destindex = drawlist.sprites.Reserve(count);
+		job.dest = &drawlist.sprites[job.destindex];
+		job.destitems = &drawlist.drawitems[drawlist.drawitems.Reserve(count)];
+		gl_RunParallel(numchunks, 4, CopyThingChunks, &job);
+		return;
+	}
+
+	for (unsigned c = 0; c < numchunks; c++)
+	{
+		const FThingChunk &chunk = chunks[c];
+		if (chunk.sink != NULL)
+		{
+			for (unsigned i = 0; i < chunk.count; i++)
+			{
+				GLSprite &sprite = chunk.sink->mSprites[chunk.start + i];
+				sprite.index += GLRenderer->gl_spriteindex - chunk.firstindex;
+				gl_drawinfo->drawlists[chunk.sink->mLists[chunk.start + i]].AddSprite(&sprite);
+			}
+			GLRenderer->gl_spriteindex += chunk.indices;
+			rendered_sprites += chunk.indices;
+		}
+		else
+		{
+			const unsigned last = MIN((c + 1) * THINGCHUNK, things.Size());
+			for (unsigned i = c * THINGCHUNK; i < last; i++) GLRenderer->ProcessSprite(things[i], front);
+		}
+	}
+}
+
+static bool HasManyThings(const sector_t *sec)
+{
+	unsigned count = 0;
+	for (const AActor *thing = sec->thinglist; thing != NULL; thing = thing->snext)
+	{
+		if (++count >= MANY_THINGS) return true;
+	}
+	return false;
+}
+
+//==========================================================================
+//
 // R_RenderThings
 //
 //==========================================================================
@@ -1734,6 +2041,10 @@ static inline void RenderThings(FWalker &w, subsector_t * sub, sector_t * sector
 		{
 			SetupThread->NewJob(w.stream, FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
 			SetupThread->Publish(w.stream);
+		}
+		else if (gl_CanRunParallel() && HasManyThings(sec))
+		{
+			MakeManyThings(sec, sector);
 		}
 		else
 		{
@@ -3615,12 +3926,18 @@ public:
 	}
 };
 
+static bool taskpoolfailed;
+
+bool gl_CanRunParallel()
+{
+	return !taskpoolfailed && FTaskPool::WantedThreads() > 0;
+}
+
 void gl_RunParallel(unsigned count, unsigned piece, void (*func)(void *, unsigned, unsigned), void *context)
 {
 	static FTaskPool *pool;
-	static bool failed;
 
-	if (count > piece && !failed && FTaskPool::WantedThreads() > 0)
+	if (count > piece && gl_CanRunParallel())
 	{
 		try
 		{
@@ -3629,9 +3946,9 @@ void gl_RunParallel(unsigned count, unsigned piece, void (*func)(void *, unsigne
 		}
 		catch (...)
 		{
-			failed = true;	// no more threads
+			taskpoolfailed = true;	// no more threads
 		}
-		if (!failed)
+		if (!taskpoolfailed)
 		{
 			pool->Run(count, piece, func, context);
 			return;

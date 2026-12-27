@@ -65,6 +65,7 @@ struct GLDrawItem
 	GLDrawItemType rendertype;
 	int index;
 
+	GLDrawItem() {}
 	GLDrawItem(GLDrawItemType _rendertype,int _index) : rendertype(_rendertype),index(_index) {}
 };
 
@@ -95,6 +96,8 @@ struct SortNode
 // several threads, one of them this one. It must not use OpenGL and not change anything that
 // another piece uses. For small counts it's all done on this thread.
 void gl_RunParallel(unsigned count, unsigned piece, void (*func)(void *, unsigned, unsigned), void *context);
+// False if gl_RunParallel would do everything on this thread
+bool gl_CanRunParallel();
 
 struct GLDrawList
 {
