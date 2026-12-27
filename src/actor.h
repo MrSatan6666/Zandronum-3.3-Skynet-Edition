@@ -1115,6 +1115,7 @@ public:
 	int		accuracy, stamina;		// [RH] Strife stats -- [XA] moved here for DECORATE/ACS access.
 
 	AActor			*inext, **iprev;// Links to other mobjs in same bucket
+	AActor			*tidnext, **tidprev;// The same for TIDIndex
 	TObjPtr<AActor> goal;			// Monster's goal if not chasing anything
 	BYTE			MinMissileChance;// [RH] If a random # is > than this, then missile attack.
 	SBYTE			LastLookPlayerNumber;// Player number last looked for (if TIDtoHate == 0)
@@ -1266,6 +1267,12 @@ public:
 private:
 	static AActor *TIDHash[128];
 	static inline int TIDHASH (int key) { return key & 127; }
+	// The same with many more buckets, for maps with thousands of TIDs. Both have those with
+	// the same TID in the same order. The old one is still needed for iterators, if the TID of
+	// the actor they are at gets changed.
+	enum { TIDINDEXSIZE = 8192 };
+	static AActor *TIDIndex[TIDINDEXSIZE];
+	static inline int TIDINDEXHASH (int key) { return key & (TIDINDEXSIZE - 1); }
 	static FSharedStringArena mStringPropertyData;
 
 	friend class FActorIterator;
@@ -1359,13 +1366,20 @@ public:
 	{
 		if (id == 0)
 			return NULL;
-		if (!base)
-			base = AActor::TIDHash[id & 127];
+		if (!base || (base->tid == id && base->iprev))
+		{
+			base = base ? base->tidnext : AActor::TIDIndex[AActor::TIDINDEXHASH(id)];
+
+			while (base && base->tid != id)
+				base = base->tidnext;
+		}
 		else
+		{ // Its TID was changed or it was removed.
 			base = base->inext;
 
-		while (base && base->tid != id)
-			base = base->inext;
+			while (base && base->tid != id)
+				base = base->inext;
+		}
 
 		return base;
 	}

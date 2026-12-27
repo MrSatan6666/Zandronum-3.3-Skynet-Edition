@@ -344,6 +344,8 @@ enum
 
 thread_local bool gl_insetuphelper;	// this thread is a helper thread
 
+static void MakeManyThings(sector_t *sec, sector_t *front);
+
 static int WalkCores();
 static int WalkThreadCount();
 
@@ -366,6 +368,7 @@ struct FSetupJob
 		Wall,
 		Flats,
 		Sprites,
+		Crowd,			// the sprites of a sector with very many things, see MakeManyThings
 		Particles,
 		StackPortal
 	};
@@ -976,6 +979,7 @@ class FSetupThread
 			{
 				standin = rec.sprite.index;
 				index = GLRenderer->gl_spriteindex++;
+				rendered_sprites++;
 			}
 			rec.sprite.index = index;
 			gl_drawinfo->drawlists[rec.list].AddSprite(&rec.sprite);
@@ -1071,7 +1075,8 @@ class FSetupThread
 			break;
 		}
 		case FSetupJob::Flats:			mark = &mFlatsDone[unsigned(job.front - sectors)]; break;
-		case FSetupJob::Sprites:		mark = &mThingsDone[unsigned(job.sub->sector - sectors)]; break;
+		case FSetupJob::Sprites:
+		case FSetupJob::Crowd:			mark = &mThingsDone[unsigned(job.sub->sector - sectors)]; break;
 		case FSetupJob::Particles:		mark = &mParticlesDone[unsigned(job.sub - subsectors)]; break;
 		case FSetupJob::StackPortal:	mark = &mPortalDone[unsigned(job.sub - subsectors) * 2 + job.which]; break;
 		default:						return true;
@@ -1128,6 +1133,12 @@ class FSetupThread
 			{
 				GLRenderer->ProcessSprite(thing, front);
 			}
+			break;
+
+		case FSetupJob::Crowd:
+			// The threads that share this work are not the helpers of the setup thread, so it doesn't
+			// matter on which thread this is. Nobody else uses them until the scene is done.
+			MakeManyThings(job.sub->sector, front);
 			break;
 
 		case FSetupJob::Particles:
@@ -2037,12 +2048,13 @@ static inline void RenderThings(FWalker &w, subsector_t * sub, sector_t * sector
 	sector_t * sec=sub->sector;
 	if (sec->thinglist != NULL)
 	{
+		const bool crowd = gl_CanRunParallel() && HasManyThings(sec);
 		if (WalkThreaded(w))
 		{
-			SetupThread->NewJob(w.stream, FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
+			SetupThread->NewJob(w.stream, crowd ? FSetupJob::Crowd : FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
 			SetupThread->Publish(w.stream);
 		}
-		else if (gl_CanRunParallel() && HasManyThings(sec))
+		else if (crowd)
 		{
 			MakeManyThings(sec, sector);
 		}

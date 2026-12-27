@@ -276,12 +276,14 @@ bool FSpriteAtlas::Allocate(int w, int h, int &page, int &x, int &y)
 		}
 	}
 
-	if (bestpage < 0 && (int)mPages.Size() < MAX_PAGES)
+	if (bestpage < 0 && (mPages.Size() == 0 || (int)mPages.Size() < MaxPages()))
 	{
 		// A new page
 		if (mPages.Size() == 0)
 		{
-			mPageSize = MIN<int>(PAGE_SIZE, gl.max_texturesize);
+			// Sprites on different pages can't be in the same draw call, and when their order is mixed
+			// that makes hundreds of them. The monsters of Doom 2 don't fit into a small page.
+			mPageSize = gl.max_texturesize >= 2 * PAGE_SIZE ? PAGE_SIZE : MIN<int>(SMALL_PAGE_SIZE, gl.max_texturesize);
 			const int format = gl_texture_format >= 0 && gl_texture_format < 4 ? gl_texture_format : 0;
 			mFormat = TexFormat[format];
 			mFilter = TexFilter[clamp<int>(gl_texture_filter, 0, 5)].magfilter;

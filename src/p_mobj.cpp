@@ -3570,6 +3570,7 @@ void P_NightmareRespawn (AActor *mobj)
 
 
 AActor *AActor::TIDHash[128];
+AActor *AActor::TIDIndex[TIDINDEXSIZE];
 
 //
 // P_ClearTidHashes
@@ -3580,6 +3581,7 @@ AActor *AActor::TIDHash[128];
 void AActor::ClearTIDHashes ()
 {
 	memset(TIDHash, 0, sizeof(TIDHash));
+	memset(TIDIndex, 0, sizeof(TIDIndex));
 }
 
 //
@@ -3594,6 +3596,8 @@ void AActor::AddToHash ()
 	{
 		iprev = NULL;
 		inext = NULL;
+		tidprev = NULL;
+		tidnext = NULL;
 		return;
 	}
 	else
@@ -3606,6 +3610,15 @@ void AActor::AddToHash ()
 		if (inext)
 		{
 			inext->iprev = &inext;
+		}
+
+		hash = TIDINDEXHASH (tid);
+		tidnext = TIDIndex[hash];
+		tidprev = &TIDIndex[hash];
+		TIDIndex[hash] = this;
+		if (tidnext)
+		{
+			tidnext->tidprev = &tidnext;
 		}
 	}
 }
@@ -3626,6 +3639,14 @@ void AActor::RemoveFromHash ()
 		}
 		iprev = NULL;
 		inext = NULL;
+
+		*tidprev = tidnext;
+		if (tidnext)
+		{
+			tidnext->tidprev = tidprev;
+		}
+		tidprev = NULL;
+		tidnext = NULL;
 	}
 	tid = 0;
 }
@@ -3641,14 +3662,14 @@ void AActor::RemoveFromHash ()
 
 bool P_IsTIDUsed(int tid)
 {
-	AActor *probe = AActor::TIDHash[tid & 127];
+	AActor *probe = AActor::TIDIndex[AActor::TIDINDEXHASH(tid)];
 	while (probe != NULL)
 	{
 		if (probe->tid == tid)
 		{
 			return true;
 		}
-		probe = probe->inext;
+		probe = probe->tidnext;
 	}
 	return false;
 }

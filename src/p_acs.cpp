@@ -35,6 +35,7 @@
 ** real way to test it.
 */
 
+#include <unordered_map>
 #include <assert.h>
 
 #include "templates.h"
@@ -2322,6 +2323,8 @@ static int ParseLocalArrayChunk(void *chunk, ACSLocalArrays *arrays, int offset)
 	return offset;
 }
 
+static void ForgetFoundScripts ();	// see StaticFindScript
+
 FBehavior::FBehavior (int lumpnum, FileReader * fr, int len)
 {
 	BYTE *object;
@@ -2790,10 +2793,12 @@ FBehavior::FBehavior (int lumpnum, FileReader * fr, int len)
 	}
 
 	DPrintf ("Loaded %d scripts, %d functions\n", NumScripts, NumFunctions);
+	ForgetFoundScripts ();
 }
 
 FBehavior::~FBehavior ()
 {
+	ForgetFoundScripts ();
 	if (Scripts != NULL)
 	{
 		delete[] Scripts;
@@ -3175,14 +3180,35 @@ const ScriptPtr *FBehavior::FindScript (int script) const
 	return ptr;
 }
 
+// Mods can have many modules, and this is called for each script that starts or runs.
+struct FFoundScript
+{
+	const ScriptPtr *code;
+	FBehavior *module;
+};
+static std::unordered_map<int, FFoundScript> FoundScripts;
+
+static void ForgetFoundScripts ()
+{
+	FoundScripts.clear ();
+}
+
 const ScriptPtr *FBehavior::StaticFindScript (int script, FBehavior *&module)
 {
+	auto known = FoundScripts.find (script);
+	if (known != FoundScripts.end ())
+	{
+		module = known->second.module;
+		return known->second.code;
+	}
 	for (DWORD i = 0; i < StaticModules.Size(); ++i)
 	{
 		const ScriptPtr *code = StaticModules[i]->FindScript (script);
 		if (code != NULL)
 		{
 			module = StaticModules[i];
+			FFoundScript found = { code, module };
+			FoundScripts[script] = found;
 			return code;
 		}
 	}
@@ -9335,7 +9361,7 @@ int DLevelScript::RunScript ()
 			activeBehavior = savedActiveBehavior;
 			// fall through
 		case PCD_TERMINATE:
-			DPrintf ("%s finished\n", ScriptPresentation(script).GetChars());
+			if (developer) DPrintf ("%s finished\n", ScriptPresentation(script).GetChars());
 			state = SCRIPT_PleaseRemove;
 			break;
 
@@ -13223,7 +13249,7 @@ DLevelScript::DLevelScript (AActor *who, line_t *where, int num, const ScriptPtr
 		PutLast();
 	}
 
-	DPrintf("%s started.\n", ScriptPresentation(num).GetChars());
+	if (developer) DPrintf("%s started.\n", ScriptPresentation(num).GetChars());
 }
 
 static void SetScriptState (int script, DLevelScript::EScriptState state)

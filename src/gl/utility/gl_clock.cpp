@@ -17,6 +17,7 @@
 #include "v_video.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_convert.h"
+#include "gl/textures/gl_spriteatlas.h"
 
 
 glcycle_t RenderWall,SetupWall,ClipWall,SplitWall;
@@ -170,12 +171,12 @@ static void AppendRenderTimes(FString &str)
 		"F: Render=%2.3f, Setup=%2.3f\n"
 		"S: Render=%2.3f, Setup=%2.3f\n"
 		"S render parts: Lights=%2.3f, Make=%2.3f, Order=%2.3f, Single=%2.3f, Flush=%2.3f, Space=%2.3f, Copy=%2.3f, Call=%2.3f (Sort=%2.3f)\n"
-		"S: %d sprites, %d big draws, %d drawn alone, %d draw calls in all\n"
+		"S: %d sprites, %d big draws, %d drawn alone, %d draw calls in all, %d image sheets of %d\n"
 		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Finish=%2.3f\n",
 	RenderWall.TimeMS(), SplitWall.TimeMS(), setupwall, clipwall, RenderFlat.TimeMS(), SetupFlat.TimeMS(),
 	RenderSprite.TimeMS(), SetupSprite.TimeMS(),
 	SpriteLight.TimeMS(), SpriteMake.TimeMS(), SpriteOrder.TimeMS(), SpriteSingle.TimeMS(), SpriteFlush.TimeMS(), SpriteSpace.TimeMS(), SpriteCopy.TimeMS(), SpriteCall.TimeMS(), SpriteSort.TimeMS(),
-	rendered_sprites, sprite_runs, sprite_singles, batch_drawcalls,
+	rendered_sprites, sprite_runs, sprite_singles, batch_drawcalls, gl_SpriteAtlas.NumPages(), gl_SpriteAtlas.PageSize(),
 	All.TimeMS() + Finish.TimeMS(), RenderAll.TimeMS(),
 	ProcessAll.TimeMS(), bsp, PortalAll.TimeMS(), Finish.TimeMS());
 }

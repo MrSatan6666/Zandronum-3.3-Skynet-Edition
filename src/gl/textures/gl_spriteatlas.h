@@ -32,8 +32,10 @@ class FSpriteAtlas
 {
 	enum
 	{
-		PAGE_SIZE = 2048,
-		MAX_PAGES = 8,			// 16 MB each with RGBA8
+		PAGE_SIZE = 4096,		// 64 MB with RGBA8
+		SMALL_PAGE_SIZE = 2048,	// for older cards, 16 MB
+		MAX_PAGES = 8,			// with SMALL_PAGE_SIZE
+		MAX_LARGE_PAGES = 4,
 		MAX_IMAGE = 512,		// larger images keep their own texture
 		BORDER = 1,
 		SHELF_ROUND = 4,
@@ -102,6 +104,7 @@ public:
 
 	int PageSize() const { return mPageSize; }
 	int NumPages() const { return mPages.Size(); }
+	int MaxPages() const { return mPageSize > SMALL_PAGE_SIZE ? MAX_LARGE_PAGES : MAX_PAGES; }
 	int NumImages() const { return mEntries.Size(); }
 	bool IsFull() const { return mFull; }
 };

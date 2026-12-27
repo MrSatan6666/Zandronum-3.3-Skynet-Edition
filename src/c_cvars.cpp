@@ -89,6 +89,22 @@ bool FBaseCVar::m_UseCallback = false;
 
 FBaseCVar *CVars = NULL;
 
+// Everything in the list above by name, for FindCVar. ACS reads cvars very often, and there are
+// more than a thousand. Each bucket is in the same order as the list.
+enum { CVARHASHSIZE = 2048 };
+static FBaseCVar *CVarHash[CVARHASHSIZE];
+
+static inline unsigned int HashCVarName (const char *name)
+{
+	unsigned int hash = 5381;
+	for (; *name != 0; name++)
+	{
+		// The same for upper and lower case letters
+		hash = hash * 33 + ((unsigned char)*name | 0x20);
+	}
+	return (hash ^ (hash >> 15)) & (CVARHASHSIZE - 1);
+}
+
 int cvar_defflags;
 
 // [AK] Prevents CVars changed by ConsoleCommand from being written into the user's config file.
@@ -126,6 +142,9 @@ FBaseCVar::FBaseCVar (const char *var_name, DWORD flags, void (*callback)(FBaseC
 		Name = copystring (var_name);
 		m_Next = CVars;
 		CVars = this;
+		const unsigned int hash = HashCVarName (Name);
+		m_HashNext = CVarHash[hash];
+		CVarHash[hash] = this;
 	}
 
 	if (var)
@@ -153,16 +172,23 @@ FBaseCVar::~FBaseCVar ()
 {
 	if (Name)
 	{
-		FBaseCVar *var, *prev;
-
-		var = FindCVar (Name, &prev);
-
-		if (var == this)
+		// This can't use FindCVar: if a new cvar just replaced this one, it would find the new one,
+		// and this one would stay in the list after it's gone.
+		for (FBaseCVar **probe = &CVars; *probe != NULL; probe = &(*probe)->m_Next)
 		{
-			if (prev)
-				prev->m_Next = m_Next;
-			else
-				CVars = m_Next;
+			if (*probe == this)
+			{
+				*probe = m_Next;
+				break;
+			}
+		}
+		for (FBaseCVar **probe = &CVarHash[HashCVarName (Name)]; *probe != NULL; probe = &(*probe)->m_HashNext)
+		{
+			if (*probe == this)
+			{
+				*probe = m_HashNext;
+				break;
+			}
 		}
 		C_RemoveTabCommand(Name);
 		delete[] Name;
@@ -1616,13 +1642,19 @@ void C_ForgetCVars (void)
 FBaseCVar *FindCVar (const char *var_name, FBaseCVar **prev)
 {
 	FBaseCVar *var;
-	FBaseCVar *dummy;
 
 	if (var_name == NULL)
 		return NULL;
 
 	if (prev == NULL)
-		prev = &dummy;
+	{
+		for (var = CVarHash[HashCVarName (var_name)]; var != NULL; var = var->m_HashNext)
+		{
+			if (stricmp (var->GetName (), var_name) == 0)
+				break;
+		}
+		return var;
+	}
 
 	var = CVars;
 	*prev = NULL;
