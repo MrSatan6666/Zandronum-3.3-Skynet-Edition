@@ -1,11 +1,14 @@
 #ifndef __GL_SPRITEGROUP_H
 #define __GL_SPRITEGROUP_H
 
+#include <atomic>
+#include <vector>
 #include "tarray.h"
 #include "doomtype.h"
 #include "gl/renderer/gl_batch.h"
 
 class GLSprite;
+struct subsector_t;
 
 //==========================================================================
 //
@@ -62,6 +65,19 @@ class FSpriteQuads
 	bool mLights;
 	bool mPremultiply[4];			// by shader index
 
+	// Subsectors with sprites that need lights
+	std::vector<std::atomic<unsigned> > mSeen;	// == mSeenMark: already found. By subsector.
+	unsigned mSeenMark;
+	TArray<subsector_t *> mFound;	// each piece writes to its own part
+	TArray<subsector_t *> mLightSubs;
+	enum { FINDPIECE = 256 };
+	void FindLights(unsigned from, unsigned to);
+	static void FindLightsFunc(void *self, unsigned from, unsigned to)
+	{
+		static_cast<FSpriteQuads *>(self)->FindLights(from, to);
+	}
+	void PrepareLights(const TArray<GLSprite> &sprites);
+
 	void MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatchVertex *vertices) const;
 	void MakeQuads(unsigned from, unsigned to);
 	static void MakeQuadsFunc(void *self, unsigned from, unsigned to)
@@ -71,6 +87,8 @@ class FSpriteQuads
 
 public:
 	enum { MIN_SPRITES = 64 };		// not worth it with less
+
+	FSpriteQuads() : mSeenMark(0) {}
 
 	// False if the current settings need the normal way for all sprites.
 	bool Make(const TArray<int> &items, const TArray<GLSprite> &sprites);

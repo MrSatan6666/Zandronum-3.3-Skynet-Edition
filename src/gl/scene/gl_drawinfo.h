@@ -144,8 +144,9 @@ public:
 	void DoDraw(int pass, int index);
 	void DoDrawSorted(SortNode * node);
 	void DrawSortedItem(int index);
+	void DrawSortedSprite(int i);
 	void DrawPendingSprites();
-	void SortOnlySprites(TArray<int> &order);
+	bool SortOnlySprites(TArray<int> &order);
 	void DrawSorted();
 	void Draw(int pass);
 	

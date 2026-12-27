@@ -372,8 +372,8 @@ void gl_GetSpriteLight(AActor * thing, int lightlevel, int rellight, FColormap *
 int gl_SetSpriteLighting(FRenderStyle style, AActor *thing, int lightlevel, int rellight, FColormap *cm, 
 						  PalEntry ThingColor, float alpha, bool fullbright, bool weapon);
 
-// The parts of gl_SetSpriteLight, for any thread. gl_PrepareSpriteLights must have been called for the subsector.
-void gl_PrepareSpriteLights(subsector_t *subsec);
+// The parts of gl_SetSpriteLight, for any thread. gl_PrepareSpriteLights must have been called with the subsector.
+void gl_PrepareSpriteLights(const TArray<subsector_t *> &subsecs);
 int gl_CalcSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, const subsector_t *subsec, int lightlevel, int rellight,
 					   const FColormap *cm, PalEntry ThingColor, float *rgb);
 

@@ -378,15 +378,7 @@ bool FSpriteQuads::Make(const TArray<int> &items, const TArray<GLSprite> &sprite
 	mLights = gl_light_sprites && gl_lights && GLRenderer->mLightCount;
 	if (mLights)
 	{
-		// The threads only read the light lists. In the order of the list, not of the items, because that's faster.
-		const subsector_t *last = NULL;
-		for (unsigned i = 0; i < sprites.Size(); i++)
-		{
-			const GLSprite &sprite = sprites[i];
-			if (sprite.actor == NULL || sprite.lightsub == last) continue;
-			last = sprite.lightsub;
-			gl_PrepareSpriteLights(sprite.lightsub);
-		}
+		PrepareLights(sprites);
 	}
 
 	mInfos.Resize(items.Size());
@@ -395,6 +387,55 @@ bool FSpriteQuads::Make(const TArray<int> &items, const TArray<GLSprite> &sprite
 	mSprites = &sprites[0];
 	gl_RunParallel(items.Size(), 256, MakeQuadsFunc, this);
 	return true;
+}
+
+// The threads only read the light lists, so they must be made before. Finding out which ones are
+// needed means to look at every sprite. Each piece notes the subsectors it finds
+// first, or NULL after the last one. If two threads find the same one at the same time it's there
+// twice, which doesn't matter.
+void FSpriteQuads::PrepareLights(const TArray<GLSprite> &sprites)
+{
+	if (mSeen.size() != (size_t)numsubsectors || ++mSeenMark == 0)
+	{
+		std::vector<std::atomic<unsigned> > seen(numsubsectors);
+		for (size_t i = 0; i < seen.size(); i++) seen[i].store(0, std::memory_order_relaxed);
+		mSeen.swap(seen);
+		mSeenMark = 1;
+	}
+	const unsigned count = sprites.Size();
+	mFound.Resize(count);
+	mSprites = &sprites[0];
+	gl_RunParallel(count, FINDPIECE, FindLightsFunc, this);
+	mLightSubs.Clear();
+	for (unsigned start = 0; start < count; start += FINDPIECE)
+	{
+		const unsigned end = MIN<unsigned>(start + FINDPIECE, count);
+		for (unsigned i = start; i < end && mFound[i] != NULL; i++) mLightSubs.Push(mFound[i]);
+	}
+	gl_PrepareSpriteLights(mLightSubs);
+}
+
+void FSpriteQuads::FindLights(unsigned from, unsigned to)
+{
+	// Without threads this gets everything at once.
+	for (; from < to; from += FINDPIECE)
+	{
+		const unsigned end = MIN<unsigned>(from + FINDPIECE, to);
+		unsigned found = from;
+		const subsector_t *last = NULL;
+		// In the order of the list, not of the items, because that's faster.
+		for (unsigned i = from; i < end; i++)
+		{
+			const GLSprite &sprite = mSprites[i];
+			if (sprite.actor == NULL || sprite.lightsub == last) continue;
+			last = sprite.lightsub;
+			std::atomic<unsigned> &seen = mSeen[last - subsectors];
+			if (seen.load(std::memory_order_relaxed) == mSeenMark) continue;
+			seen.store(mSeenMark, std::memory_order_relaxed);
+			mFound[found++] = sprite.lightsub;
+		}
+		if (found < end) mFound[found] = NULL;
+	}
 }
 
 void FSpriteQuads::MakeQuads(unsigned from, unsigned to)

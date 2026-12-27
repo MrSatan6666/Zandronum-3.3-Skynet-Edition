@@ -178,6 +178,10 @@ class FRenderBatch
 		// Space that's reserved for the new vertices of one batch. A batch is flushed
 		// once it has MAX_BATCH_VERTICES, this leaves room for the last primitive.
 		RESERVED_VERTICES = 2*MAX_BATCH_VERTICES,
+		// Quads that are drawn with DrawQuads
+		QUAD_SIZE = 4*sizeof(FBatchVertex),
+		MANY_QUADS = 256,				// with less, they're added to the batch
+		MAX_QUADS = 32768,				// for one draw call
 	};
 
 	struct FBlendState
@@ -199,11 +203,11 @@ class FRenderBatch
 
 	unsigned int mVertexBuffer, mIndexBuffer;
 	unsigned int mVertexPos, mIndexPos;		// Write positions inside the buffers
+	unsigned int mQuadIndexBuffer;			// Never changes: indices for a vertex buffer full of quads (see DrawQuads)
 
 	TArray<FBatchVertex> mVertices;
 	TArray<unsigned int> mIndices;
 	unsigned int mVertexCount, mIndexCount;	// used entries of these arrays, they never shrink
-	const FBatchVertex *mVertexSource;		// NULL, or where the vertices of the next flush are instead
 
 	int mPrimType;
 	unsigned int mPrimStart;
@@ -280,6 +284,8 @@ class FRenderBatch
 	void UploadStatic();
 	void GrowVertexArray();
 	void PrepareVertexSpace();
+	void RestartVertexBuffer();
+	void DrawQuads(const FBatchVertex *vertices, unsigned int count);
 	void AddIndices(unsigned int first, unsigned int count);
 	const FBatchKey &FinishKey(const FBatchKey &inkey, int type);
 
