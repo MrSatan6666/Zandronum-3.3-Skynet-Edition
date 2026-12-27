@@ -9,4 +9,10 @@
 #define PREFETCH_MEMORY(p) (void)0
 #endif
 
+// Four integers at a time.
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define HAVE_SSE2_INTRINSICS
+#endif
+
 #endif //__PREFETCH_H__

@@ -71,6 +71,48 @@ struct FPointInSubsectorCache
 extern thread_local FPointInSubsectorCache PointInSubsectorCache;
 extern unsigned int PointInSubsectorGen;
 inline void R_ForgetPointInSubsector() { PointInSubsectorGen++; }
+
+// Going through the nodes always takes the same way for all points of a small
+// square, down to the first node that divides it. So for each square (as large
+// as a block of the blockmap), this remembers that node to start from there.
+class FStartNodes
+{
+public:
+	FStartNodes () : Root(NULL), Starts(NULL), Width(0), Height(0) {}
+	~FStartNodes () { Free (); }
+	void Init (node_t *root);			// root can be NULL
+	void Free ();
+
+	// Returns the node to start from. If it's a subsector already, bit 0 is set.
+	node_t *Get (fixed_t x, fixed_t y, node_t *root)
+	{
+		if (root == Root && x >= OrgX && y >= OrgY)
+		{
+			const unsigned int bx = ((unsigned int)x - (unsigned int)OrgX) >> SHIFT;
+			const unsigned int by = ((unsigned int)y - (unsigned int)OrgY) >> SHIFT;
+			if (bx < Width && by < Height)
+			{
+				node_t *start = Starts[by * Width + bx];
+				return start != NULL ? start : Find (bx, by);
+			}
+		}
+		return root;
+	}
+
+private:
+	enum { SHIFT = FRACBITS + 7 };
+
+	node_t *Root;
+	node_t **Starts;					// NULL if not known yet
+	unsigned int Width, Height;
+	fixed_t OrgX, OrgY;
+
+	node_t *Find (unsigned int bx, unsigned int by);
+
+	FStartNodes (const FStartNodes &);
+	FStartNodes &operator= (const FStartNodes &);
+};
+extern FStartNodes GameStartNodes, RenderStartNodes;
 fixed_t R_PointToDist2 (fixed_t dx, fixed_t dy);
 void R_ResetViewInterpolation ();
 void R_SetViewSize (int blocks);

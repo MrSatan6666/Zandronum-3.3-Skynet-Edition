@@ -24,6 +24,7 @@
 #define __P_LOCAL__
 
 #include "doomtype.h"
+#include "m_bbox.h"
 #include "doomdef.h"
 #include "tables.h"
 #include "r_state.h"
@@ -293,8 +294,10 @@ struct FLineOpening
 
 void	P_LineOpening (FLineOpening &open, AActor *thing, const line_t *linedef, fixed_t x, fixed_t y, fixed_t refx=FIXED_MIN, fixed_t refy=0, int flags=0);
 
-class FBoundingBox;
 struct polyblock_t;
+
+void P_InitBlockLineBoxes ();
+void P_FreeBlockLineBoxes ();
 
 class FBlockLinesIterator
 {
@@ -306,11 +309,16 @@ class FBlockLinesIterator
 	int polyIndex;
 	int *list;
 
+	// If set, blocks whose lines are all outside of NearBox are skipped.
+	bool NearOnly;
+	FBoundingBox NearBox;
+
 	void StartBlock(int x, int y);
 
 public:
 	FBlockLinesIterator(int minx, int miny, int maxx, int maxy, bool keepvalidcount = false);
-	FBlockLinesIterator(const FBoundingBox &box);
+	// nearonly: the caller doesn't need lines whose bounding box doesn't overlap the box
+	FBlockLinesIterator(const FBoundingBox &box, bool nearonly = false);
 	line_t *Next();
 	void Reset() { StartBlock(minx, miny); }
 };
@@ -343,6 +351,7 @@ class FBlockThingsIterator
 	TArray<AActor *> Seen;
 	const FBlockThings *Things;		// of the current block, NULL to follow the list
 	unsigned int Pos;				// the things from here on were looked at
+	FBlockNode *Returned;			// if set, block has to be set to what follows this one
 	unsigned int StartChanges;
 	bool Strayed;					// Seen has all actors that were seen
 
@@ -352,6 +361,7 @@ class FBlockThingsIterator
 	void StartBox ();
 	bool WasSeen (AActor *actor) const;
 	void CollectSeen ();
+	void UpdateBlock () { if (Returned != NULL) { block = Returned->NextActor; Returned = NULL; } }
 
 	// If set, only actors whose box touches this actor's box (with its center at NearX, NearY) are returned.
 	const AActor *NearActor;

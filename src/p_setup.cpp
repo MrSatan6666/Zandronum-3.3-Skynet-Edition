@@ -3716,6 +3716,9 @@ extern polyblock_t **PolyBlockMap;
 void P_FreeLevelData ()
 {
 	R_ForgetPointInSubsector();
+	GameStartNodes.Free();
+	RenderStartNodes.Free();
+	P_FreeBlockLineBoxes();
 	Renderer->CleanLevelData();
 	FPolyObj::ClearAllSubsectorLinks(); // can't be done as part of the polyobj deletion process.
 	SN_StopAllSequences ();
@@ -4331,6 +4334,9 @@ void P_SetupLevel (char *lumpname, int position)
 	P_LoadBlockMap (map);
 	times[10].Unclock();
 
+	GameStartNodes.Init(numgamenodes > 0 ? gamenodes + numgamenodes - 1 : NULL);
+	RenderStartNodes.Init(numnodes > 0 && nodes != gamenodes ? nodes + numnodes - 1 : NULL);
+
 	times[11].Clock();
 	P_LoadReject (map, buildmap);
 	times[11].Unclock();
@@ -4477,6 +4483,7 @@ void P_SetupLevel (char *lumpname, int position)
 	times[16].Clock();
 	if (reloop) P_LoopSidedefs (false);
 	PO_Init ();	// Initialize the polyobjs
+	P_InitBlockLineBoxes ();
 	times[16].Unclock();
 
 	assert(sidetemp != NULL);

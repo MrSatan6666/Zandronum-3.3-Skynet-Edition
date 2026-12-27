@@ -505,6 +505,65 @@ CUSTOM_CVAR (Int, screenblocks, 11, CVAR_ARCHIVE)
 
 //==========================================================================
 //
+// FStartNodes
+//
+//==========================================================================
+
+FStartNodes GameStartNodes, RenderStartNodes;
+
+void FStartNodes::Free ()
+{
+	Root = NULL;
+	delete[] Starts;
+	Starts = NULL;
+	Width = Height = 0;
+}
+
+void FStartNodes::Init (node_t *root)
+{
+	Free ();
+	if (root != NULL && bmapwidth > 0 && bmapheight > 0)
+	{
+		Width = bmapwidth;
+		Height = bmapheight;
+		OrgX = bmaporgx;
+		OrgY = bmaporgy;
+		Starts = new node_t *[Width * Height];
+		memset (Starts, 0, Width * Height * sizeof(*Starts));
+		Root = root;
+	}
+}
+
+// Several threads may do this for the same square at the same time, but they all get the same.
+node_t *FStartNodes::Find (unsigned int bx, unsigned int by)
+{
+	const SQWORD left = (SQWORD)OrgX + ((SQWORD)bx << SHIFT);
+	const SQWORD bottom = (SQWORD)OrgY + ((SQWORD)by << SHIFT);
+	const SQWORD right = MIN<SQWORD> (left + (1 << SHIFT) - 1, FIXED_MAX);
+	const SQWORD top = MIN<SQWORD> (bottom + (1 << SHIFT) - 1, FIXED_MAX);
+	node_t *node = Root;
+
+	while (!((size_t)node & 1))
+	{
+		// R_PointOnSide is linear, so if all corners are on the same side, everything between
+		// them is, too. But that's only true if nothing overflows.
+		if (left - node->x < FIXED_MIN || right - node->x > FIXED_MAX || node->x - right < FIXED_MIN || node->x - left > FIXED_MAX ||
+			bottom - node->y < FIXED_MIN || top - node->y > FIXED_MAX)
+			break;
+
+		const int side = R_PointOnSide ((fixed_t)left, (fixed_t)bottom, node);
+		if (R_PointOnSide ((fixed_t)right, (fixed_t)bottom, node) != side ||
+			R_PointOnSide ((fixed_t)left, (fixed_t)top, node) != side ||
+			R_PointOnSide ((fixed_t)right, (fixed_t)top, node) != side)
+			break;
+
+		node = (node_t *)node->children[side];
+	}
+	return Starts[by * Width + bx] = node;
+}
+
+//==========================================================================
+//
 // R_PointInSubsector
 //
 //==========================================================================
@@ -528,12 +587,12 @@ subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 		return cache.result;
 	cache.root = node;
 
-	do
+	node = (nodes == gamenodes ? GameStartNodes : RenderStartNodes).Get (x, y, node);
+	while (!((size_t)node & 1))
 	{
 		side = R_PointOnSide (x, y, node);
 		node = (node_t *)node->children[side];
 	}
-	while (!((size_t)node & 1));
 
 	cache.x = x;
 	cache.y = y;

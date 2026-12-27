@@ -655,12 +655,18 @@ struct FBlockThing
 	unsigned int Span;				// see FBlockNode
 };
 
+struct FBlockRef
+{
+	FBlockNode *Node;				// NULL for gaps
+	AActor *Me;						// the node's, so that the node isn't needed to get there
+};
+
 struct FBlockThings
 {
 	enum { GAP = -0x40000000 };		// a radius that nothing is near to
 
 	FBlockThing *Things;
-	FBlockNode **Nodes;				// NULL for gaps
+	FBlockRef *Nodes;
 	unsigned int Count, Size, Gaps;
 	unsigned int Changes;			// counts up when something is added or removed
 

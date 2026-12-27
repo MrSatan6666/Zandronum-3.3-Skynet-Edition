@@ -241,6 +241,13 @@ void ADynamicLight::Tick()
 	{
 		return;
 	}
+	// A light that's off isn't shown, so there's nothing to do but to find out if its
+	// owner is gone. Doing that once in a while is enough. (There can be thousands of
+	// these, and it means waiting for the memory of each light and of its owner.)
+	if (!IsActive() && ((level.maptime + (unsigned int)((size_t)this >> 8)) & 15) != 0)
+	{
+		return;
+	}
 	if (IsOwned())
 	{
 		if (!target || !target->state)

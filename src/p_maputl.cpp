@@ -34,6 +34,7 @@
 #include "doomdef.h"
 #include "doomstat.h"
 #include "p_local.h"
+#include "prefetch.h"
 #include "m_alloc.h"
 #include "p_3dmidtex.h"
 
@@ -632,14 +633,15 @@ void FBlockThings::Add (FBlockNode *node)
 	{
 		Size = Size > 0 ? Size * 2 : 8;
 		Things = (FBlockThing *)M_Realloc (Things, Size * sizeof(FBlockThing));
-		Nodes = (FBlockNode **)M_Realloc (Nodes, Size * sizeof(FBlockNode *));
+		Nodes = (FBlockRef *)M_Realloc (Nodes, Size * sizeof(FBlockRef));
 	}
 	FBlockThing &th = Things[Count];
 	th.x = node->Me->x;
 	th.y = node->Me->y;
 	th.radius = node->Me->radius;
 	th.Span = node->Span;
-	Nodes[Count] = node;
+	Nodes[Count].Node = node;
+	Nodes[Count].Me = node->Me;
 	node->Index = Count++;
 	Changes++;
 }
@@ -647,10 +649,10 @@ void FBlockThings::Add (FBlockNode *node)
 void FBlockThings::Remove (FBlockNode *node)
 {
 	Things[node->Index].radius = GAP;
-	Nodes[node->Index] = NULL;
+	Nodes[node->Index].Node = NULL;
 	Gaps++;
 	Changes++;
-	while (Count > 0 && Nodes[Count - 1] == NULL)
+	while (Count > 0 && Nodes[Count - 1].Node == NULL)
 	{
 		Count--;
 		Gaps--;
@@ -663,12 +665,12 @@ void FBlockThings::CloseGaps ()
 	unsigned int n = 0;
 	for (unsigned int i = 0; i < Count; i++)
 	{
-		if (Nodes[i] == NULL) continue;
+		if (Nodes[i].Node == NULL) continue;
 		if (i != n)
 		{
 			Things[n] = Things[i];
 			Nodes[n] = Nodes[i];
-			Nodes[n]->Index = n;
+			Nodes[n].Node->Index = n;
 		}
 		n++;
 	}
@@ -726,9 +728,52 @@ void FBlockNode::Release ()
 //===========================================================================
 extern polyblock_t **PolyBlockMap;
 
+// For each block, the box around all of its lines. NULL while a level is set up.
+struct FBlockLineBox
+{
+	fixed_t Left, Right, Bottom, Top;
+};
+static FBlockLineBox *BlockLineBoxes;
+
+// Must be called after the polyobjects were initialized.
+void P_InitBlockLineBoxes ()
+{
+	P_FreeBlockLineBoxes ();
+	BlockLineBoxes = new FBlockLineBox[bmapwidth * bmapheight];
+	for (int i = 0; i < bmapwidth * bmapheight; i++)
+	{
+		FBlockLineBox &box = BlockLineBoxes[i];
+
+		box.Left = box.Bottom = FIXED_MAX;
+		box.Right = box.Top = FIXED_MIN;
+		for (const int *list = blockmaplump + *(blockmap + i) + 1; *list != -1; list++)
+		{
+			const line_t *ld = &lines[*list];
+
+			if (ld->sidedef[0] == NULL || (ld->sidedef[0]->Flags & WALLF_POLYOBJ))
+			{ // This one can move.
+				box.Left = box.Bottom = FIXED_MIN;
+				box.Right = box.Top = FIXED_MAX;
+				break;
+			}
+			box.Left = MIN (box.Left, ld->bbox[BOXLEFT]);
+			box.Right = MAX (box.Right, ld->bbox[BOXRIGHT]);
+			box.Bottom = MIN (box.Bottom, ld->bbox[BOXBOTTOM]);
+			box.Top = MAX (box.Top, ld->bbox[BOXTOP]);
+		}
+	}
+}
+
+void P_FreeBlockLineBoxes ()
+{
+	delete[] BlockLineBoxes;
+	BlockLineBoxes = NULL;
+}
+
 FBlockLinesIterator::FBlockLinesIterator(int _minx, int _miny, int _maxx, int _maxy, bool keepvalidcount)
 {
 	if (!keepvalidcount) validcount++;
+	NearOnly = false;
 	minx = _minx;
 	maxx = _maxx;
 	miny = _miny;
@@ -736,7 +781,8 @@ FBlockLinesIterator::FBlockLinesIterator(int _minx, int _miny, int _maxx, int _m
 	Reset();
 }
 
-FBlockLinesIterator::FBlockLinesIterator(const FBoundingBox &box)
+FBlockLinesIterator::FBlockLinesIterator(const FBoundingBox &box, bool nearonly)
+	: NearOnly(nearonly && BlockLineBoxes != NULL), NearBox(box)
 {
 	validcount++;
 	maxy = GetSafeBlockY(box.Top() - bmaporgy);
@@ -766,7 +812,18 @@ void FBlockLinesIterator::StartBlock(int x, int y)
 		// There is an extra entry at the beginning of every block.
 		// Apparently, id had originally intended for it to be used
 		// to keep track of things, but the final code does not do that.
-		list = blockmaplump + *(blockmap + offset) + 1;
+		if (NearOnly &&
+			(NearBox.Right() <= BlockLineBoxes[offset].Left ||
+			NearBox.Left() >= BlockLineBoxes[offset].Right ||
+			NearBox.Top() <= BlockLineBoxes[offset].Bottom ||
+			NearBox.Bottom() >= BlockLineBoxes[offset].Top))
+		{
+			list = NULL;
+		}
+		else
+		{
+			list = blockmaplump + *(blockmap + offset) + 1;
+		}
 	}
 	else
 	{
@@ -854,6 +911,7 @@ line_t *FBlockLinesIterator::Next()
 FBlockThingsIterator::FBlockThingsIterator()
 {
 	Boxed = false;
+	Returned = NULL;
 	NearActor = NULL;
 	minx = maxx = 0;
 	miny = maxy = 0;
@@ -920,6 +978,7 @@ void FBlockThingsIterator::StartBlock(int x, int y)
 	curx = x; 
 	cury = y; 
 	Things = NULL;
+	Returned = NULL;
 	if (x >= 0 && y >= 0 && x < bmapwidth && y <bmapheight)
 	{
 		block = blocklinks[y*bmapwidth + x];
@@ -987,6 +1046,7 @@ bool FBlockThingsIterator::WasSeen (AActor *actor) const
 
 void FBlockThingsIterator::NoteUnlink (AActor *actor)
 {
+	UpdateBlock();
 	if (Strayed) return;
 	for (FBlockNode *node = actor->BlockNode; node != NULL; node = node->NextBlock)
 	{
@@ -1060,6 +1120,25 @@ void FBlockThingsIterator::CollectSeen ()
 	Things = NULL;
 }
 
+#ifdef HAVE_SSE2_INTRINSICS
+// Does for four actors what NextInBox does for one: checks if they're near.
+static inline bool AnyNear (const FBlockThing *things, __m128i nearx, __m128i neary, __m128i nearradius)
+{
+	const __m128i a = _mm_loadu_si128((const __m128i *)&things[0]);
+	const __m128i b = _mm_loadu_si128((const __m128i *)&things[1]);
+	const __m128i c = _mm_loadu_si128((const __m128i *)&things[2]);
+	const __m128i d = _mm_loadu_si128((const __m128i *)&things[3]);
+	const __m128i ab = _mm_unpacklo_epi32(a, b), cd = _mm_unpacklo_epi32(c, d);
+	const __m128i dist = _mm_add_epi32(_mm_unpacklo_epi64(_mm_unpackhi_epi32(a, b), _mm_unpackhi_epi32(c, d)), nearradius);
+	const __m128i dx = _mm_sub_epi32(_mm_unpacklo_epi64(ab, cd), nearx);
+	const __m128i dy = _mm_sub_epi32(_mm_unpackhi_epi64(ab, cd), neary);
+	const __m128i sx = _mm_srai_epi32(dx, 31), sy = _mm_srai_epi32(dy, 31);
+	const __m128i nearby = _mm_and_si128(_mm_cmpgt_epi32(dist, _mm_sub_epi32(_mm_xor_si128(dx, sx), sx)),
+		_mm_cmpgt_epi32(dist, _mm_sub_epi32(_mm_xor_si128(dy, sy), sy)));
+	return _mm_movemask_epi8(nearby) != 0;
+}
+#endif
+
 AActor *FBlockThingsIterator::NextInBox ()
 {
 	for (;;)
@@ -1072,8 +1151,20 @@ AActor *FBlockThingsIterator::NextInBox ()
 			const unsigned int skip = (curx > minx ? FBlockNode::NOTLEFT : 0) | (cury > miny ? FBlockNode::NOTBOTTOM : 0);
 			unsigned int pos = Pos;
 
+#ifdef HAVE_SSE2_INTRINSICS
+			const __m128i nearx = _mm_set1_epi32(NearX), neary = _mm_set1_epi32(NearY);
+			const __m128i nearradius = _mm_set1_epi32(NearActor != NULL ? NearActor->radius : 0);
+#endif
 			while (pos > 0)
 			{
+#ifdef HAVE_SSE2_INTRINSICS
+				// Skip four at a time as long as none of them is near.
+				if (NearActor != NULL && !relinked)
+				{
+					while (pos >= 4 && !AnyNear(things + pos - 4, nearx, neary, nearradius)) pos -= 4;
+					if (pos == 0) break;
+				}
+#endif
 				const FBlockThing &th = things[--pos];
 				if (NearActor != NULL)
 				{
@@ -1083,13 +1174,13 @@ AActor *FBlockThingsIterator::NextInBox ()
 						// If it was linked while the iterator was in use, it still counts as seen.
 						if (relinked && (th.Span & FBlockNode::SPANS))
 						{
-							FBlockNode *node = Things->Nodes[pos];
+							FBlockNode *node = Things->Nodes[pos].Node;
 							if (node != NULL && (int)(node->LinkTime - StartLinkCount) > 0 && !WasSeen (node->Me)) Seen.Push (node->Me);
 						}
 						continue;
 					}
 				}
-				FBlockNode *node = Things->Nodes[pos];
+				FBlockNode *node = Things->Nodes[pos].Node;
 				if (node == NULL)
 				{
 					continue;
@@ -1109,8 +1200,8 @@ AActor *FBlockThingsIterator::NextInBox ()
 					}
 				}
 				Pos = pos;
-				block = node->NextActor;
-				return node->Me;
+				Returned = node;
+				return Things->Nodes[pos].Me;
 			}
 			Pos = 0;
 		}
@@ -1118,6 +1209,7 @@ AActor *FBlockThingsIterator::NextInBox ()
 		{
 			// Something was linked into or out of this block since the last
 			// call: go on through the list from where we were.
+			UpdateBlock();
 			Things = NULL;
 			while (block != NULL)
 			{

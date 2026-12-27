@@ -75,6 +75,9 @@ bool P_CheckUnblock ( AActor *pActor1, AActor *pActor2 )
 	if ( ( pActor1 == NULL ) || ( pActor2 == NULL ) )
 		return false;
 
+	if (( zadmflags & ( ZADF_UNBLOCK_ALLIES | ZADF_UNBLOCK_PLAYERS )) == 0 )
+		return false;
+
 	if (( pActor1->IsKindOf( RUNTIME_CLASS( APlayerPawn )) == false )
 		 || ( pActor2->IsKindOf( RUNTIME_CLASS( APlayerPawn )) == false ))
 	{
@@ -902,6 +905,20 @@ bool PIT_CheckLine(line_t *ld, const FBoundingBox &box, FCheckPosition &tm)
 //
 //==========================================================================
 
+// The height of an actor as far as missiles are concerned.
+static inline int P_GetMissileClipHeight(AActor *thing)
+{
+	if (thing->projectilepassheight > 0)
+	{
+		return thing->projectilepassheight;
+	}
+	else if (thing->projectilepassheight < 0 && (i_compatflags & COMPATF_MISSILECLIP))
+	{
+		return -thing->projectilepassheight;
+	}
+	return thing->height;
+}
+
 bool PIT_CheckThing(AActor *thing, FCheckPosition &tm)
 {
 	fixed_t topz;
@@ -921,6 +938,17 @@ bool PIT_CheckThing(AActor *thing, FCheckPosition &tm)
 
 	if ((thing->flags2 | tm.thing->flags2) & MF2_THRUACTORS)
 		return true;
+
+	// Most missiles just fly over or under everything. For these, nothing below
+	// but the check for that matters, so do it first.
+	if ((tm.thing->flags & (MF_MISSILE | MF_SKULLFLY)) == MF_MISSILE &&
+		!(tm.thing->flags2 & MF2_BLASTED) &&
+		!((tm.thing->flags6 | thing->flags6) & MF6_TOUCHY) &&
+		!(tm.thing->flags3 & thing->flags3 & MF3_DONTOVERLAP) &&
+		(tm.thing->z > thing->z + P_GetMissileClipHeight(thing) || tm.thing->z + tm.thing->height < thing->z))
+	{
+		return true;
+	}
 
 	// [BB] Adapted this for ZADF_UNBLOCK_PLAYERS.
 	if (P_CheckUnblock(tm.thing, thing) || ((tm.thing->flags6 & MF6_THRUSPECIES) && (tm.thing->GetSpecies() == thing->GetSpecies())))
@@ -1099,20 +1127,7 @@ bool PIT_CheckThing(AActor *thing, FCheckPosition &tm)
 			return true;
 		}
 
-		int clipheight;
-
-		if (thing->projectilepassheight > 0)
-		{
-			clipheight = thing->projectilepassheight;
-		}
-		else if (thing->projectilepassheight < 0 && (i_compatflags & COMPATF_MISSILECLIP))
-		{
-			clipheight = -thing->projectilepassheight;
-		}
-		else
-		{
-			clipheight = thing->height;
-		}
+		const int clipheight = P_GetMissileClipHeight(thing);
 
 		// Check if it went over / under
 		if (tm.thing->z > thing->z + clipheight)
@@ -1491,8 +1506,8 @@ static bool P_CollectChaseDirActors (AActor *actor)
 	ChaseDir.LinkCount = FBlockNode::LinkCount;
 	ChaseDir.Count = 0;
 
-	// First find out who's near, ...
-	const FBlockNode *nodes[MAXNEAR];
+	// First find out who's near and get all of them from memory at the same time, ...
+	AActor *nearby[MAXNEAR];
 	unsigned int numnodes = 0;
 
 	for (int by = MAX (miny, 0); by <= maxy && by < bmapheight; by++)
@@ -1512,25 +1527,20 @@ static bool P_CollectChaseDirActors (AActor *actor)
 				// It was already in another block.
 				if (copy.Span & skip)
 					continue;
-				if (things.Nodes[i] == NULL)
+				if (things.Nodes[i].Node == NULL)
 					continue;
 				if (numnodes == MAXNEAR)
 					return false;
-				nodes[numnodes++] = things.Nodes[i];
-				PREFETCH_MEMORY (things.Nodes[i]);
+				nearby[numnodes++] = things.Nodes[i].Me;
+				PREFETCH_MEMORY (&things.Nodes[i].Me->x);
+				PREFETCH_MEMORY (&things.Nodes[i].Me->flags6);
 			}
 		}
 	}
-	// ... then get all of them from memory at the same time, ...
+	// ... then see who matters.
 	for (unsigned int i = 0; i < numnodes; i++)
 	{
-		PREFETCH_MEMORY (&nodes[i]->Me->x);
-		PREFETCH_MEMORY (&nodes[i]->Me->flags6);
-	}
-	// ... and see who matters.
-	for (unsigned int i = 0; i < numnodes; i++)
-	{
-		AActor *th = nodes[i]->Me;
+		AActor *th = nearby[i];
 
 		if (th == actor)
 			continue;
@@ -1830,7 +1840,8 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 	if (actorsonly || ((thing->flags & MF_NOCLIP) && P_IsSpectatorUnrestricted(thing) == false))
 		return (thing->BlockingMobj = thingblocker) == NULL;
 
-	FBlockLinesIterator it(box);
+	// PIT_CheckLine does nothing for lines that aren't near.
+	FBlockLinesIterator it(box, !P_IsSpectatorUnrestricted(thing));
 	line_t *ld;
 
 	fixed_t thingdropoffz = tm.floorz;
@@ -2400,8 +2411,9 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 
 	// the move is ok, so link the thing into its new position
 	touchesNoLines = tm.TouchesNoLines && tm.CheckedRadius == thing->radius;
-	// On clients, a projectile that's still in the same single sector can stay linked there.
-	staysLinked = tm.IgnoreActors && touchesNoLines && tm.sector == thing->Sector
+	// A projectile that's still in the same single sector can stay linked there. This only
+	// changes its place in the sector's list, which nothing depends on for projectiles.
+	staysLinked = (tm.IgnoreActors || (thing->flags & (MF_MISSILE | MF_SHOOTABLE)) == MF_MISSILE) && touchesNoLines && tm.sector == thing->Sector
 		&& (thing->flags & (MF_NOBLOCKMAP | MF_NOSECTOR)) == MF_NOBLOCKMAP
 		&& thing->touching_sectorlist != NULL
 		&& thing->touching_sectorlist->m_sector == tm.sector
@@ -7218,7 +7230,7 @@ void P_CreateSecNodeList(AActor *thing, fixed_t x, fixed_t y)
 	}
 
 	FBoundingBox box(thing->x, thing->y, thing->radius);
-	FBlockLinesIterator it(box);
+	FBlockLinesIterator it(box, true);
 	line_t *ld;
 
 	while ((ld = it.Next()))
