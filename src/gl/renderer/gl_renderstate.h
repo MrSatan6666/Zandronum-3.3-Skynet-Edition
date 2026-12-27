@@ -204,6 +204,11 @@ public:
 	bool CanPremultiply() const;
 	// The same for an ordinary texture with this shader (see FSpriteQuads)
 	bool CanPremultiplyShader(int shaderindex) const;
+	// If a premultiplied sprite without a brightmap can use the brightmap shader. This saves
+	// draw calls when both kinds are mixed.
+	bool CanShareBrightmapShader() const;
+	int GetShader() const { return mEffectState; }
+	void UseBrightmapShader() { mEffectState = 3; }
 
 	bool IsBrightmapEnabled() const { return mBrightmapEnabled; }
 

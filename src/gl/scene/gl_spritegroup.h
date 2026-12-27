@@ -64,6 +64,7 @@ class FSpriteQuads
 	int mExtraLight;
 	bool mLights;
 	bool mPremultiply[4];			// by shader index
+	bool mShareBright;
 
 	// Subsectors with sprites that need lights
 	std::vector<std::atomic<unsigned> > mSeen;	// == mSeenMark: already found. By subsector.

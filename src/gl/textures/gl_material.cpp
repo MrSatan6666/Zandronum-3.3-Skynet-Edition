@@ -939,8 +939,10 @@ bool FMaterial::SpriteAtlasUsable(int cm, int overrideshader) const
 //
 //===========================================================================
 
-bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry)
+bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool &share)
 {
+	const bool wantshare = share;
+	share = false;
 	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
 
 	int shaderindex = mShaderIndex;
@@ -953,7 +955,7 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	if (translation <= 0) translation = -translation;
 	else translation = GLTranslationPalette::GetInternalTranslation(translation);
 
-	const bool bright = shaderindex == 3;
+	bool bright = shaderindex == 3;
 	if (bright)
 	{
 		if (!gl_SpriteAtlas.GetBright(mBaseLayer, translation, mTextureLayers[0].texture->gl_info.SystemTexture, entry)) return false;
@@ -961,6 +963,11 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	else
 	{
 		if (!gl_SpriteAtlas.Get(mBaseLayer, translation, entry)) return false;
+	}
+	if (wantshare && shaderindex == 0 && gl_SpriteAtlas.HasBright(entry.page))
+	{
+		gl_RenderState.UseBrightmapShader();
+		share = bright = true;
 	}
 	gl_SpriteAtlas.Bind(entry.page, bright);
 

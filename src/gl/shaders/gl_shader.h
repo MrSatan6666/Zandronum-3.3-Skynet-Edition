@@ -144,6 +144,7 @@ class FShaderManager
 public:
 	// false if a mod's shaders don't know the light buffer
 	bool LightBufferOK() const;
+	bool NoBrightmapOK() const;	// the premultiplied brightmap shader can draw sprites without one
 
 	FShaderManager();
 	~FShaderManager();

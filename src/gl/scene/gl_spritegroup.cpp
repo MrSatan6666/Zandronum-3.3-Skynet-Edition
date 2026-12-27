@@ -372,6 +372,7 @@ bool FSpriteQuads::Make(const TArray<int> &items, const TArray<GLSprite> &sprite
 	mPremultiply[0] = gl_RenderState.CanPremultiplyShader(0);
 	mPremultiply[1] = mPremultiply[2] = false;
 	mPremultiply[3] = gl_RenderState.CanPremultiplyShader(3);
+	mShareBright = gl_RenderState.CanShareBrightmapShader();
 	mFogMode = gl_fogmode;
 	mExtraLight = getExtraLight();
 	mBase = gl_Batch.GetCurrent();
@@ -470,8 +471,11 @@ void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatc
 	FSpriteAtlasEntry atlas;
 	if (!sprite.gltexture->FindSpriteAtlas(sprite.translation, sprite.OverrideShader, brightmap, atlas, info.effect, info.warptime)) return;
 
-	info.texture = (const void *)(size_t)(atlas.page * 2 + 1 + (sprite.gltexture->tex->gl_info.Brightmap != NULL));
 	info.style = sprite.PremultipliedTextureMode();
+	// As in FMaterial::BindSpriteAtlas
+	const bool sharedbright = mShareBright && info.style >= 0 && info.effect == 0 && gl_SpriteAtlas.HasBright(atlas.page);
+	if (sharedbright) info.effect = 3;
+	info.texture = (const void *)(size_t)(atlas.page * 2 + 1 + (info.effect == 3));
 	info.overrideshader = sprite.OverrideShader;
 	info.colormap = sprite.Colormap.colormap;
 	info.fadecolor = sprite.Colormap.FadeColor;
@@ -531,7 +535,7 @@ void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatc
 		vertex.fogparams[2] = fog.density * (-LOG2E / 64000.f);
 	}
 	vertex.glowdist[0] = sprite.hw_styleflags == GLSprite::NoAlphaTest ? -1.f : sprite.trans * gl_mask_sprite_threshold;
-	vertex.glowdist[1] = blendmode;
+	vertex.glowdist[1] = sharedbright ? blendmode + 4.f : blendmode;
 
 	// Corners
 	const float u1 = atlas.u0 + sprite.ul * atlas.su, u2 = atlas.u0 + sprite.ur * atlas.su;

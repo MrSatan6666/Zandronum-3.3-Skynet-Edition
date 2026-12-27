@@ -381,6 +381,11 @@ bool FRenderState::CanPremultiplyShader(int shaderindex) const
 	return shd != NULL && shd->HasPremultiplied(!!(glset.lightmode & 8));
 }
 
+bool FRenderState::CanShareBrightmapShader() const
+{
+	return GLRenderer->mShaderManager->NoBrightmapOK() && CanPremultiplyShader(3);
+}
+
 //==========================================================================
 //
 // Apply State

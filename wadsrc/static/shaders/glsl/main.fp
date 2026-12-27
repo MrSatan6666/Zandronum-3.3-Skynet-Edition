@@ -290,14 +290,16 @@ void main()
 		// its own alpha (gl_usecolorblending). As the blender doesn't get the real alpha
 		// anymore, the alpha test is done here. The clamping is what happens to the shader's
 		// output before it gets to the blender, which has to be done before multiplying.
+		// 4 more means that the sprite has no brightmap (see func_brightmap.fp).
+		float blendmode = blendparm.y > 3.5 ? blendparm.y - 4.0 : blendparm.y;
 		frag = clamp(frag, 0.0, 1.0);
 		if (frag.a < blendparm.x) discard;
-		if (blendparm.y < 1.5)
+		if (blendmode < 1.5)
 		{
 			frag.rgb *= frag.a;
-			if (blendparm.y > 0.5) frag.a = 0.0;
+			if (blendmode > 0.5) frag.a = 0.0;
 		}
-		else if (blendparm.y < 2.5) frag.a = 1.0;
+		else if (blendmode < 2.5) frag.a = 1.0;
 		else
 		{
 			frag.rgb *= frag.rgb;
