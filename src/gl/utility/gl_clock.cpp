@@ -161,8 +161,14 @@ void ResetProfilingData()
 //
 //-----------------------------------------------------------------------------
 
+void gl_OcclusionStats(int &skipped, int &part, int &tested, bool &late);
+double gl_MissingTexturesMS();
+
 static void AppendRenderTimes(FString &str)
 {
+	int hidden, part, tested;
+	bool late;
+	gl_OcclusionStats(hidden, part, tested, late);
 	double setupwall = SetupWall.TimeMS() - SplitWall.TimeMS();
 	double clipwall = ClipWall.TimeMS() - SetupWall.TimeMS();
 	double bsp = Bsp.TimeMS() - ClipWall.TimeMS() - SetupFlat.TimeMS() - SetupSprite.TimeMS();
@@ -172,11 +178,13 @@ static void AppendRenderTimes(FString &str)
 		"S: Render=%2.3f, Setup=%2.3f\n"
 		"S render parts: Lights=%2.3f, Make=%2.3f, Order=%2.3f, Single=%2.3f, Flush=%2.3f, Space=%2.3f, Copy=%2.3f, Call=%2.3f (Sort=%2.3f)\n"
 		"S: %d sprites, %d big draws, %d drawn alone, %d draw calls in all, %d image sheets of %d\n"
+		"Map: %d walls, %d flats, areas hidden: %d, in part: %d, tested: %d%s, missing textures=%2.3f\n"
 		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Finish=%2.3f\n",
 	RenderWall.TimeMS(), SplitWall.TimeMS(), setupwall, clipwall, RenderFlat.TimeMS(), SetupFlat.TimeMS(),
 	RenderSprite.TimeMS(), SetupSprite.TimeMS(),
 	SpriteLight.TimeMS(), SpriteMake.TimeMS(), SpriteOrder.TimeMS(), SpriteSingle.TimeMS(), SpriteFlush.TimeMS(), SpriteSpace.TimeMS(), SpriteCopy.TimeMS(), SpriteCall.TimeMS(), SpriteSort.TimeMS(),
 	rendered_sprites, sprite_runs, sprite_singles, batch_drawcalls, gl_SpriteAtlas.NumPages(), gl_SpriteAtlas.PageSize(),
+	rendered_lines, rendered_flats, hidden, part, tested, late ? " (late)" : "", gl_MissingTexturesMS(),
 	All.TimeMS() + Finish.TimeMS(), RenderAll.TimeMS(),
 	ProcessAll.TimeMS(), bsp, PortalAll.TimeMS(), Finish.TimeMS());
 }

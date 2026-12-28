@@ -48,6 +48,7 @@
 #include "po_man.h"
 
 #include "gl/renderer/gl_renderer.h"
+#include "gl/renderer/gl_lightdata.h"
 #include "gl/data/gl_data.h"
 #include "gl/data/gl_vertexbuffer.h"
 #include "gl/scene/gl_clipper.h"
@@ -187,7 +188,7 @@ struct FWalker
 	// results, collected after the walk
 	int lines;					// for rendered_lines
 	int work;					// to decide whether the next scene is split
-	int occskipped;
+	int occskipped, occpart;	// regions, and those of which only the lower box is hidden
 	TArray<int> occqueue;
 	TArray<sector_t *> seen;	// sectors whose things this walker made
 	TArray<subsector_t *> hacked;
@@ -2091,6 +2092,76 @@ static inline void AddStackPortal(FWalker &w, subsector_t *sub, FPortal *portal,
 	}
 }
 
+//==========================================================================
+//
+// The particles in a subsector, and all things in its sector if no other
+// subsector of it was here before
+//
+//==========================================================================
+
+static void MakeParticles(FWalker &w, subsector_t *sub, sector_t *sector, sector_t *fakesector, area_t fakearea)
+{
+	// [RH] Add particles
+	//int shade = LIGHT2SHADE((floorlightlevel + ceilinglightlevel)/2 + r_actualextralight);
+	// [AK] Don't let clients not render things in online games.
+	if (gl_render_things || NETWORK_GetState() == NETSTATE_CLIENT)
+	{
+		WALKCLOCK(w, SetupSprite);
+
+		if (WalkThreaded(w))
+		{
+			if (ParticlesInSubsec[DWORD(sub-subsectors)] != NO_PARTICLE)
+			{
+				SetupThread->NewJob(w.stream, FSetupJob::Particles, sub, sector, fakesector, fakearea, NULL);
+				SetupThread->Publish(w.stream);
+			}
+		}
+		else
+		{
+			for (unsigned int i = ParticlesInSubsec[DWORD(sub-subsectors)]; i != NO_PARTICLE; i = Particles[i].snext)
+			{
+				GLRenderer->ProcessParticle(&Particles[i], fakesector);
+			}
+		}
+		WALKUNCLOCK(w, SetupSprite);
+	}
+}
+
+static void MakeThings(FWalker &w, subsector_t *sub, sector_t *sector, sector_t *fakesector, area_t fakearea)
+{
+	// BSP is traversed by subsector.
+	// A sector might have been split into several
+	//	subsectors during BSP building.
+	// Thus we check whether it was already added.
+	bool firstvisit;
+	if (w.sectorseen == NULL)
+	{
+		firstvisit = sector->validcount != validcount;
+		if (firstvisit) sector->validcount = validcount;
+	}
+	else
+	{
+		// A split walk sets validcount afterwards, when all its walkers are done.
+		unsigned &seen = w.sectorseen[sector->sectornum];
+		firstvisit = seen != w.walkno;
+		if (firstvisit)
+		{
+			seen = w.walkno;
+			w.seen.Push(sector);
+		}
+	}
+	if (firstvisit)
+	{
+		// [AK] Don't let clients not render things in online games.
+		if (gl_render_things || NETWORK_GetState() == NETSTATE_CLIENT)
+		{
+			RenderThings(w, sub, fakesector, fakearea);
+		}
+		// a split walk sets this afterwards, too
+		if (w.sectorseen == NULL && !(sector->MoreFlags & SECF_DRAWN)) sector->MoreFlags |= SECF_DRAWN;
+	}
+}
+
 
 //==========================================================================
 //
@@ -2103,7 +2174,6 @@ static inline void AddStackPortal(FWalker &w, subsector_t *sub, FPortal *portal,
 
 static void DoSubsector(FWalker &w, subsector_t * sub)
 {
-	unsigned int i;
 	sector_t * sector;
 	sector_t * fakesector;
 	sector_t fake;
@@ -2138,64 +2208,11 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 		walkvbo->CheckUpdate(sector);
 	}
 
-	// [RH] Add particles
-	//int shade = LIGHT2SHADE((floorlightlevel + ceilinglightlevel)/2 + r_actualextralight);
-	// [AK] Don't let clients not render things in online games.
-	if (gl_render_things || NETWORK_GetState() == NETSTATE_CLIENT)
-	{
-		WALKCLOCK(w, SetupSprite);
-
-		if (WalkThreaded(w))
-		{
-			if (ParticlesInSubsec[DWORD(sub-subsectors)] != NO_PARTICLE)
-			{
-				SetupThread->NewJob(w.stream, FSetupJob::Particles, sub, sector, fakesector, fakearea, NULL);
-				SetupThread->Publish(w.stream);
-			}
-		}
-		else
-		{
-			for (i = ParticlesInSubsec[DWORD(sub-subsectors)]; i != NO_PARTICLE; i = Particles[i].snext)
-			{
-				GLRenderer->ProcessParticle(&Particles[i], fakesector);
-			}
-		}
-		WALKUNCLOCK(w, SetupSprite);
-	}
+	MakeParticles(w, sub, sector, fakesector, fakearea);
 
 	AddLines(w, sub, fakesector, sector, fakearea);
 
-	// BSP is traversed by subsector.
-	// A sector might have been split into several
-	//	subsectors during BSP building.
-	// Thus we check whether it was already added.
-	bool firstvisit;
-	if (w.sectorseen == NULL)
-	{
-		firstvisit = sector->validcount != validcount;
-		if (firstvisit) sector->validcount = validcount;
-	}
-	else
-	{
-		// A split walk sets validcount afterwards, when all its walkers are done.
-		unsigned &seen = w.sectorseen[sector->sectornum];
-		firstvisit = seen != w.walkno;
-		if (firstvisit)
-		{
-			seen = w.walkno;
-			w.seen.Push(sector);
-		}
-	}
-	if (firstvisit)
-	{
-		// [AK] Don't let clients not render things in online games.
-		if (gl_render_things || NETWORK_GetState() == NETSTATE_CLIENT)
-		{
-			RenderThings(w, sub, fakesector, fakearea);
-		}
-		// a split walk sets this afterwards, too
-		if (w.sectorseen == NULL && !(sector->MoreFlags & SECF_DRAWN)) sector->MoreFlags |= SECF_DRAWN;
-	}
+	MakeThings(w, sub, sector, fakesector, fakearea);
 
 	// [AK] Don't let clients not render flats in online games. There's very little
 	// reason to do this in an online setting, and at worst, it can be used as a cheat.
@@ -2300,6 +2317,12 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 // - Results are read when the card has them. The renderer waits at most
 //   OCC_WAIT_US for the last frame's results.
 // - Regions with polyobjects, 3D floors or sector portals are never skipped.
+// - Outdoors, the sky is above everything, so a box that reaches up to it can
+//   nearly always be seen. These regions have a second, lower box (see
+//   Occ_AddLowRegion) that ends above what can be seen from the side: floors,
+//   lower textures, ceilings that are not sky. If only that is hidden, just
+//   those are skipped and the rest is made as always (Occ_WalkLow): walls next
+//   to the sky, high middle textures, actors and particles.
 // - Only the main view uses it, not portals, mirrors or camera textures.
 //
 //==========================================================================
@@ -2329,12 +2352,24 @@ namespace
 	const double OCC_GROW = 48;		// how much larger the boxes are than the regions
 	const double OCC_GROW_UP = 96;	// and above the ceiling, for sprites and sky walls
 	const double OCC_MARGIN = 0.1;	// and this much per unit of distance from the viewer
+	// The lower boxes outdoors only grow as much as needed for the viewer's movement, because that decides
+	// how much can be skipped there, and nothing sticks out of them. A test is made for a move of
+	// 1 unit more than 2.5 times (up or down: 1.5 times) the fastest one in the last frames, up to these. That's when the
+	// box grows by OCC_GROW and OCC_MARGIN, and less for a smaller move.
+	const double OCC_LOW_MOVE = 10;
+	const double OCC_LOW_MOVE_Z = 8;
+	const double OCC_LOW_GROW_UP = 2.4;		// upwards, per unit of the move up or down
+	const double OCC_LOW_MARGIN_UP = 0.005;	// and this much per unit of distance
+	const double OCC_LOW_FORWARD = 0.8;		// how much of the horizontal move counts for that, too
 
 	struct FOccRegion
 	{
 		fixed_t box[4];				// BOXTOP etc.
 		float zmin, zmax;
 		bool nevercull;
+		int low;					// the region with the lower box for this one, or -1
+		bool islow;					// this is one of those
+		float maxmove, maxmovez;	// for a lower box: how far the viewer can move until the result is void
 		bool hidden;				// result of the newest test that was read
 		int resultframe;			// frame of that test
 		int queryframe;				// frame of the last test that was made
@@ -2350,6 +2385,7 @@ namespace
 		unsigned char cut;			// edges of the view that cut the box
 		bool nearclip;				// a part of the box was behind the near plane
 		float x, y, z;				// viewer
+		float maxmove, maxmovez;
 		float tested[6];
 	};
 
@@ -2364,6 +2400,7 @@ namespace
 	struct FOccPlanes
 	{
 		fixed_t f[4], c[4];
+		bool sky;					// has a sky ceiling
 	};
 
 	struct FOcclusion
@@ -2380,13 +2417,16 @@ namespace
 		TArray<FOccPlanes> planes;	// to see which sectors moved
 		TArray<bool> isheightsec;
 		TArray<float> seclo, sechi;	// height range of each sector, while the regions are made
+		TArray<float> seclow;		// and without the sky
 		TArray<int> queue;			// regions to test after this frame's walk
 		TArray<float> boxes;		// their vertices
 		FOccPool pools[OCC_POOLS];
-		int skipped, tested;		// statistics for the last walk
+		int skipped, part, tested;	// statistics for the last walk
 		float edges[4][4];			// of the view for this walk
 		fixed_t x, y, z;			// view position for this walk
 		float angle, pitch, fov;
+		float speed, speedz;		// fastest moves in the last frames, for the lower boxes
+		float planemove;			// largest move of a floor or ceiling since the last look at them
 		sector_t *viewsector;		// and where it was in the last walk
 		fixed_t lastx, lasty, lastz;
 		bool insolid;				// viewer is inside a floor or ceiling
@@ -2438,6 +2478,24 @@ static void Occ_SectorRange(sector_t *sec, float &lo, float &hi)
 	}
 }
 
+// Height of the floor, and of the ceiling if it's not the sky
+static float Occ_SectorLowTop(sector_t *sec)
+{
+	const bool sky = sec->GetTexture(sector_t::ceiling) == skyflatnum;
+	float hi = -1e30f;
+	for (int i = 0; i < sec->linecount; i++)
+	{
+		line_t *l = sec->lines[i];
+		vertex_t *v[2] = { l->v1, l->v2 };
+		for (int j = 0; j < 2; j++)
+		{
+			hi = MAX(hi, FIXED2FLOAT(sec->floorplane.ZatPoint(v[j])));
+			if (!sky) hi = MAX(hi, FIXED2FLOAT(sec->ceilingplane.ZatPoint(v[j])));
+		}
+	}
+	return hi;
+}
+
 static void Occ_AddSubsector(int r, subsector_t *sub)
 {
 	FOccRegion &reg = Occ.regions[r];
@@ -2480,6 +2538,42 @@ static void Occ_AddChild(int r, void *child)
 	}
 }
 
+// Finds how high the lower box must be. False if there can't be one.
+static bool Occ_LowTop(void *child, float &low)
+{
+	if (!((size_t)child & 1))
+	{
+		node_t *node = (node_t *)child;
+		return Occ_LowTop(node->children[0], low) && Occ_LowTop(node->children[1], low);
+	}
+	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
+	if (sub->sector == NULL || sub->sector->heightsec != NULL || sub->render_sector->heightsec != NULL) return false;
+	low = MAX(low, Occ.seclow[sub->sector - sectors]);
+	low = MAX(low, Occ.seclow[sub->render_sector - sectors]);
+	for (DWORD i = 0; i < sub->numlines; i++)
+	{
+		// lower textures
+		const sector_t *back = sub->firstline[i].backsector;
+		if (back == NULL) continue;
+		if (back->heightsec != NULL) return false;
+		low = MAX(low, Occ.seclow[back - sectors]);
+	}
+	return true;
+}
+
+static void Occ_AddLowRegion(int r, void *child)
+{
+	Occ.regions[r].low = -1;
+	float low = -1e30f;
+	if (Occ.regions[r].nevercull || !Occ_LowTop(child, low)) return;
+	if (low > Occ.regions[r].zmax - 128) return;	// no sky, or not worth it
+	FOccRegion reg = Occ.regions[r];
+	reg.zmax = MAX(low, reg.zmin);
+	reg.islow = true;
+	const int l = Occ.regions.Push(reg);
+	Occ.regions[r].low = l;
+}
+
 static int Occ_NewRegion(void *child)
 {
 	FOccRegion reg;
@@ -2492,6 +2586,7 @@ static int Occ_NewRegion(void *child)
 	const int r = Occ.regions.Push(reg);
 	Occ_AddChild(r, child);
 	if (Occ.regions[r].zmin > Occ.regions[r].zmax) Occ.regions[r].nevercull = true;
+	Occ_AddLowRegion(r, child);
 	return r;
 }
 
@@ -2519,6 +2614,7 @@ static void Occ_CopyPlanes(int i)
 	sector_t *sec = &sectors[i];
 	FOccPlanes &c = Occ.planes[i];
 	c.f[0] = sec->floorplane.a; c.f[1] = sec->floorplane.b; c.f[2] = sec->floorplane.c; c.f[3] = sec->floorplane.d;
+	c.sky = sec->GetTexture(sector_t::ceiling) == skyflatnum;
 	c.c[0] = sec->ceilingplane.a; c.c[1] = sec->ceilingplane.b; c.c[2] = sec->ceilingplane.c; c.c[3] = sec->ceilingplane.d;
 }
 
@@ -2551,15 +2647,18 @@ static void Occ_NewLevel()
 	Occ_CountSubsectors(&nodes[numnodes - 1], counts);
 	Occ.seclo.Resize(numsectors);
 	Occ.sechi.Resize(numsectors);
+	Occ.seclow.Resize(numsectors);
 	for (int i = 0; i < numsectors; i++)
 	{
 		Occ.seclo[i] = 1e30f;
 		Occ.sechi[i] = -1e30f;
 		Occ_SectorRange(&sectors[i], Occ.seclo[i], Occ.sechi[i]);
+		Occ.seclow[i] = Occ_SectorLowTop(&sectors[i]);
 	}
 	Occ_MakeRegions(&nodes[numnodes - 1], counts);
 	Occ.seclo.Clear();
 	Occ.sechi.Clear();
+	Occ.seclow.Clear();
 }
 
 //==========================================================================
@@ -2585,20 +2684,58 @@ static void Occ_GrowRegions(sector_t *sec, float lo, float hi)
 			reg.zmax = MAX(reg.zmax, hi);
 			reg.hidden = false;		// the old box was too small
 		}
+		if (reg.low >= 0 && lo < Occ.regions[reg.low].zmin)
+		{
+			Occ.regions[reg.low].zmin = lo;
+			Occ.regions[reg.low].hidden = false;
+		}
+	}
+}
+
+// The same for the lower boxes. Lower textures at the edges of the sector belong to the sectors
+// around it.
+static void Occ_GrowLowRegions(sector_t *sec, float hi)
+{
+	for (int i = -1; i < sec->linecount; i++)
+	{
+		sector_t *s = sec;
+		if (i >= 0) s = sec->lines[i]->frontsector == sec ? sec->lines[i]->backsector : sec->lines[i]->frontsector;
+		if (s == NULL || (i >= 0 && s == sec)) continue;
+		for (int j = 0; j < s->subsectorcount; j++)
+		{
+			const int r = Occ.subinregion[s->subsectors[j] - subsectors];
+			if (r < 0 || Occ.regions[r].low < 0) continue;
+			FOccRegion &reg = Occ.regions[Occ.regions[r].low];
+			if (hi > reg.zmax)
+			{
+				reg.zmax = hi;
+				reg.hidden = false;
+			}
+		}
 	}
 }
 
 static bool Occ_UpdatePlanes()
 {
+	Occ.planemove = 0;
 	bool changed = false;
 	for (int i = 0; i < numsectors; i++)
 	{
 		sector_t *sec = &sectors[i];
 		const FOccPlanes &c = Occ.planes[i];
 		if (c.f[0] == sec->floorplane.a && c.f[1] == sec->floorplane.b && c.f[2] == sec->floorplane.c && c.f[3] == sec->floorplane.d &&
+			c.sky == (sec->GetTexture(sector_t::ceiling) == skyflatnum) &&
 			c.c[0] == sec->ceilingplane.a && c.c[1] == sec->ceilingplane.b && c.c[2] == sec->ceilingplane.c && c.c[3] == sec->ceilingplane.d)
 		{
 			continue;
+		}
+		if (c.f[2] != sec->floorplane.c || c.c[2] != sec->ceilingplane.c) Occ.planemove = 64;
+		else
+		{
+			// d is the distance, not the height, so a bit more for slopes.
+			const double f = fabs(double(c.f[3]) - sec->floorplane.d) / MAX<double>(abs(sec->floorplane.c), 1);
+			const double h = fabs(double(c.c[3]) - sec->ceilingplane.d) / MAX<double>(abs(sec->ceilingplane.c), 1);
+			Occ.planemove = MAX(Occ.planemove, (float)MAX(f, h));
 		}
 		Occ_CopyPlanes(i);
 		changed = true;
@@ -2607,6 +2744,7 @@ static bool Occ_UpdatePlanes()
 		lo -= 64;
 		hi += 64;
 		Occ_GrowRegions(sec, lo, hi);
+		Occ_GrowLowRegions(sec, Occ_SectorLowTop(sec) + 64);
 		if (Occ.isheightsec[i])
 		{
 			// Its planes can be shown in the sectors that use it.
@@ -2665,6 +2803,8 @@ static void Occ_ApplyPool(FOccPool &pool, bool wait)
 		reg.cut = q.cut;
 		if (q.cut) memcpy(reg.edges, pool.edges, sizeof(reg.edges));
 		memcpy(reg.tested, q.tested, sizeof(reg.tested));
+		reg.maxmove = q.maxmove;
+		reg.maxmovez = q.maxmovez;
 		reg.testx = q.x;
 		reg.testy = q.y;
 		reg.testz = q.z;
@@ -2788,7 +2928,8 @@ static bool Occ_ThroughWall(sector_t *sec, double x0, double y0, double x1, doub
 		sector_t *f = l->frontsector, *b = l->backsector;
 		const fixed_t top = MIN(MIN(f->ceilingplane.ZatPoint(l->v1), b->ceilingplane.ZatPoint(l->v1)), MIN(f->ceilingplane.ZatPoint(l->v2), b->ceilingplane.ZatPoint(l->v2)));
 		const fixed_t bottom = MAX(MAX(f->floorplane.ZatPoint(l->v1), b->floorplane.ZatPoint(l->v1)), MAX(f->floorplane.ZatPoint(l->v2), b->floorplane.ZatPoint(l->v2)));
-		if (top <= bottom) return true;
+		// Closed, or the opening isn't where the viewer is.
+		if (viewz >= top || viewz <= bottom) return true;
 	}
 	return false;
 }
@@ -2799,7 +2940,7 @@ static void Occ_BeginWalk()
 	if (!gl_occlusion || !gl_OcclusionMainView || walkportal != NULL || GLPortal::GetRecursion() != 0 || !(gl.flags & RFL_OCCLUSION_QUERY)) return;
 	if (Occ.levelkey != (void *)sectors || Occ.levelsize != numsectors + numsubsectors * 7 + numnodes * 13) Occ_NewLevel();
 	if (Occ.regions.Size() == 0) return;
-	Occ.skipped = 0;
+	Occ.skipped = Occ.part = 0;
 	if (occ_forget)
 	{
 		occ_forget = false;
@@ -2842,6 +2983,11 @@ static void Occ_BeginWalk()
 			through = Occ_ThroughWall(Occ.viewsector, x0, y0, x1, y1) || (viewsector != Occ.viewsector && Occ_ThroughWall(viewsector, x0, y0, x1, y1));
 		}
 		Occ.insolid = insolid;
+		const bool jumped = jx * jx + jy * jy > OCC_JUMP * OCC_JUMP || fabs(jz) > OCC_JUMP_Z;
+		Occ.speed = jumped ? 0.f : MAX(float(sqrt(jx * jx + jy * jy)), Occ.speed * 0.93f);
+		Occ.speedz = jumped ? 0.f : MAX(float(fabs(jz)), Occ.speedz * 0.93f);
+		// A floor that moves in front of a box is like a viewer that goes up or down.
+		Occ.speedz = MAX(Occ.speedz, Occ.planemove);
 		if (through)
 		{
 			for (unsigned int i = 0; i < Occ.regions.Size(); i++) Occ.regions[i].hidden = false;
@@ -2891,6 +3037,7 @@ static bool Occ_Skip(FWalker &w, int r)
 	{
 		const double dx = FIXED2FLOAT(viewx) - reg.testx, dy = FIXED2FLOAT(viewy) - reg.testy, dz = FIXED2FLOAT(viewz) - reg.testz;
 		if (dx*dx + dy*dy + dz*dz > OCC_MOVE * OCC_MOVE) hidden = false;
+		else if (reg.islow && (dx*dx + dy*dy > reg.maxmove * reg.maxmove || fabs(dz) + Occ.planemove > reg.maxmovez)) hidden = false;
 		else if (reg.cut && !Occ_EdgesStillValid(reg)) hidden = false;
 	}
 	// Hidden ones are tested in every frame where something changed, also when
@@ -2900,7 +3047,6 @@ static bool Occ_Skip(FWalker &w, int r)
 	{
 		w.occqueue.Push(r);
 	}
-	if (hidden) w.occskipped++;
 	return hidden;
 }
 
@@ -2910,6 +3056,7 @@ static void Occ_Collect(FWalker &w)
 {
 	if (!Occ.active) return;
 	Occ.skipped += w.occskipped;
+	Occ.part += w.occpart;
 	for (unsigned i = 0; i < w.occinside.Size(); i++) Occ.regions[w.occinside[i]].hidden = false;
 	for (unsigned i = 0; i < w.occqueue.Size(); i++)
 	{
@@ -2957,12 +3104,125 @@ static void Occ_ClipOnly(FWalker &w, void *child)
 	}
 }
 
+// True if this seg can show something above 'low', the top of its region's lower box. That box is
+// above all planes that can be seen here except the sky.
+static bool Occ_SegIsHigh(const seg_t *seg, float low)
+{
+	const line_t *line = seg->linedef;
+	sector_t *front = seg->frontsector, *back = seg->backsector;
+	const bool frontsky = front->GetTexture(sector_t::ceiling) == skyflatnum;
+	if (line->special == Line_Horizon) return true;
+	if (front->GetTexture(sector_t::floor) == skyflatnum) return true;
+	if (back == NULL || !(line->flags & (ML_TWOSIDED|ML_3DMIDTEX))) return frontsky;
+	if (frontsky)
+	{
+		// See GLWall::SkyTop. Between two sectors with sky there's only something if the back sector is closed.
+		if (back->GetTexture(sector_t::ceiling) != skyflatnum) return true;
+		if (back->ceilingplane.ZatPoint(line->v1) <= back->floorplane.ZatPoint(line->v1) ||
+			back->ceilingplane.ZatPoint(line->v2) <= back->floorplane.ZatPoint(line->v2)) return true;
+		if (back->GetPlaneTexZ(sector_t::floor) == front->GetPlaneTexZ(sector_t::floor) + FRACUNIT) return true;
+	}
+	if (gl_CheckFog(front, back)) return true;
+
+	const side_t *side = seg->sidedef;
+	const FTextureID mid = side->GetTexture(side_t::mid);
+	if (!mid.isValid()) return false;
+	FTexture *tex = TexMan(mid);
+	if (tex == NULL || tex->UseType == FTexture::TEX_Null) return false;
+	if (!(line->flags & ML_DONTPEGBOTTOM) || (line->flags & ML_WRAP_MIDTEX) || (side->Flags & WALLF_WRAP_MIDTEX)) return true;
+	// It stands on the higher floor. The offset can be in pixels or in units.
+	const double scale = fabs(FIXED2DBL(side->GetTextureYScale(side_t::mid)));
+	if (scale < 0.01) return true;
+	const double offset = fabs(FIXED2DBL(side->GetTextureYOffset(side_t::mid)));
+	const double bottom = FIXED2DBL(MAX(front->GetPlaneTexZ(sector_t::floor), back->GetPlaneTexZ(sector_t::floor)));
+	return bottom + (tex->GetScaledHeight() + offset) / scale + offset / MAX(scale * FIXED2DBL(tex->yScale), 0.001) + offset + 2 > low;
+}
+
+static void DoSubsector(FWalker &w, subsector_t *sub);
+static void MakeParticles(FWalker &w, subsector_t *sub, sector_t *sector, sector_t *fakesector, area_t fakearea);
+static void MakeThings(FWalker &w, subsector_t *sub, sector_t *sector, sector_t *fakesector, area_t fakearea);
+
+// Walks a region of which only the lower box is hidden. Like DoSubsector for all of its subsectors,
+// but without what's inside of that box: flats and most walls. The sectors have no 3D floors,
+// portals, polyobjects or deep water.
+static void Occ_WalkLow(FWalker &w, void *child, float low)
+{
+	while (!((size_t)child & 1))
+	{
+		node_t *bsp = (node_t *)child;
+		w.work++;
+		w.binpending++;
+		int side = R_PointOnSide(viewx, viewy, bsp);
+		if (w.clip->CheckBox(bsp->bbox[side])) Occ_WalkLow(w, bsp->children[side], low);
+		side ^= 1;
+		if (!w.clip->CheckBox(bsp->bbox[side])) return;
+		child = bsp->children[side];
+	}
+	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
+	sector_t *sector = sub->sector;
+	if (!(currentmapsection[sub->mapsection>>3] & (1 << (sub->mapsection & 7)))) return;
+	if (gl_drawinfo->ss_renderflags[sub-subsectors] & SSRF_SEEN)
+	{
+		DoSubsector(w, sub);
+		return;
+	}
+	w.work += sub->numlines;
+	if (w.parallel) WalkBin(w, sub);
+	else if (sector->validcount != validcount) walkvbo->CheckUpdate(sector);
+
+	MakeParticles(w, sub, sector, sector, in_area);
+
+	w.sector = sector;
+	w.sub = sub;
+	w.realsector = sector;
+	w.area = in_area;
+	for (DWORD i = 0; i < sub->numlines; i++)
+	{
+		seg_t *seg = &sub->firstline[i];
+		// The cheap tests first, they're the same as in AddLine.
+		const angle_t startAngle = WalkClipAngle(w, seg->v2);
+		const angle_t endAngle = WalkClipAngle(w, seg->v1);
+		if (startAngle - endAngle < ANGLE_180) continue;	// back side
+		if (!w.clip->SafeCheckRange(startAngle, endAngle)) continue;
+		if (seg->sidedef != NULL && Occ_SegIsHigh(seg, low))
+		{
+			AddLine(w, seg);
+			continue;
+		}
+		if (!(sub->flags & SSECF_DRAWN)) WalkMarkDrawn(w, sub);
+		if (seg->sidedef == NULL) continue;
+		if (!(seg->linedef->flags & ML_MAPPED)) WalkMarkMapped(w, seg->linedef);
+		if (seg->backsector == NULL) w.clip->SafeAddClipRange(startAngle, endAngle);
+	}
+
+	MakeThings(w, sub, sector, sector, in_area);
+}
+
 static inline bool Occ_SkipChild(FWalker &w, void *child)
 {
 	if (!Occ.active) return false;
 	const int r = ((size_t)child & 1) ? Occ.subregion[(subsector_t *)((BYTE *)child - 1) - subsectors] : Occ.noderegion[(node_t *)child - nodes];
-	if (!Occ_Skip(w, r)) return false;
-	Occ_ClipOnly(w, child);
+	if (r < 0) return false;
+	const int low = Occ.regions[r].low;
+	if (low < 0)
+	{
+		if (!Occ_Skip(w, r)) return false;
+		w.occskipped++;
+		Occ_ClipOnly(w, child);
+		return true;
+	}
+	// The lower box is a part of the other one, so that must only be tested if the lower one is hidden.
+	if (!Occ_Skip(w, low)) return false;
+	if (Occ_Skip(w, r))
+	{
+		w.occskipped++;
+		Occ_ClipOnly(w, child);
+	}
+	else
+	{
+		w.occpart++;
+		Occ_WalkLow(w, child, Occ.regions[low].zmax);
+	}
 	return true;
 }
 
@@ -3030,6 +3290,9 @@ void gl_OcclusionQueries()
 	TArray<float> &verts = Occ.boxes;
 	verts.Resize(Occ.queue.Size() * 36 * 3);
 	const float vx = FIXED2FLOAT(viewx), vy = FIXED2FLOAT(viewy), vz = FIXED2FLOAT(viewz);
+	const double lowmove = MIN(1 + 2.5 * Occ.speed, OCC_LOW_MOVE), lowmovez = MIN(1 + 1.5 * Occ.speedz, OCC_LOW_MOVE_Z);
+	// After a larger move the results of the lower boxes don't count.
+	const float maxmove = lowmove < OCC_LOW_MOVE ? float(lowmove) : float(OCC_MOVE), maxmovez = lowmovez < OCC_LOW_MOVE_Z ? float(lowmovez) : float(OCC_MOVE);
 	for (unsigned int i = 0; i < Occ.queue.Size(); i++)
 	{
 		const FOccRegion &reg = Occ.regions[Occ.queue[i]];
@@ -3039,7 +3302,15 @@ void gl_OcclusionQueries()
 		const float left = FIXED2FLOAT(reg.box[BOXLEFT]), right = FIXED2FLOAT(reg.box[BOXRIGHT]);
 		const float bottom = FIXED2FLOAT(reg.box[BOXBOTTOM]), top = FIXED2FLOAT(reg.box[BOXTOP]);
 		const float dx = MAX(MAX(left - vx, vx - right), 0.f), dy = MAX(MAX(bottom - vy, vy - top), 0.f), dz = MAX(MAX(reg.zmin - vz, vz - reg.zmax), 0.f);
-		const float grow = float(OCC_GROW + OCC_MARGIN * sqrtf(dx * dx + dy * dy + dz * dz));
+		float grow = float(OCC_GROW + OCC_MARGIN * sqrtf(dx * dx + dy * dy + dz * dz));
+		float growup = MAX<float>(grow, OCC_GROW_UP);
+		if (reg.islow)
+		{
+			const double dist = sqrtf(dx * dx + dy * dy + dz * dz);
+			const double up = lowmovez + lowmove * OCC_LOW_FORWARD;
+			grow = float((OCC_GROW + OCC_MARGIN * dist) * lowmove / OCC_LOW_MOVE);
+			growup = float(OCC_LOW_GROW_UP * up + OCC_LOW_MARGIN_UP * up * dist);
+		}
 		float c[8][3];
 		unsigned char cut = 0;
 		bool nearclip = false;
@@ -3048,7 +3319,7 @@ void gl_OcclusionQueries()
 			// GL order: x, height, y
 			c[k][0] = (k & 1) ? right + grow : left - grow;
 			c[k][2] = (k & 2) ? top + grow : bottom - grow;
-			c[k][1] = (k & 4) ? reg.zmax + MAX<float>(grow, OCC_GROW_UP) : reg.zmin - grow;
+			c[k][1] = (k & 4) ? reg.zmax + growup : reg.zmin - grow;
 			const float cx = m[0] * c[k][0] + m[4] * c[k][1] + m[8] * c[k][2] + m[12];
 			const float cy = m[1] * c[k][0] + m[5] * c[k][1] + m[9] * c[k][2] + m[13];
 			const float cz = m[2] * c[k][0] + m[6] * c[k][1] + m[10] * c[k][2] + m[14];
@@ -3068,7 +3339,7 @@ void gl_OcclusionQueries()
 		}
 		// What's seen from inside a floor or ceiling is not what's seen from the room.
 		if (Occ.insolid) nearclip = true;
-		FOccQuery q = { Occ.queue[i], cut, nearclip, vx, vy, vz, { c[0][0], c[0][1], c[0][2], c[7][0], c[7][1], c[7][2] } };
+		FOccQuery q = { Occ.queue[i], cut, nearclip, vx, vy, vz, maxmove, maxmovez, { c[0][0], c[0][1], c[0][2], c[7][0], c[7][1], c[7][2] } };
 		pool.issued.Push(q);
 	}
 	glVertexPointer(3, GL_FLOAT, 0, &verts[0]);
@@ -3106,6 +3377,16 @@ void gl_ResetOcclusion()
 	Occ.viewsector = NULL;
 }
 
+// For the statistics: areas of the map that were skipped by the last walk, those that were skipped
+// in part, those that were tested, and if the card had the results in time.
+void gl_OcclusionStats(int &skipped, int &part, int &tested, bool &late)
+{
+	skipped = Occ.active ? Occ.skipped : 0;
+	part = Occ.active ? Occ.part : 0;
+	tested = Occ.active ? Occ.tested : 0;
+	late = Occ.active && Occ.latestreak > 0;
+}
+
 CCMD(gl_occlusion_info)
 {
 	unsigned int hidden = 0, never = 0;
@@ -3114,8 +3395,8 @@ CCMD(gl_occlusion_info)
 		if (Occ.regions[i].nevercull) never++;
 		else if (Occ.regions[i].hidden && (Occ.regions[i].resultframe == Occ.frame - 1 || Occ.regions[i].resultframe >= Occ.lastchange)) hidden++;
 	}
-	Printf("Occlusion culling %s: %u regions (%u never skipped), %u hidden, last frame skipped %d and tested %d\n",
-		gl_occlusion && (gl.flags & RFL_OCCLUSION_QUERY) ? "on" : "off", Occ.regions.Size(), never, hidden, Occ.skipped, Occ.tested);
+	Printf("Occlusion culling %s: %u regions (%u never skipped), %u hidden, last frame skipped %d and %d in part, and tested %d\n",
+		gl_occlusion && (gl.flags & RFL_OCCLUSION_QUERY) ? "on" : "off", Occ.regions.Size(), never, hidden, Occ.skipped, Occ.part, Occ.tested);
 	if (Occ.resultframes > 0)
 	{
 		Printf("The card had the last frame's results in time in %u of %u frames since the last check\n", Occ.readyframes, Occ.resultframes);
@@ -3583,7 +3864,7 @@ static void SplitWalk(void *root, int n)
 		w.frustum = !all;
 		w.frustumlo = lo;
 		w.frustumhi = hi;
-		w.lines = w.work = w.occskipped = 0;
+		w.lines = w.work = w.occskipped = w.occpart = 0;
 		w.areashadow = areashadow;
 		w.areadecided = false;
 		w.areadecision = area_default;
@@ -3721,7 +4002,7 @@ void gl_RenderBSPNode (void *node)
 	w.stream = 0;
 	w.parallel = false;
 	w.main = true;
-	w.work = w.occskipped = 0;
+	w.work = w.occskipped = w.occpart = 0;
 	w.occqueue.Clear();
 	w.occinside.Clear();
 
