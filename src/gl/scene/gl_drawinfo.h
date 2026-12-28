@@ -239,6 +239,7 @@ struct FDrawInfo
 	void AddUpperMissingTexture(side_t * side, subsector_t *sub, fixed_t backheight);
 	void AddLowerMissingTexture(side_t * side, subsector_t *sub, fixed_t backheight);
 	void HandleMissingTextures();
+	bool SearchFakePlane(int fake, subsector_t *sub, fixed_t planez);
 	void DrawUnhandledMissingTextures();
 	void AddHackedSubsector(subsector_t * sub);
 	void HandleHackedSubsectors();

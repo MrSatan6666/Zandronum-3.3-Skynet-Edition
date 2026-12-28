@@ -3438,6 +3438,7 @@ void GAME_ResetMap( bool bRunEnterScripts )
 		// [BB] Clients still need to reset the automap.
 		for ( ulIdx = 0; ulIdx < (ULONG)numlines; ulIdx++ )
 			lines[ulIdx].flags &= ~ ML_MAPPED;
+		r_NumAutomapResets++;
 
 		// [BB] Remove all CLIENTSIDEONLY actors not spawned by the map.
 		while (( pActor = ActorIterator.Next( )) != NULL )

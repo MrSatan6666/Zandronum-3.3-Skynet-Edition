@@ -44,6 +44,7 @@
 #include "p_local.h"
 #include "a_sharedglobal.h"
 #include "r_sky.h"
+#include "r_data/r_interpolate.h"
 #include "p_effect.h"
 #include "po_man.h"
 
@@ -107,6 +108,8 @@ struct FWalkClipAngle
 static TArray<FWalkClipAngle> WalkClipAngles;	// per vertex, like vertex_t::GetClipAngle
 static TArray<int> WalkLineValid;				// per line, like line_t::validcount
 static TArray<unsigned> WalkSectorDone;			// per sector: walk number when its flats were processed
+static TArray<unsigned> WalkSectorUpdated;		// per sector: walk number when the vertex buffer was checked
+static TArray<unsigned> WalkSectorThings;		// per sector: walk number when a hidden area made its things
 static unsigned walknumber;
 static GLPortal *walkportal;					// GLRenderer->mCurrentPortal
 static FFlatVertexBuffer *walkvbo;				// GLRenderer->mVBO
@@ -126,12 +129,18 @@ static void StartWalk()
 	if (WalkSectorDone.Size() != (unsigned)numsectors)
 	{
 		WalkSectorDone.Resize(numsectors);
+		WalkSectorUpdated.Resize(numsectors);
+		WalkSectorThings.Resize(numsectors);
 		if (numsectors > 0) memset(&WalkSectorDone[0], 0, numsectors * sizeof(unsigned));
+		if (numsectors > 0) memset(&WalkSectorUpdated[0], 0, numsectors * sizeof(unsigned));
+		if (numsectors > 0) memset(&WalkSectorThings[0], 0, numsectors * sizeof(unsigned));
 		walknumber = 0;
 	}
 	if (++walknumber == 0)
 	{
 		memset(&WalkSectorDone[0], 0, numsectors * sizeof(unsigned));
+		memset(&WalkSectorUpdated[0], 0, numsectors * sizeof(unsigned));
+		memset(&WalkSectorThings[0], 0, numsectors * sizeof(unsigned));
 		walknumber = 1;
 	}
 	walkportal = GLRenderer->mCurrentPortal;
@@ -294,15 +303,18 @@ static inline void WalkBin(FWalker &w, subsector_t *sub)
 // Marks for the automap. The walkers of a split walk only collect them, and
 // the main thread sets them when all are done: several threads must not
 // change the same flags at the same time.
+static void MarkDrawn(subsector_t *sub);
+static void MarkMapped(line_t *line);
+
 static inline void WalkMarkDrawn(FWalker &w, subsector_t *sub)
 {
-	if (!w.parallel) sub->flags |= SSECF_DRAWN;
+	if (!w.parallel) MarkDrawn(sub);
 	else if (w.drawn.Size() == 0 || w.drawn.Last() != sub) w.drawn.Push(sub);
 }
 
 static inline void WalkMarkMapped(FWalker &w, line_t *line)
 {
-	if (!w.parallel) line->flags |= ML_MAPPED;
+	if (!w.parallel) MarkMapped(line);
 	else w.mapped.Push(line);
 }
 
@@ -2205,8 +2217,9 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 	fakesector=gl_FakeFlat(sector, &fake, false);
 
 	// A split walk updates the vertex buffer before it starts (see SplitWalk).
-	if (!w.parallel && sector->validcount != validcount)
+	if (!w.parallel && WalkSectorUpdated[sector->sectornum] != walknumber)
 	{
+		WalkSectorUpdated[sector->sectornum] = walknumber;
 		walkvbo->CheckUpdate(sector);
 	}
 
@@ -2408,10 +2421,39 @@ namespace
 		float edges[4][4];			// left, right, bottom, top edges of the view as planes
 	};
 
+	// What the walk needs to know about a seg in an area that can't be seen, all in one place. The data
+	// of the level itself is spread over many structures, and waiting for the memory takes most of
+	// the time then. Everything that's not certain is looked up there as always.
+	enum
+	{
+		OSF_MINISEG = 1,			// has no wall
+		OSF_ONESIDED = 2,
+		OSF_SELF = 4,				// the same sector on both sides
+		OSF_MAYCLIP = 8,			// could be a closed door: ask gl_CheckClip
+		OSF_MAYBEHIGH = 16,			// ask Occ_SegIsHigh
+	};
+	struct FOccSeg
+	{
+		fixed_t x1, y1, x2, y2;
+		int seg;
+		BYTE flags;
+		BYTE mapped;				// the line is marked on the automap
+	};
+	struct FOccSub
+	{
+		int start, count;			// of its segs
+		int sector;
+		short mapsection;
+		BYTE drawn;					// it's marked on the automap
+	};
+
 	struct FOccPlanes
 	{
 		fixed_t f[4], c[4];
 		bool sky, floorsky;			// has a sky ceiling or floor
+		bool moves;					// it moved at least once, so its height can be different in each frame
+		fixed_t texz[2];
+		const void *colormap, *heightsec;
 	};
 
 	struct FOcclusion
@@ -2429,6 +2471,13 @@ namespace
 		TArray<bool> isheightsec;
 		TArray<BYTE> keep;			// per subsector: must be made even outside of the view (Occ_CheckLine)
 		int nextline;				// line to check next
+		TArray<FOccSeg> segs;		// ordered by region
+		TArray<FOccSub> subs;		// per subsector
+		TArray<int> segindex;		// per seg: its place in segs, or -1
+		unsigned sidesread;			// changes of side textures that were looked at
+		unsigned automapresets;
+		unsigned serial;			// counts the changes of planes and side textures
+		bool moving;				// something moved or could move in this tic
 		TArray<float> seclo, sechi;	// height range of each sector, while the regions are made
 		TArray<float> seclow;		// and without the sky
 		TArray<int> queue;			// regions to test after this frame's walk
@@ -2514,6 +2563,18 @@ static void Occ_AddSubsector(int r, subsector_t *sub)
 {
 	FOccRegion &reg = Occ.regions[r];
 	Occ.subinregion[sub - subsectors] = r;
+	FOccSub &os = Occ.subs[sub - subsectors];
+	os.start = Occ.segs.Size();
+	os.count = sub->numlines;
+	os.sector = sub->sector != NULL ? sub->sector->sectornum : -1;
+	os.mapsection = sub->mapsection;
+	os.drawn = !!(sub->flags & SSECF_DRAWN);
+	for (DWORD j = 0; j < sub->numlines; j++)
+	{
+		const seg_t *seg = &sub->firstline[j];
+		FOccSeg q = { seg->v1->x, seg->v1->y, seg->v2->x, seg->v2->y, int(seg - segs), 0, 0 };
+		Occ.segindex[seg - segs] = Occ.segs.Push(q);
+	}
 	for (DWORD j = 0; j < sub->numlines; j++)
 	{
 		vertex_t *v = sub->firstline[j].v1;
@@ -2632,10 +2693,16 @@ static void Occ_CopyPlanes(int i)
 	c.f[0] = sec->floorplane.a; c.f[1] = sec->floorplane.b; c.f[2] = sec->floorplane.c; c.f[3] = sec->floorplane.d;
 	c.sky = sec->GetTexture(sector_t::ceiling) == skyflatnum;
 	c.floorsky = sec->GetTexture(sector_t::floor) == skyflatnum;
+	c.texz[0] = sec->GetPlaneTexZ(sector_t::floor);
+	c.texz[1] = sec->GetPlaneTexZ(sector_t::ceiling);
+	c.colormap = sec->ColorMap;
+	c.heightsec = sec->heightsec;
 	c.c[0] = sec->ceilingplane.a; c.c[1] = sec->ceilingplane.b; c.c[2] = sec->ceilingplane.c; c.c[3] = sec->ceilingplane.d;
 }
 
 static void Occ_CheckLine(line_t *line);
+static void Occ_UpdateLine(line_t *line);
+static BYTE Occ_SegFlags(const seg_t *seg);
 
 static void Occ_NewLevel()
 {
@@ -2654,6 +2721,7 @@ static void Occ_NewLevel()
 	for (int i = 0; i < numsectors; i++)
 	{
 		Occ_CopyPlanes(i);
+		Occ.planes[i].moves = false;
 		Occ.isheightsec[i] = false;
 	}
 	for (int i = 0; i < numsectors; i++)
@@ -2663,6 +2731,15 @@ static void Occ_NewLevel()
 	Occ.keep.Resize(numsubsectors);
 	for (int i = 0; i < numsubsectors; i++) Occ.keep[i] = 0;
 	Occ.nextline = 0;
+	Occ.segs.Clear();
+	Occ.subs.Resize(numsubsectors);
+	memset(&Occ.subs[0], 0, numsubsectors * sizeof(FOccSub));
+	Occ.segindex.Resize(numsegs);
+	for (int i = 0; i < numsegs; i++) Occ.segindex[i] = -1;
+	Occ.sidesread = r_NumChangedSides;
+	Occ.automapresets = r_NumAutomapResets;
+	Occ.serial++;
+	Occ.moving = true;
 	if (numnodes == 0 || numsubsectors < OCC_MIN_SUBSECTORS) return;
 	TArray<int> counts;
 	counts.Resize(numnodes);
@@ -2678,7 +2755,12 @@ static void Occ_NewLevel()
 		Occ.seclow[i] = Occ_SectorLowTop(&sectors[i]);
 	}
 	Occ_MakeRegions(&nodes[numnodes - 1], counts);
-	for (int i = 0; i < numlines; i++) Occ_CheckLine(&lines[i]);
+	for (int i = 0; i < numlines; i++)
+	{
+		Occ_CheckLine(&lines[i]);
+		Occ_UpdateLine(&lines[i]);
+	}
+	for (unsigned i = 0; i < Occ.segs.Size(); i++) Occ.segs[i].flags = Occ_SegFlags(&segs[Occ.segs[i].seg]);
 	Occ.seclo.Clear();
 	Occ.sechi.Clear();
 	Occ.seclow.Clear();
@@ -2789,6 +2871,117 @@ static void Occ_CheckLine(line_t *line)
 	}
 }
 
+static bool Occ_HasNoTexture(const side_t *side, int which)
+{
+	const FTextureID id = side->GetTexture(which);
+	if (!id.isValid()) return true;
+	const FTexture *tex = TexMan(id);
+	return tex == NULL || tex->UseType == FTexture::TEX_Null;
+}
+
+// Finds out what's certain about a seg. This only uses things whose changes are noticed: the planes
+// and sky of the sectors (Occ_UpdatePlanes) and the textures of the sides (Occ_ReadChangedSides).
+static BYTE Occ_SegFlags(const seg_t *seg)
+{
+	if (seg->sidedef == NULL || seg->linedef == NULL) return OSF_MINISEG;
+	const line_t *line = seg->linedef;
+	const sector_t *front = seg->frontsector, *back = seg->backsector;
+	const int all = OSF_MAYCLIP | OSF_MAYBEHIGH;
+	if (seg->sidedef->Flags & WALLF_POLYOBJ) return all;
+	if (Occ.planes[front->sectornum].moves || front->heightsec != NULL) return back == NULL ? OSF_ONESIDED | OSF_MAYBEHIGH : all;
+	const bool frontsky = front->GetTexture(sector_t::ceiling) == skyflatnum;
+	bool high = line->special == Line_Horizon || front->GetTexture(sector_t::floor) == skyflatnum || (front->ColorMap->Fade.d & 0xffffff) != 0;
+	if (back == NULL) return OSF_ONESIDED | (high || frontsky ? OSF_MAYBEHIGH : 0);
+	if (Occ.planes[back->sectornum].moves || back->heightsec != NULL) return all;
+	if (!Occ_HasNoTexture(seg->sidedef, side_t::mid)) high = true;
+	if (!(line->flags & (ML_TWOSIDED|ML_3DMIDTEX)) && frontsky) high = true;
+
+	bool clip = false;
+	for (int i = 0; i < 2; i++)
+	{
+		const vertex_t *v = i == 0 ? line->v1 : line->v2;
+		const fixed_t ff = front->floorplane.ZatPoint(v), fc = front->ceilingplane.ZatPoint(v);
+		const fixed_t bf = back->floorplane.ZatPoint(v), bc = back->ceilingplane.ZatPoint(v);
+		// with something to spare, because gl_CheckClip doesn't calculate it exactly like this
+		if (bc <= ff + FRACUNIT || fc <= bf + FRACUNIT || bc <= bf + FRACUNIT) clip = true;
+	}
+	if (frontsky && (clip || back->GetTexture(sector_t::ceiling) != skyflatnum ||
+		back->GetPlaneTexZ(sector_t::floor) == front->GetPlaneTexZ(sector_t::floor) + FRACUNIT)) high = true;
+	return (front->sectornum == back->sectornum ? OSF_SELF : clip ? OSF_MAYCLIP : 0) | (high ? OSF_MAYBEHIGH : 0);
+}
+
+static void Occ_UpdateLine(line_t *line)
+{
+	for (int i = 0; i < 2; i++)
+	{
+		const side_t *side = line->sidedef[i];
+		if (side == NULL) continue;
+		for (int k = 0; k < side->numsegs; k++)
+		{
+			const int q = Occ.segindex[side->segs[k] - segs];
+			if (q < 0) continue;
+			Occ.segs[q].flags = Occ_SegFlags(side->segs[k]);
+			Occ.segs[q].mapped = !!(line->flags & ML_MAPPED);
+		}
+	}
+}
+
+// All that changes flags of lines and subsectors for the automap goes through these. Never called
+// while several threads walk.
+static void MarkMapped(line_t *line)
+{
+	line->flags |= ML_MAPPED;
+	if (Occ.levelkey != (void *)sectors || Occ.segs.Size() == 0) return;
+	for (int i = 0; i < 2; i++)
+	{
+		const side_t *side = line->sidedef[i];
+		if (side == NULL) continue;
+		for (int k = 0; k < side->numsegs; k++)
+		{
+			const int q = Occ.segindex[side->segs[k] - segs];
+			if (q >= 0) Occ.segs[q].mapped = 1;
+		}
+	}
+}
+
+static void MarkDrawn(subsector_t *sub)
+{
+	sub->flags |= SSECF_DRAWN;
+	if (Occ.levelkey == (void *)sectors && Occ.segs.Size() > 0) Occ.subs[sub - subsectors].drawn = 1;
+}
+
+static void Occ_ReadChanges()
+{
+	const unsigned n = r_NumChangedSides - Occ.sidesread;
+	if (n > 0)
+	{
+		Occ.serial++;
+		if (n > MAX_CHANGED_SIDES)
+		{
+			for (int i = 0; i < numlines; i++) { Occ_CheckLine(&lines[i]); Occ_UpdateLine(&lines[i]); }
+		}
+		else for (; Occ.sidesread != r_NumChangedSides; Occ.sidesread++)
+		{
+			line_t *line = r_ChangedSides[Occ.sidesread % MAX_CHANGED_SIDES]->linedef;
+			if (line != NULL) { Occ_CheckLine(line); Occ_UpdateLine(line); }
+		}
+		Occ.sidesread = r_NumChangedSides;
+	}
+	if (Occ.automapresets != r_NumAutomapResets)
+	{
+		Occ.automapresets = r_NumAutomapResets;
+		for (int i = 0; i < numlines; i++) Occ_UpdateLine(&lines[i]);
+	}
+}
+
+// Not 0 if nothing that's part of the map moved or got another texture as long as the number is the same.
+unsigned gl_StaticMapSerial()
+{
+	if (Occ.levelkey != (void *)sectors || Occ.segs.Size() == 0 || Occ.scantic != gametic || Occ.moving ||
+		Occ.sidesread != r_NumChangedSides) return 0;
+	return Occ.serial;
+}
+
 // Scripts can remove textures, so all lines are checked again every now and then.
 static void Occ_CheckSomeLines()
 {
@@ -2796,20 +2989,39 @@ static void Occ_CheckSomeLines()
 	for (int n = numlines / 70 + 1; n > 0; n--)
 	{
 		if (Occ.nextline >= numlines) Occ.nextline = 0;
-		Occ_CheckLine(&lines[Occ.nextline++]);
+		Occ_CheckLine(&lines[Occ.nextline]);
+		Occ_UpdateLine(&lines[Occ.nextline++]);
 	}
 }
 
 static bool Occ_UpdatePlanes()
 {
 	Occ.planemove = 0;
+	Occ.moving = false;
 	bool changed = false;
 	for (int i = 0; i < numsectors; i++)
 	{
 		sector_t *sec = &sectors[i];
-		const FOccPlanes &c = Occ.planes[i];
+		FOccPlanes &c = Occ.planes[i];
+		// While a sector moves, its planes can be different in each frame.
+		bool moves = sec->floordata != NULL || sec->ceilingdata != NULL || sec->interpolations[0] != NULL || sec->interpolations[1] != NULL;
+		if (moves) Occ.moving = true;
+		bool update = moves && !c.moves;
+		if (c.colormap != sec->ColorMap || c.heightsec != sec->heightsec)
+		{
+			c.colormap = sec->ColorMap;
+			c.heightsec = sec->heightsec;
+			update = true;
+			Occ.serial++;
+		}
+		if (update)
+		{
+			c.moves |= moves;
+			for (int k = 0; k < sec->linecount; k++) Occ_UpdateLine(sec->lines[k]);
+		}
 		if (c.f[0] == sec->floorplane.a && c.f[1] == sec->floorplane.b && c.f[2] == sec->floorplane.c && c.f[3] == sec->floorplane.d &&
 			c.sky == (sec->GetTexture(sector_t::ceiling) == skyflatnum) && c.floorsky == (sec->GetTexture(sector_t::floor) == skyflatnum) &&
+			c.texz[0] == sec->GetPlaneTexZ(sector_t::floor) && c.texz[1] == sec->GetPlaneTexZ(sector_t::ceiling) &&
 			c.c[0] == sec->ceilingplane.a && c.c[1] == sec->ceilingplane.b && c.c[2] == sec->ceilingplane.c && c.c[3] == sec->ceilingplane.d)
 		{
 			continue;
@@ -2830,7 +3042,13 @@ static bool Occ_UpdatePlanes()
 		hi += 64;
 		Occ_GrowRegions(sec, lo, hi);
 		Occ_GrowLowRegions(sec, Occ_SectorLowTop(sec) + 64);
-		for (int k = 0; k < sec->linecount; k++) Occ_CheckLine(sec->lines[k]);
+		Occ.serial++;
+		c.moves = true;
+		for (int k = 0; k < sec->linecount; k++)
+		{
+			Occ_CheckLine(sec->lines[k]);
+			Occ_UpdateLine(sec->lines[k]);
+		}
 		if (Occ.isheightsec[i])
 		{
 			// Its planes can be shown in the sectors that use it.
@@ -3045,6 +3263,7 @@ static void Occ_BeginWalk()
 			Occ.planesmoved = Occ_UpdatePlanes();
 			Occ_CheckSomeLines();
 		}
+		Occ_ReadChanges();
 		const bool moved = Occ.planesmoved;
 		const unsigned long long polykey = Occ_PolyKey();
 		const float angle = (float)(viewangle * (360.0 / 4294967296.0));
@@ -3173,6 +3392,53 @@ static void Occ_Collect(FWalker &w)
 	}
 }
 
+static void AddLine(FWalker &w, seg_t *seg);
+static bool Occ_SegIsHigh(const seg_t *seg, float low);
+static void Occ_ClipSeg(FWalker &w, seg_t *seg, sector_t *sector, angle_t startAngle, angle_t endAngle);
+
+// The lines of a subsector that can't be seen, or, with 'high', of which only what's above 'low' can be.
+static void Occ_HiddenLines(FWalker &w, subsector_t *sub, const FOccSub &os, bool high, float low)
+{
+	const FOccSeg *q = &Occ.segs[os.start], *end = q + os.count;
+	const BYTE highflag = high ? OSF_MAYBEHIGH : 0;
+	bool drawn = !!os.drawn;
+	fixed_t lastx = 0, lasty = 0;
+	angle_t lastangle = 0;
+	bool first = true;
+	for (; q < end; q++)
+	{
+		// Most segs start where the last one ended.
+		const angle_t endAngle = !first && q->x1 == lastx && q->y1 == lasty ? lastangle : R_PointToPseudoAngle(viewx, viewy, q->x1, q->y1);
+		const angle_t startAngle = R_PointToPseudoAngle(viewx, viewy, q->x2, q->y2);
+		first = false;
+		lastx = q->x2;
+		lasty = q->y2;
+		lastangle = startAngle;
+		if (startAngle - endAngle < ANGLE_180) continue;	// back side
+		if (!w.clip->SafeCheckRange(startAngle, endAngle)) continue;
+		if (!drawn)
+		{
+			drawn = true;
+			WalkMarkDrawn(w, sub);
+		}
+		if (q->flags & OSF_MINISEG) continue;
+		seg_t *seg = &segs[q->seg];
+		if ((q->flags & highflag) && Occ_SegIsHigh(seg, low))
+		{
+			AddLine(w, seg);
+			continue;
+		}
+		if (q->flags & OSF_ONESIDED) w.clip->SafeAddClipRange(startAngle, endAngle);
+		else if ((q->flags & OSF_MAYCLIP) || ((q->flags & OSF_SELF) && !q->mapped))
+		{
+			Occ_ClipSeg(w, seg, sub->sector, startAngle, endAngle);
+			continue;
+		}
+		else if (q->flags & OSF_SELF) continue;
+		if (!q->mapped) WalkMarkMapped(w, seg->linedef);
+	}
+}
+
 // A skipped region still hides what's behind it from the clipper, like it
 // would have if it had been walked. Otherwise the walk would go on to all
 // that's behind it in the frame where it's first skipped. Only one-sided
@@ -3182,8 +3448,10 @@ static void Occ_ClipOnly(FWalker &w, void *child);
 
 // What AddLine does with a seg that can be seen, but without making the wall: one-sided lines and
 // closed doors hide what's behind them, and the line is marked on the automap.
-static inline void Occ_ClipSeg(FWalker &w, seg_t *seg, sector_t *front, angle_t startAngle, angle_t endAngle)
+static void Occ_ClipSeg(FWalker &w, seg_t *seg, sector_t *sector, angle_t startAngle, angle_t endAngle)
 {
+	sector_t fs;
+	sector_t *front = gl_FakeFlat(sector, &fs, false);
 	if (seg->backsector == NULL)
 	{
 		w.clip->SafeAddClipRange(startAngle, endAngle);
@@ -3224,21 +3492,10 @@ static void Occ_ClipOnly(FWalker &w, void *child)
 		child = bsp->children[side];
 	}
 	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
-	w.work += sub->numlines;
+	const FOccSub &os = Occ.subs[sub - subsectors];
+	w.work += os.count;
 	if (w.parallel) WalkBin(w, sub);
-	sector_t fake;
-	sector_t *front = sub->sector != NULL ? gl_FakeFlat(sub->sector, &fake, false) : NULL;
-	for (DWORD i = 0; i < sub->numlines; i++)
-	{
-		seg_t *seg = &sub->firstline[i];
-		const angle_t startAngle = WalkClipAngle(w, seg->v2);
-		const angle_t endAngle = WalkClipAngle(w, seg->v1);
-		if (startAngle - endAngle < ANGLE_180) continue;	// back side
-		if (!w.clip->SafeCheckRange(startAngle, endAngle)) continue;
-		if (!(sub->flags & SSECF_DRAWN)) WalkMarkDrawn(w, sub);
-		if (seg->sidedef == NULL) continue;
-		if (front != NULL) Occ_ClipSeg(w, seg, front, startAngle, endAngle);
-	}
+	Occ_HiddenLines(w, sub, os, false, 0);
 }
 
 // True if this seg can show something above 'low', the top of its region's lower box. That box is
@@ -3299,47 +3556,47 @@ static void Occ_WalkLow(FWalker &w, void *child, float low, bool out)
 		child = bsp->children[side];
 	}
 	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
-	sector_t *sector = sub->sector;
-	if (!(currentmapsection[sub->mapsection>>3] & (1 << (sub->mapsection & 7)))) return;
-	if ((gl_drawinfo->ss_renderflags[sub-subsectors] & SSRF_SEEN) || Occ.keep[sub - subsectors] || sector == NULL)
+	const int subnum = int(sub - subsectors);
+	const FOccSub &os = Occ.subs[subnum];
+	if (!(currentmapsection[os.mapsection>>3] & (1 << (os.mapsection & 7)))) return;
+	if ((gl_drawinfo->ss_renderflags[subnum] & SSRF_SEEN) || Occ.keep[subnum] || os.sector < 0)
 	{
 		DoSubsector(w, sub);
 		return;
 	}
-	w.work += sub->numlines;
+	w.work += os.count;
 	if (w.parallel) WalkBin(w, sub);
-	else if (sector->validcount != validcount) walkvbo->CheckUpdate(sector);
 
-	// Regions outside of the view can have deep water.
-	sector_t fake;
+	// Regions outside of the view can have deep water. The lines can change in_area, but not for this subsector.
 	const area_t area = in_area;
-	sector_t *fakesector = out ? gl_FakeFlat(sector, &fake, false) : sector;
-
-	MakeParticles(w, sub, sector, fakesector, area);
-
-	w.sector = sector;
-	w.sub = sub;
-	w.realsector = sector;
-	w.area = in_area;
-	for (DWORD i = 0; i < sub->numlines; i++)
+	unsigned &thingsdone = w.parallel ? w.sectorseen[os.sector] : WalkSectorThings[os.sector];
+	const bool things = thingsdone != (w.parallel ? w.walkno : walknumber);
+	const bool particles = ParticlesInSubsec[subnum] != NO_PARTICLE;
+	if (particles)
 	{
-		seg_t *seg = &sub->firstline[i];
-		// The cheap tests first, they're the same as in AddLine.
-		const angle_t startAngle = WalkClipAngle(w, seg->v2);
-		const angle_t endAngle = WalkClipAngle(w, seg->v1);
-		if (startAngle - endAngle < ANGLE_180) continue;	// back side
-		if (!w.clip->SafeCheckRange(startAngle, endAngle)) continue;
-		if (!out && seg->sidedef != NULL && Occ_SegIsHigh(seg, low))
-		{
-			AddLine(w, seg);
-			continue;
-		}
-		if (!(sub->flags & SSECF_DRAWN)) WalkMarkDrawn(w, sub);
-		if (seg->sidedef == NULL) continue;
-		Occ_ClipSeg(w, seg, fakesector, startAngle, endAngle);
+		sector_t fake;
+		MakeParticles(w, sub, sub->sector, gl_FakeFlat(sub->sector, &fake, false), area);
 	}
 
-	MakeThings(w, sub, sector, fakesector, area);
+	if (!out)
+	{
+		w.sector = w.realsector = &sectors[os.sector];
+		w.sub = sub;
+		w.area = area;
+	}
+	Occ_HiddenLines(w, sub, os, !out, low);
+
+	if (things)
+	{
+		sector_t *sector = sub->sector, fake;
+		if (!w.parallel) thingsdone = walknumber;
+		// with the area that this subsector was entered with
+		const area_t newarea = in_area;
+		in_area = area;
+		sector_t *fakesector = gl_FakeFlat(sector, &fake, false);
+		in_area = newarea;
+		MakeThings(w, sub, sector, fakesector, area);
+	}
 }
 
 static inline bool Occ_SkipChild(FWalker &w, void *child)
@@ -4099,8 +4356,8 @@ static void SplitWalk(void *root, int n)
 			w.seen[j]->validcount = validcount;
 			w.seen[j]->MoreFlags |= SECF_DRAWN;
 		}
-		for (unsigned j = 0; j < w.mapped.Size(); j++) w.mapped[j]->flags |= ML_MAPPED;
-		for (unsigned j = 0; j < w.drawn.Size(); j++) w.drawn[j]->flags |= SSECF_DRAWN;
+		for (unsigned j = 0; j < w.mapped.Size(); j++) MarkMapped(w.mapped[j]);
+		for (unsigned j = 0; j < w.drawn.Size(); j++) MarkDrawn(w.drawn[j]);
 		for (unsigned j = 0; j < w.processed.Size(); j++)
 		{
 			subsector_t *sub = w.processed[j];

@@ -143,6 +143,98 @@ static void StartSearch(const subsector_t *sub, int plane, bool above, fixed_t p
 	FailedCanRemember = sub->sector->heightsec == NULL && p.a == 0 && p.b == 0 && (above ? z < planez : z > planez);
 }
 
+//==========================================================================
+//
+// The results of these searches only depend on the planes and textures of
+// the map, so they are kept until one of those changes (gl_StaticMapSerial).
+// Sectors with deep water are an exception: it depends on the viewer how
+// they look.
+//
+//==========================================================================
+
+unsigned gl_StaticMapSerial();		// gl_bsp.cpp
+
+struct FKeptSearch
+{
+	unsigned serial;
+	fixed_t planez;
+	int first, count;		// the subsectors in KeptSubsectors, or count -1 if it failed
+};
+static TArray<FKeptSearch> KeptSearches[NUM_FAKES];		// by subsector
+static TArray<subsector_t *> KeptSubsectors;
+static unsigned KeptSerial;			// what the results are for
+static bool KeptUsable;				// for this call of HandleMissingTextures
+static bool SearchHasDeepWater;		// a search came to deep water. The ones after it can use its result (HasFailed).
+
+static void StartKeptSearches()
+{
+	const unsigned serial = gl_StaticMapSerial();
+	KeptUsable = serial != 0;
+	SearchHasDeepWater = false;
+	if (!KeptUsable) return;
+	if (serial != KeptSerial || KeptSearches[0].Size() != (unsigned)numsubsectors || KeptSubsectors.Size() > 1000000)
+	{
+		const FKeptSearch none = { 0, 0, 0, 0 };
+		for (int i = 0; i < NUM_FAKES; i++)
+		{
+			KeptSearches[i].Resize(numsubsectors);
+			for (int j = 0; j < numsubsectors; j++) KeptSearches[i][j] = none;
+		}
+		KeptSubsectors.Clear();
+		KeptSerial = serial;
+	}
+}
+
+bool FDrawInfo::SearchFakePlane(int fake, subsector_t *sub, fixed_t planez)
+{
+	FKeptSearch *kept = NULL;
+	if (KeptUsable)
+	{
+		kept = &KeptSearches[fake][sub - subsectors];
+		if (kept->serial == KeptSerial && kept->planez == planez)
+		{
+			if (kept->count < 0) return false;
+			HandledSubsectors.Resize(kept->count);
+			memcpy(&HandledSubsectors[0], &KeptSubsectors[kept->first], kept->count * sizeof(subsector_t *));
+			return true;
+		}
+	}
+	if (sub->sector->heightsec != NULL) SearchHasDeepWater = true;
+	bool ok;
+	switch (fake)
+	{
+	case FAKE_UPPER:
+		StartSearch(sub, sector_t::ceiling, false, planez);
+		ok = DoOneSectorUpper(sub, planez);
+		break;
+	case FAKE_LOWER:
+		StartSearch(sub, sector_t::floor, true, planez);
+		ok = DoOneSectorLower(sub, planez);
+		break;
+	case FAKE_BRIDGE:
+		StartSearch(sub, sector_t::floor, false, planez);
+		ok = DoFakeBridge(sub, planez);
+		break;
+	default:
+		StartSearch(sub, sector_t::ceiling, true, planez);
+		ok = DoFakeCeilingBridge(sub, planez);
+		break;
+	}
+	if (!ok)
+	{
+		for (unsigned int j = 0; j < HandledSubsectors.Size(); j++) SearchFailed(fake, HandledSubsectors[j], planez);
+	}
+	if (kept != NULL && !SearchHasDeepWater)
+	{
+		kept->serial = KeptSerial;
+		kept->planez = planez;
+		kept->first = KeptSubsectors.Size();
+		kept->count = ok ? (int)HandledSubsectors.Size() : -1;
+		if (ok) for (unsigned int j = 0; j < HandledSubsectors.Size(); j++) KeptSubsectors.Push(HandledSubsectors[j]);
+	}
+	return ok;
+}
+
 void FDrawInfo::ClearBuffers()
 {
 	for(unsigned int i=0;i< otherfloorplanes.Size();i++)
@@ -375,6 +467,7 @@ bool FDrawInfo::DoOneSectorUpper(subsector_t * subsec, fixed_t planez)
 			// Note: if this is a real line between sectors
 			// we can be sure that render_sector is the real sector!
 
+			if (seg->backsector->heightsec != NULL) SearchHasDeepWater = true;
 			sector_t * sec = gl_FakeFlat(seg->backsector, &fakesec, true);
 
 			// Don't bother with slopes
@@ -439,6 +532,7 @@ bool FDrawInfo::DoOneSectorLower(subsector_t * subsec, fixed_t planez)
 			// Note: if this is a real line between sectors
 			// we can be sure that render_sector is the real sector!
 
+			if (seg->backsector->heightsec != NULL) SearchHasDeepWater = true;
 			sector_t * sec = gl_FakeFlat(seg->backsector, &fakesec, true);
 
 			// Don't bother with slopes
@@ -504,6 +598,7 @@ bool FDrawInfo::DoFakeBridge(subsector_t * subsec, fixed_t planez)
 			// Note: if this is a real line between sectors
 			// we can be sure that render_sector is the real sector!
 
+			if (seg->backsector->heightsec != NULL) SearchHasDeepWater = true;
 			sector_t * sec = gl_FakeFlat(seg->backsector, &fakesec, true);
 
 			// Don't bother with slopes
@@ -559,6 +654,7 @@ bool FDrawInfo::DoFakeCeilingBridge(subsector_t * subsec, fixed_t planez)
 			// Note: if this is a real line between sectors
 			// we can be sure that render_sector is the real sector!
 
+			if (seg->backsector->heightsec != NULL) SearchHasDeepWater = true;
 			sector_t * sec = gl_FakeFlat(seg->backsector, &fakesec, true);
 
 			// Don't bother with slopes
@@ -595,7 +691,11 @@ void FDrawInfo::HandleMissingTextures()
 	totalms.Clock();
 	totalupper=MissingUpperTextures.Size();
 	totallower=MissingLowerTextures.Size();
-	if (totalupper + totallower > 0) StartFailedSearches();
+	if (totalupper + totallower > 0)
+	{
+		StartFailedSearches();
+		StartKeptSearches();
+	}
 
 	for(unsigned int i=0;i<MissingUpperTextures.Size();i++)
 	{
@@ -608,8 +708,7 @@ void FDrawInfo::HandleMissingTextures()
 			// close the hole only if all neighboring sectors are an exact height match
 			// Otherwise just fill in the missing textures.
 			MissingUpperTextures[i].sub->validcount=validcount;
-			StartSearch(MissingUpperTextures[i].sub, sector_t::ceiling, false, MissingUpperTextures[i].planez);
-			if (DoOneSectorUpper(MissingUpperTextures[i].sub, MissingUpperTextures[i].planez))
+			if (SearchFakePlane(FAKE_UPPER, MissingUpperTextures[i].sub, MissingUpperTextures[i].planez))
 			{
 				sector_t * sec = MissingUpperTextures[i].seg->backsector;
 				// The mere fact that this seg has been added to the list means that the back sector
@@ -640,7 +739,6 @@ void FDrawInfo::HandleMissingTextures()
 				else MissingUpperTextures[i].seg=NULL;
 				continue;
 			}
-			for (unsigned int j = 0; j < HandledSubsectors.Size(); j++) SearchFailed(FAKE_UPPER, HandledSubsectors[j], MissingUpperTextures[i].planez);
 		}
 
 		if (!MissingUpperTextures[i].seg->PartnerSeg) continue;
@@ -655,8 +753,7 @@ void FDrawInfo::HandleMissingTextures()
 			fixed_t planez = fakesector->GetPlaneTexZ(sector_t::ceiling);
 
 			backsub->validcount=validcount;
-			StartSearch(backsub, sector_t::ceiling, true, planez);
-			if (DoFakeCeilingBridge(backsub, planez))
+			if (SearchFakePlane(FAKE_CEILINGBRIDGE, backsub, planez))
 			{
 				// The mere fact that this seg has been added to the list means that the back sector
 				// will be rendered so we can safely assume that it is already in the render list
@@ -668,7 +765,6 @@ void FDrawInfo::HandleMissingTextures()
 					AddOtherCeilingPlane(fakesector->sectornum, node);
 				}
 			}
-			else for (unsigned int j = 0; j < HandledSubsectors.Size(); j++) SearchFailed(FAKE_CEILINGBRIDGE, HandledSubsectors[j], planez);
 			continue;
 		}
 	}
@@ -684,8 +780,7 @@ void FDrawInfo::HandleMissingTextures()
 			// close the hole only if all neighboring sectors are an exact height match
 			// Otherwise just fill in the missing textures.
 			MissingLowerTextures[i].sub->validcount=validcount;
-			StartSearch(MissingLowerTextures[i].sub, sector_t::floor, true, MissingLowerTextures[i].planez);
-			if (DoOneSectorLower(MissingLowerTextures[i].sub, MissingLowerTextures[i].planez))
+			if (SearchFakePlane(FAKE_LOWER, MissingLowerTextures[i].sub, MissingLowerTextures[i].planez))
 			{
 				sector_t * sec = MissingLowerTextures[i].seg->backsector;
 				// The mere fact that this seg has been added to the list means that the back sector
@@ -715,7 +810,6 @@ void FDrawInfo::HandleMissingTextures()
 				else MissingLowerTextures[i].seg=NULL;
 				continue;
 			}
-			for (unsigned int j = 0; j < HandledSubsectors.Size(); j++) SearchFailed(FAKE_LOWER, HandledSubsectors[j], MissingLowerTextures[i].planez);
 		}
 
 		if (!MissingLowerTextures[i].seg->PartnerSeg) continue;
@@ -730,8 +824,7 @@ void FDrawInfo::HandleMissingTextures()
 			fixed_t planez = fakesector->GetPlaneTexZ(sector_t::floor);
 
 			backsub->validcount=validcount;
-			StartSearch(backsub, sector_t::floor, false, planez);
-			if (DoFakeBridge(backsub, planez))
+			if (SearchFakePlane(FAKE_BRIDGE, backsub, planez))
 			{
 				// The mere fact that this seg has been added to the list means that the back sector
 				// will be rendered so we can safely assume that it is already in the render list
@@ -743,7 +836,6 @@ void FDrawInfo::HandleMissingTextures()
 					AddOtherFloorPlane(fakesector->sectornum, node);
 				}
 			}
-			else for (unsigned int j = 0; j < HandledSubsectors.Size(); j++) SearchFailed(FAKE_BRIDGE, HandledSubsectors[j], planez);
 			continue;
 		}
 	}

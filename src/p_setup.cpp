@@ -148,6 +148,9 @@ line_t* 		lines;
 
 int 			numsides;
 side_t* 		sides;
+side_t			*r_ChangedSides[MAX_CHANGED_SIDES];
+unsigned int	r_NumChangedSides;
+unsigned int	r_NumAutomapResets;
 
 int				numzones;
 zone_t*			zones;
