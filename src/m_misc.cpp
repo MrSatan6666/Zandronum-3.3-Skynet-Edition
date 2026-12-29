@@ -625,11 +625,11 @@ void WritePCXfile (FILE *file, const BYTE *buffer, const PalEntry *palette,
 // WritePNGfile
 //
 void WritePNGfile (FILE *file, const BYTE *buffer, const PalEntry *palette,
-				   ESSType color_type, int width, int height, int pitch)
+				   ESSType color_type, int width, int height, int pitch, bool hasgamma)
 {
 	char software[100];
 	mysnprintf(software, countof(software), GAMENAME " %s", GetVersionString());
-	if (!M_CreatePNG (file, buffer, palette, color_type, width, height, pitch) ||
+	if (!M_CreatePNG (file, buffer, palette, color_type, width, height, pitch, hasgamma) ||
 		!M_AppendPNGText (file, "Software", software) ||
 		!M_FinishPNG (file))
 	{
@@ -755,7 +755,7 @@ void M_ScreenShot (const char *filename)
 		else
 		{
 			WritePNGfile(file, buffer, palette, color_type,
-				screen->GetWidth(), screen->GetHeight(), pitch);
+				screen->GetWidth(), screen->GetHeight(), pitch, screen->ScreenshotHasGamma());
 		}
 		fclose(file);
 		screen->ReleaseScreenshotBuffer();

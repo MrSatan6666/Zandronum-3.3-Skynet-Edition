@@ -151,6 +151,7 @@ public:
 	int Find(const char *mame);
 	FShader *BindEffect(int effect);
 	void SetActiveShader(FShader *sh);
+	FShader *GetActiveShader() const { return mActiveShader; }
 
 	// The shaders for dynamic lights compiled. If they didn't, the multipass lights are used.
 	bool LightShadersOK() const
