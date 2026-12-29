@@ -528,6 +528,10 @@ enum
 	// Not a real flag: the server only sets it in what it sends to the clients, to tell them that
 	// it can keep the jumps of their weapons and items in sync. Other versions ignore it.
 	ZACOMPATF_SERVER_SYNCS_JUMPS		= 1 << 30,
+
+	// The same for updates of player positions that only have what changed (see network/playerupdates.h),
+	// and for packets with both reliable and unreliable commands.
+	ZACOMPATF_SERVER_COMPACT_UPDATES	= 1 << 29,
 };
 
 // Emulate old bugs for select maps. These are not exposed by a cvar

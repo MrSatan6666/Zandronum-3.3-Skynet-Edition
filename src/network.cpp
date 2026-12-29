@@ -194,6 +194,10 @@ static	USHORT			g_usLocalPort;
 // Buffer for the Huffman encoding.
 static	UCHAR			g_ucHuffmanBuffer[131072];
 
+// Zstandard is nearly always better for bigger packets than this.
+#define MAX_SIZE_FOR_BOTH_COMPRESSIONS	768
+static	UCHAR			g_ucSmallPacketBuffer[MAX_SIZE_FOR_BOTH_COMPRESSIONS * 4];
+
 // Our local address;
 NETADDRESS_s	g_LocalAddress;
 
@@ -883,6 +887,7 @@ void NETWORK_LaunchPacket( NETBUFFER_s *buffer, NETADDRESS_s address, bool useZS
 	address.ToSocketAddress( reinterpret_cast<sockaddr &>( socketAddress ));
 
 	bool didUseZstd = false; // [SB]
+	bool isCompressed = false;
 
 	// [BB] Communication with the auth server is not Huffman-encoded.
 	if ( address.Compare( NETWORK_AUTH_GetCachedServerAddress( )) == false )
@@ -904,10 +909,24 @@ void NETWORK_LaunchPacket( NETBUFFER_s *buffer, NETADDRESS_s address, bool useZS
 
 			numBytesOut = static_cast<int>( zstdResult );
 			didUseZstd = true;
+			isCompressed = true;
+
+			// Many small packets get smaller with Huffman encoding. The receiver can tell which one was used.
+			if ( buffer->ulCurrentSize <= MAX_SIZE_FOR_BOTH_COMPRESSIONS )
+			{
+				int numHuffmanBytes = sizeof( g_ucSmallPacketBuffer );
+				HUFFMAN_Encode( static_cast<unsigned char *>( buffer->pbData ), g_ucSmallPacketBuffer, buffer->ulCurrentSize, &numHuffmanBytes );
+				if (( numHuffmanBytes > 0 ) && ( numHuffmanBytes < numBytesOut ))
+				{
+					memcpy( g_ucHuffmanBuffer, g_ucSmallPacketBuffer, numHuffmanBytes );
+					numBytesOut = numHuffmanBytes;
+					didUseZstd = false;
+				}
+			}
 		}
 		// [SB] net_zstd_smart will cause Huffman to be used if a packet's Zstandard-compressed size
 		// is greater than its original uncompressed size.
-		if ( !didUseZstd || ( net_zstd_smart && numBytesOut >= static_cast<int>( buffer->ulCurrentSize )))
+		if ( !isCompressed || ( didUseZstd && net_zstd_smart && numBytesOut >= static_cast<int>( buffer->ulCurrentSize )))
 		{
 			numBytesOut = sizeof( g_ucHuffmanBuffer );
 			HUFFMAN_Encode( static_cast<unsigned char *>( buffer->pbData ), g_ucHuffmanBuffer, buffer->ulCurrentSize, &numBytesOut );

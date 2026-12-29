@@ -874,6 +874,27 @@ void CLIENTCOMMANDS_SyncJumps( void )
 }
 
 //*****************************************************************************
+// Tells the server that this version knows compact updates (see network/playerupdates.h).
+void CLIENTCOMMANDS_CompactUpdates( void )
+{
+	if ( CLIENTDEMO_IsPlaying( ))
+		return;
+
+	CLIENT_GetLocalBuffer( )->ByteStream.WriteByte( CLC_COMPACTUPDATES );
+}
+
+//*****************************************************************************
+// The server can use this update as the base for the next ones.
+void CLIENTCOMMANDS_ConfirmUpdate( int tic )
+{
+	if ( CLIENTDEMO_IsPlaying( ))
+		return;
+
+	CLIENT_GetLocalBuffer( )->ByteStream.WriteByte( CLC_CONFIRMUPDATE );
+	CLIENT_GetLocalBuffer( )->ByteStream.WriteByte( tic & 255 );
+}
+
+//*****************************************************************************
 // [TP/AK]
 void CLIENTCOMMANDS_SetWantHideInfo( const int info, const bool value )
 {

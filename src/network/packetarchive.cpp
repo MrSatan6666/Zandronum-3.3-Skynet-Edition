@@ -195,23 +195,24 @@ void OutgoingPacketBuffer::SetClientIndex ( const unsigned int ClientIdx )
 
 //*****************************************************************************
 //
-void OutgoingPacketBuffer::ScheduleUnsentPacket ( const NETBUFFER_s &Packet )
+bool OutgoingPacketBuffer::ScheduleUnsentPacket ( const NETBUFFER_s &Packet, const NETBUFFER_s *pUnreliable )
 {
 	if ( ( _unsentPackets.Size () == 0 ) && ( _packetsSentThisTick < static_cast<unsigned int> ( sv_maxpacketspertick ) ) )
 	{
 		++_packetsSentThisTick;
 		const int packetNumber = this->StorePacket ( Packet );
-		SendPacket( packetNumber, SERVER_GetClient ( _clientIdx )->Address );
+		return SendPacket( packetNumber, SERVER_GetClient ( _clientIdx )->Address, pUnreliable ) && ( pUnreliable != NULL );
 	}
 	else
 	{
 		_unsentPackets.Push ( Packet );
+		return false;
 	}
 }
 
 //*****************************************************************************
 //
-bool OutgoingPacketBuffer::SendPacket( unsigned int packetNumber, const NETADDRESS_s &Address ) const
+bool OutgoingPacketBuffer::SendPacket( unsigned int packetNumber, const NETADDRESS_s &Address, const NETBUFFER_s *pUnreliable ) const
 {
 	// Find the packet from the saved packet archive.
 	const BYTE* packetData;
@@ -225,10 +226,16 @@ bool OutgoingPacketBuffer::SendPacket( unsigned int packetNumber, const NETADDRE
 	// Now that we've found the packet, send it.
 	NETBUFFER_s TempBuffer;
 	TempBuffer.Init( MAX_UDP_PACKET, BUFFERTYPE_WRITE );
-	TempBuffer.ByteStream.WriteHeader( SVC_HEADER );
+	TempBuffer.ByteStream.WriteHeader( pUnreliable ? SVC_HEADERWITHUNRELIABLE : SVC_HEADER );
 	TempBuffer.ByteStream.WriteLong( packetNumber );
+	if ( pUnreliable )
+		TempBuffer.ByteStream.WriteShort( static_cast<int>( packetSize ));
 	if ( packetSize > 0 )
 		TempBuffer.ByteStream.WriteBuffer( packetData, packetSize );
+
+	// These aren't saved with the packet. If it gets lost and has to be sent again, they are too old.
+	if ( pUnreliable )
+		pUnreliable->WriteTo( TempBuffer.ByteStream );
 
 	// [AK] For the sake of reverse-compatibility with clients running older
 	// versions that don't support ZStd compression, always use Huffman encoding

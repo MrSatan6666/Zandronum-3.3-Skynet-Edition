@@ -960,6 +960,16 @@ void SERVER_SendOutPackets( void )
 		if ( SERVER_IsValidClient( ulIdx ) == false )
 			continue;
 
+		// Each packet has 28 bytes that don't appear anywhere here, so it's better to send only one.
+		if ( g_aClients[ulIdx].bCompactUpdates && ( g_aClients[ulIdx].State >= CLS_CONNECTED ) &&
+			( g_aClients[ulIdx].PacketBuffer.CalcSize() > 0 ) && ( g_aClients[ulIdx].UnreliablePacketBuffer.CalcSize() > 0 ) &&
+			( g_aClients[ulIdx].PacketBuffer.CalcSize() + g_aClients[ulIdx].UnreliablePacketBuffer.CalcSize() + 8 < static_cast<LONG>( SERVER_GetMaxPacketSize( ))))
+		{
+			if ( g_aClients[ulIdx].SavedPackets.ScheduleUnsentPacket( g_aClients[ulIdx].PacketBuffer, &g_aClients[ulIdx].UnreliablePacketBuffer ))
+				g_aClients[ulIdx].UnreliablePacketBuffer.Clear();
+			g_aClients[ulIdx].PacketBuffer.Clear();
+		}
+
 		if ( g_aClients[ulIdx].PacketBuffer.CalcSize() > 0 )
 			SERVER_SendClientPacket( ulIdx, true );
 
@@ -2177,6 +2187,8 @@ void SERVER_SetupNewConnection( BYTESTREAM_s *pByteStream, bool bNewPlayer )
 	g_aClients[lClient].bRunEnterScripts = false;
 	g_aClients[lClient].bSuspicious = false;
 	g_aClients[lClient].bSyncsJumps = false;
+	g_aClients[lClient].bCompactUpdates = false;
+	SERVERCOMMANDS_ResetPlayerUpdates( lClient );
 	P_ResetWeaponSync( &players[lClient] );
 	g_aClients[lClient].ulNumConsistencyWarnings = 0;
 	g_aClients[lClient].numMissingPackets = 0;
@@ -3120,9 +3132,12 @@ void SERVER_WriteCommands( void )
 			SERVERCOMMANDS_UpdatePlayerExtraData( ulIdx, g_aClients[ulIdx].ulDisplayPlayer );
 		}
 
+		// This client gets all players in one command (see below).
+		const bool compact = SERVER_GetClient( ulIdx )->bCompactUpdates;
+
 		// See if any players need to be updated to clients.
 		// [BB] Only necessary if we are in a level.
-		if ( gamestate == GS_LEVEL )
+		if (( gamestate == GS_LEVEL ) && ( compact == false ))
 		{
 			for ( ULONG ulPlayer = 0; ulPlayer < MAXPLAYERS; ulPlayer++ )
 			{
@@ -3154,10 +3169,17 @@ void SERVER_WriteCommands( void )
 
 			// [BB] If it's not a spectator, we still have to move the local player.
 			if ( players[ulIdx].bSpectating )
+			{
+				if ( compact )
+					SERVERCOMMANDS_PlayerUpdates( ulIdx, gamestate == GS_LEVEL, false );
 				continue;
+			}
 		}
 
-		SERVERCOMMANDS_MoveLocalPlayer( ulIdx );
+		if ( compact )
+			SERVERCOMMANDS_PlayerUpdates( ulIdx, gamestate == GS_LEVEL, true );
+		else
+			SERVERCOMMANDS_MoveLocalPlayer( ulIdx );
 	}
 
 	// Once every four seconds, update each player's ping.
@@ -5471,6 +5493,16 @@ bool SERVER_ProcessCommand( LONG lCommand, BYTESTREAM_s *pByteStream )
 	case CLC_SYNCJUMPS:
 
 		g_aClients[g_lCurrentClient].bSyncsJumps = true;
+		return ( false );
+
+	case CLC_COMPACTUPDATES:
+
+		g_aClients[g_lCurrentClient].bCompactUpdates = true;
+		return ( false );
+
+	case CLC_CONFIRMUPDATE:
+
+		SERVERCOMMANDS_ConfirmPlayerUpdate( g_lCurrentClient, pByteStream->ReadByte( ));
 		return ( false );
 
 	case CLC_CONVERSATIONCLOSE:

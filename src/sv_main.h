@@ -387,6 +387,9 @@ struct CLIENT_s
 	// Does the client know how to keep the jumps of weapons and items in sync?
 	bool			bSyncsJumps;
 
+	// Does the client know SVC_PLAYERUPDATES and SVC_HEADERWITHUNRELIABLE?
+	bool			bCompactUpdates;
+
 	// [BB] Did the client not yet acknowledge receiving the last full update?
 	bool			bFullUpdateIncomplete;
 

@@ -309,6 +309,10 @@ BEGIN_ENUM( SVC )
 	ENUM_ELEMENT ( SVC_ADJUSTPUSHER ),
 	ENUM_ELEMENT ( SVC_ANNOUNCERSOUND ),
 	ENUM_ELEMENT ( SVC_EXTENDEDCOMMAND ),
+	// These must stay at the end, so that the numbers above are the same as in other versions. They are only sent to
+	// clients that asked for them (see ZACOMPATF_SERVER_COMPACT_UPDATES).
+	ENUM_ELEMENT ( SVC_PLAYERUPDATES ),
+	ENUM_ELEMENT ( SVC_HEADERWITHUNRELIABLE ),
 
 	ENUM_ELEMENT ( NUM_SERVER_COMMANDS ),
 }
@@ -486,6 +490,8 @@ BEGIN_ENUM( CLC_SRP )
 
 	// This must stay behind the ones above, so that their numbers are the same as in other versions.
 	ENUM_ELEMENT( CLC_SYNCJUMPS ),
+	ENUM_ELEMENT( CLC_COMPACTUPDATES ),
+	ENUM_ELEMENT( CLC_CONFIRMUPDATE ),
 }
 END_ENUM( CLC_SRP )
 

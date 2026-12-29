@@ -65,6 +65,7 @@
 #include "r_state.h"
 #include "sbar.h"
 #include "sv_commands.h"
+#include "network/playerupdates.h"
 #include "sv_main.h"
 #include "team.h"
 #include "survival.h"
@@ -310,12 +311,9 @@ void SERVERCOMMANDS_SpawnPlayer( ULONG ulPlayer, LONG lPlayerState, ULONG ulPlay
 
 //*****************************************************************************
 //
-void SERVERCOMMANDS_MovePlayer( ULONG ulPlayer, ULONG ulPlayerExtra, ServerCommandFlags flags )
+static ULONG server_GetMovePlayerFlags( ULONG ulPlayer )
 {
 	ULONG ulPlayerFlags = 0;
-
-	if ( PLAYER_IsValidPlayerWithMo( ulPlayer ) == false )
-		return;
 
 	// [BB] Check if ulPlayer is pressing any attack buttons.
 	if ( players[ulPlayer].cmd.ucmd.buttons & BT_ATTACK )
@@ -340,6 +338,18 @@ void SERVERCOMMANDS_MovePlayer( ULONG ulPlayer, ULONG ulPlayerExtra, ServerComma
 	// the floor of whatever sector they end up in, making them not appeary jittery on lifts moving downward.
 	if (( players[ulPlayer].mo->z <= players[ulPlayer].mo->floorz ) && ( players[ulPlayer].mo->floorsector->floordata ))
 		ulPlayerFlags |= PLAYER_ONLIFT;
+
+	return ulPlayerFlags;
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_MovePlayer( ULONG ulPlayer, ULONG ulPlayerExtra, ServerCommandFlags flags )
+{
+	if ( PLAYER_IsValidPlayerWithMo( ulPlayer ) == false )
+		return;
+
+	const ULONG ulPlayerFlags = server_GetMovePlayerFlags( ulPlayer );
 
 	ServerCommands::MovePlayer fullCommand;
 	fullCommand.SetPlayer ( &players[ulPlayer] );
@@ -1033,6 +1043,162 @@ void SERVERCOMMANDS_UpdatePlayerTime( ULONG ulPlayer, ULONG ulPlayerExtra, Serve
 	command.SetPlayer( &players[ulPlayer] );
 	command.SetTime(( players[ulPlayer].ulTime / ( TICRATE * 60 )));
 	command.sendCommandToClients( ulPlayerExtra, flags );
+}
+
+//*****************************************************************************
+// [Compact updates] The positions of all players in the last tics, and what each client got from them.
+struct SentPlayerUpdate_s
+{
+	int		tic;
+	bool	own;
+	ULONG	clientTic;
+	QWORD	visible;
+};
+
+static PlayerUpdate_s		g_PlayerStates[PLAYERUPDATE_TICS][MAXPLAYERS];
+static int					g_PlayerStateTics[PLAYERUPDATE_TICS];
+static SentPlayerUpdate_s	g_SentPlayerUpdates[MAXPLAYERS][PLAYERUPDATE_TICS];
+static int					g_ConfirmedPlayerUpdate[MAXPLAYERS];
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_ResetPlayerUpdates( ULONG ulClient )
+{
+	g_ConfirmedPlayerUpdate[ulClient] = -1;
+	for ( int i = 0; i < PLAYERUPDATE_TICS; i++ )
+		g_SentPlayerUpdates[ulClient][i].tic = -1;
+}
+
+//*****************************************************************************
+// The client only sends the lower 8 bits.
+void SERVERCOMMANDS_ConfirmPlayerUpdate( ULONG ulClient, int tic )
+{
+	tic = gametic - (( gametic - tic ) & 255 );
+
+	if (( tic > g_ConfirmedPlayerUpdate[ulClient] ) && ( tic >= 0 ) && ( g_SentPlayerUpdates[ulClient][tic % PLAYERUPDATE_TICS].tic == tic ))
+		g_ConfirmedPlayerUpdate[ulClient] = tic;
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_PlayerUpdates( ULONG ulClient, bool others, bool own )
+{
+	if ( SERVER_IsValidClient( ulClient ) == false )
+		return;
+	if ( players[ulClient].mo == NULL )
+		own = false;
+
+	const int slot = gametic % PLAYERUPDATE_TICS;
+	PlayerUpdate_s *states = g_PlayerStates[slot];
+
+	// All clients get their updates at the same time, so this has to be done only once.
+	if (( g_PlayerStateTics[slot] != gametic ) || ( gametic == 0 ))
+	{
+		g_PlayerStateTics[slot] = gametic;
+		for ( ULONG i = 0; i < MAXPLAYERS; i++ )
+		{
+			if ( PLAYER_IsValidPlayerWithMo( i ) == false )
+				continue;
+
+			const AActor *mo = players[i].mo;
+			states[i].x = mo->x;
+			states[i].y = mo->y;
+			states[i].z = mo->z;
+			states[i].velx = mo->velx;
+			states[i].vely = mo->vely;
+			states[i].velz = mo->velz;
+			states[i].angle = mo->angle;
+			states[i].flags = static_cast<BYTE>(( server_GetMovePlayerFlags( i ) & ~PLAYERUPDATE_VELFLAGS ) | PLAYER_VISIBLE );
+		}
+	}
+
+	// What does the client already have?
+	const int confirmed = g_ConfirmedPlayerUpdate[ulClient];
+	const SentPlayerUpdate_s *base = NULL;
+	const PlayerUpdate_s *baseStates = NULL;
+	int age = 0;
+	if (( confirmed >= 0 ) && ( confirmed < gametic ) && ( gametic - confirmed <= PLAYERUPDATE_MAXAGE ))
+	{
+		base = &g_SentPlayerUpdates[ulClient][confirmed % PLAYERUPDATE_TICS];
+		baseStates = g_PlayerStates[confirmed % PLAYERUPDATE_TICS];
+		if ( base->tic == confirmed )
+			age = gametic - confirmed;
+		else
+			base = NULL;
+	}
+
+	SentPlayerUpdate_s sent = { gametic, own, 0, 0 };
+	const PlayerUpdate_s nothing;
+	NetCommand command( SVC_PLAYERUPDATES );
+	command.setUnreliable( true );
+	command.addByte( age | ( own ? PLAYERUPDATE_OWN : 0 ));
+	if ( age > 0 )
+		command.addByte( confirmed & 255 );
+	else
+		command.addLong( gametic );
+
+	if ( own )
+	{
+		const bool known = base && base->own;
+		sent.clientTic = SERVER_GetClient( ulClient )->ulClientGameTic;
+		PLAYERUPDATE_Write( command, PLAYERUPDATE_Difference( sent.clientTic, known ? base->clientTic : 0 ));
+
+		// The client doesn't need these for its own player.
+		PlayerUpdate_s now = states[ulClient];
+		PlayerUpdate_s old = known ? baseStates[ulClient] : nothing;
+		now.angle = old.angle = 0;
+		now.flags = old.flags = 0;
+		PLAYERUPDATE_WriteChanges( command, now, old, known ? age : 0, false );
+	}
+
+	bool any = own;
+	if ( others )
+	{
+		const int maxSize = static_cast<int>( SERVER_GetMaxPacketSize( )) - 64;
+
+		for ( ULONG i = 0; i < MAXPLAYERS; i++ )
+		{
+			if (( playeringame[i] == false ) || players[i].bSpectating || ( i == ulClient ) || ( PLAYER_IsValidPlayerWithMo( i ) == false ))
+				continue;
+
+			// With very many players it can get too big while the client doesn't know anything yet.
+			if ( command.calcSize( ) >= maxSize )
+			{
+				SERVERCOMMANDS_MovePlayer( i, ulClient, SVCF_ONLYTHISCLIENT );
+				continue;
+			}
+
+			any = true;
+			if ( SERVER_IsPlayerVisible( ulClient, i ) == false )
+			{
+				command.addByte( i | PLAYERUPDATE_HIDDEN );
+				command.addByte( states[i].flags & ~PLAYER_VISIBLE );
+				continue;
+			}
+
+			const QWORD bit = static_cast<QWORD>( 1 ) << i;
+			const bool known = base && ( base->visible & bit );
+			PlayerUpdate_s now = states[i];
+			PlayerUpdate_s old = known ? baseStates[i] : nothing;
+			now.ToSteps( );
+			old.ToSteps( );
+			sent.visible |= bit;
+
+			if ( PLAYERUPDATE_WriteChanges( command, now, old, known ? age : 0, true ))
+			{
+				command.addByte( i | PLAYERUPDATE_CHANGED );
+				PLAYERUPDATE_WriteChanges( command, now, old, known ? age : 0, false );
+			}
+			else
+				command.addByte( i );
+		}
+	}
+	if ( any == false )
+		return;
+
+	command.addByte( PLAYERUPDATE_END );
+	g_SentPlayerUpdates[ulClient][slot] = sent;
+	command.sendCommandToClients( ulClient, SVCF_ONLYTHISCLIENT );
 }
 
 //*****************************************************************************
@@ -3009,7 +3175,7 @@ void SERVERCOMMANDS_SetGameDMFlags( ULONG ulPlayerExtra, ServerCommandFlags flag
 	command.addLong ( dmflags2 );
 	command.addLong ( compatflags );
 	command.addLong ( compatflags2 );
-	command.addLong ( zacompatflags | ZACOMPATF_SERVER_SYNCS_JUMPS );
+	command.addLong ( zacompatflags | ZACOMPATF_SERVER_SYNCS_JUMPS | ZACOMPATF_SERVER_COMPACT_UPDATES );
 	command.addLong ( zadmflags );
 	command.addLong ( sv_forbidvoteflags );
 	command.sendCommandToClients( ulPlayerExtra, flags );

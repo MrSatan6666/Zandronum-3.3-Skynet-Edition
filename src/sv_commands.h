@@ -151,6 +151,9 @@ void	SERVERCOMMANDS_SyncPlayerAmmoAmount( ULONG ulPlayer, ULONG ulPlayerExtra = 
 void	SERVERCOMMANDS_UpdatePlayerPing( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_UpdatePlayerExtraData( ULONG ulPlayer, ULONG ulDisplayPlayer );
 void	SERVERCOMMANDS_UpdatePlayerTime( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
+void	SERVERCOMMANDS_PlayerUpdates( ULONG ulClient, bool others, bool own );
+void	SERVERCOMMANDS_ResetPlayerUpdates( ULONG ulClient );
+void	SERVERCOMMANDS_ConfirmPlayerUpdate( ULONG ulClient, int tic );
 void	SERVERCOMMANDS_MoveLocalPlayer( ULONG ulPlayer );
 void	SERVERCOMMANDS_SetLocalPlayerJumpTics( ULONG ulPlayer );
 void	SERVERCOMMANDS_SetLocalPlayerRespawnDelayTime( unsigned int player );
