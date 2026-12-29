@@ -106,6 +106,12 @@ public:
 	// thinker was put into it. Lists only ever add at the tail, so within one
 	// list a later ListSeq is further back. Set by FThinkerList::AddTail.
 	int ListOrder;
+
+	// True if Tick would do nothing at all until something calls WakeUp, so it doesn't get
+	// called. Only for inventory items that somebody has, see AInventory::Tick.
+	bool Asleep;
+	void WakeUp () { Asleep = false; }
+
 	unsigned long long ListSeq;
 	bool IsInList() const { return NextThinker != NULL; }
 };

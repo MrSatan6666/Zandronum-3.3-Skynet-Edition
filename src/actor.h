@@ -1039,6 +1039,12 @@ public:
 	struct sector_t	*floorsector;
 	AActor			*BlockingMobj;	// Actor that blocked the last move
 	TObjPtr<AInventory>	Inventory;		// [RH] This actor's inventory
+
+	// The first item when none of them had an effect (see AInventory::HasEffect), or NULL. As long
+	// as that's still the first one, there's no need to look at them. Never use what it points to.
+	const AInventory	*QuietInventory;
+	bool InventoryIsQuiet () { return *(&Inventory) == QuietInventory || CheckQuietInventory (); }
+	bool CheckQuietInventory ();
 	BYTE			boomwaterlevel;	// splash information for non-swimmable water sectors
 
 	AActor			*snext, **sprev;	// links in sector (if needed)

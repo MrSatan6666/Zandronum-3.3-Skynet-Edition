@@ -227,6 +227,7 @@ void DThinker::SerializeAll(FArchive &arc, bool hubLoad)
 
 DThinker::DThinker (int statnum) throw()
 {
+	Asleep = false;
 	NextThinker = NULL;
 	PrevThinker = NULL;
 	if (bSerialOverride)
@@ -244,6 +245,7 @@ DThinker::DThinker (int statnum) throw()
 
 DThinker::DThinker(no_link_type foo) throw()
 {
+	Asleep = false;
 	foo;	// Avoid unused argument warnings.
 }
 
@@ -427,7 +429,7 @@ void DThinker::DestroyMostThinkersInList (FThinkerList &list, int stat)
 // will most likely come next. They may be gone by now, so these must never be
 // accessed. They're only good for asking for their memory ahead of time, and it
 // doesn't matter if that's wrong.
-static TArray<const void *> ThinkerOrder[2];	// this tic's and last tic's
+static TArray<size_t> ThinkerOrder[2];	// this tic's and last tic's. The lowest bit is set for those that were asleep.
 static int ThisOrder;
 static unsigned int LastOrderPos;
 
@@ -610,30 +612,45 @@ enum { THINKER_PREFETCH = 576 };
 enum { THINKER_PREFETCH_REST = 256 };
 // How many thinkers to look ahead for that
 enum { THINKER_LOOKAHEAD = 6 };
+enum { THINKER_LOOKAHEAD_ASLEEP = 24 };
 
-static inline void PrefetchThinkers (const void *node)
+static inline void PrefetchThinkers (const void *node, bool asleep)
 {
 	enum { SEARCH = 16 };
-	const TArray<const void *> &LastOrder = ThinkerOrder[ThisOrder ^ 1];
+	const TArray<size_t> &LastOrder = ThinkerOrder[ThisOrder ^ 1];
 	const unsigned int size = LastOrder.Size ();
 
-	ThinkerOrder[ThisOrder].Push (node);
+	ThinkerOrder[ThisOrder].Push ((size_t)node | (asleep ? 1 : 0));
 	// Skip those that are gone. If this one is new, stay here.
 	for (unsigned int i = LastOrderPos; i < size && i < LastOrderPos + SEARCH; i++)
 	{
-		if (LastOrder[i] == node)
+		if ((LastOrder[i] & ~(size_t)1) == (size_t)node)
 		{
 			LastOrderPos = i + 1;
-			if (i + THINKER_LOOKAHEAD < size)
+			if (i + THINKER_LOOKAHEAD < size && !(LastOrder[i + THINKER_LOOKAHEAD] & 1))
 			{
 				for (size_t line = 0; line < THINKER_PREFETCH_REST; line += 64)
 				{
 					PREFETCH_MEMORY ((const char *)LastOrder[i + THINKER_LOOKAHEAD] + line);
 				}
 			}
+			// For one that's asleep, only its DThinker part is needed. That goes much faster,
+			// so it must be sooner.
+			if (i + THINKER_LOOKAHEAD_ASLEEP < size && (LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & 1))
+			{
+				PREFETCH_MEMORY ((const char *)(LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & ~(size_t)1));
+				PREFETCH_MEMORY ((const char *)(LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & ~(size_t)1) + sizeof(DThinker) - 1);
+			}
 			break;
 		}
 	}
+}
+
+// If this comes next and was asleep last tic
+static inline bool WasAsleep (const void *node)
+{
+	const TArray<size_t> &LastOrder = ThinkerOrder[ThisOrder ^ 1];
+	return LastOrderPos < LastOrder.Size () && LastOrder[LastOrderPos] == ((size_t)node | 1);
 }
 
 int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
@@ -650,11 +667,18 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 	{
 		++count;
 		NextToThink = node->NextThinker;
-		PrefetchThinkers (node);
+		const bool asleep = node->Asleep && dest == NULL && !(node->ObjectFlags & (OF_JustSpawned | OF_EuthanizeMe));
+		PrefetchThinkers (node, asleep);
+		if (asleep)
+		{
+			GC::CheckGC();
+			node = NextToThink;
+			continue;
+		}
 		// Most of the time here is spent on waiting for the next thinker's
 		// memory, so ask for it now. That's only a hint: it doesn't matter
 		// if it's something smaller than an actor.
-		for (size_t line = 0; line < THINKER_PREFETCH; line += 64)
+		if (!WasAsleep (NextToThink)) for (size_t line = 0; line < THINKER_PREFETCH; line += 64)
 		{
 			PREFETCH_MEMORY((const char *)NextToThink + line);
 		}

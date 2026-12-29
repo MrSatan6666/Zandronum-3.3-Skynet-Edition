@@ -510,6 +510,7 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 	// [BB] Workaround to break client side infinite loops in DECORATE definitions.
 	int numActions = 0;
 
+	WakeUp ();
 	do
 	{
 		if (newstate == NULL)
@@ -790,8 +791,10 @@ void AActor::AddInventory (AInventory *item)
 	}
 
 	item->Owner = this;
+	item->WakeUp ();
 	item->Inventory = Inventory;
 	Inventory = item;
+	QuietInventory = NULL;
 
 	// Each item receives an unique ID when added to an actor's inventory.
 	// This is used by the DEM_INVUSE command to identify the item. Simply
@@ -821,6 +824,7 @@ void AActor::RemoveInventory(AInventory *item)
 				*invp = item->Inventory;
 				item->DetachFromOwner();
 				item->Owner = NULL;
+				item->WakeUp ();
 				break;
 			}
 		}
@@ -1221,6 +1225,7 @@ void AActor::ObtainInventory (AActor *other)
 	Inventory = other->Inventory;
 	InventoryID = other->InventoryID;
 	other->Inventory = NULL;
+	QuietInventory = other->QuietInventory = NULL;
 	other->InventoryID = 0;
 
 	if (other->IsKindOf(RUNTIME_CLASS(APlayerPawn)) && this->IsKindOf(RUNTIME_CLASS(APlayerPawn)))
@@ -3989,6 +3994,26 @@ void AActor::SetAngle(angle_t ang, bool interpolate)
 
 //==========================================================================
 //
+// AActor :: CheckQuietInventory
+//
+// Many mods give monsters items only to remember something.
+//
+//==========================================================================
+
+bool AActor::CheckQuietInventory ()
+{
+	AInventory *const first = Inventory;
+	for (AInventory *item = first; item != NULL; item = item->Inventory)
+	{
+		if (item->HasEffect ())
+			return false;
+	}
+	QuietInventory = first;
+	return true;
+}
+
+//==========================================================================
+//
 // AActor :: TickQuickly
 //
 // Most actors have next to nothing to do most of the time: they lie around,
@@ -4045,7 +4070,7 @@ inline bool AActor::TickQuickly ()
 			!(flags & MF_ICECORPSE) && !(flags6 & MF6_DONTCORPSE))
 			return false;
 
-		if (Inventory != NULL)
+		if (!InventoryIsQuiet ())
 			return false;
 
 		// See UpdateWaterLevel
@@ -4201,7 +4226,7 @@ void AActor::Tick ()
 	}
 	else
 	{
-		AInventory * item = Inventory;
+		AInventory * item = InventoryIsQuiet () ? NULL : (AInventory *)Inventory;
 
 		// Handle powerup effects here so that the order is controlled
 		// by the order in the inventory, not the order in the thinker table
