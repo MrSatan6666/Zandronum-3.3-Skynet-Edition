@@ -142,7 +142,7 @@ public:
 protected:
    FName m_Name;
    unsigned char m_Args[5];
-   angle_t m_Angle;
+   angle_t m_Angle = 0;		// point and sector lights never set it
    fixed_t m_X, m_Y, m_Z;
    ELightType m_type;
    bool m_subtractive, m_additive, m_halo, m_dontlightself;

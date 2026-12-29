@@ -694,7 +694,7 @@ void ACSStringPool::UnlockAll()
 //
 //============================================================================
 
-void ACSStringPool::PurgeStrings()
+unsigned int ACSStringPool::PurgeStrings()
 {
 	// Clear the hash buckets. We'll rebuild them as we decide what strings
 	// to keep and which to toss.
@@ -729,6 +729,7 @@ void ACSStringPool::PurgeStrings()
 			}
 		}
 	}
+	return (unsigned int)usedcount;
 }
 
 //============================================================================
@@ -770,8 +771,15 @@ int ACSStringPool::InsertString(FString &str, unsigned int h, unsigned int bucke
 	unsigned int index = FirstFreeEntry;
 	if (index >= MIN_GC_SIZE && index == Pool.Max())
 	{ // We will need to grow the array. Try a garbage collection first.
-		P_CollectACSGlobalStrings();
+		const unsigned int used = P_CollectACSGlobalStrings();
 		index = FirstFreeEntry;
+		// A collection looks at the variables of all scripts and at all arrays, so it can take long.
+		// If only a few entries were free now, the next ones would follow after a few more strings.
+		const unsigned int size = Pool.Size(), room = MAX<unsigned int>(MIN_FREE_AFTER_GC, used / 2);
+		if (size - used < room)
+		{
+			Pool.Grow(room - (size - used));
+		}
 	}
 	if (FirstFreeEntry >= STRPOOL_LIBRARYID_OR)
 	{ // If we go any higher, we'll collide with the library ID marker.
@@ -984,7 +992,7 @@ void P_MarkGlobalVarStrings()
 //
 //============================================================================
 
-void P_CollectACSGlobalStrings()
+unsigned int P_CollectACSGlobalStrings()
 {
 	for (FACSStack *stack = FACSStack::head; stack != NULL; stack = stack->next)
 	{
@@ -1006,7 +1014,7 @@ void P_CollectACSGlobalStrings()
 	FBehavior::StaticMarkLevelVarStrings();
 	P_MarkWorldVarStrings();
 	P_MarkGlobalVarStrings();
-	GlobalACSStrings.PurgeStrings();
+	return GlobalACSStrings.PurgeStrings();
 }
 
 #ifdef _DEBUG
