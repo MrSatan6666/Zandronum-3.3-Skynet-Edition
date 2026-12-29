@@ -864,6 +864,16 @@ void CLIENTCOMMANDS_SpecialCheat( int special, const TArray<int> &args )
 }
 
 //*****************************************************************************
+// Tells the server that this version knows how to keep the jumps of weapons and items in sync.
+void CLIENTCOMMANDS_SyncJumps( void )
+{
+	if ( CLIENTDEMO_IsPlaying( ))
+		return;
+
+	CLIENT_GetLocalBuffer( )->ByteStream.WriteByte( CLC_SYNCJUMPS );
+}
+
+//*****************************************************************************
 // [TP/AK]
 void CLIENTCOMMANDS_SetWantHideInfo( const int info, const bool value )
 {

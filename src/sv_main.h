@@ -384,6 +384,9 @@ struct CLIENT_s
 	// [TP] Client doesn't want his account to be revealed to the other players.
 	bool			WantHideAccount;
 
+	// Does the client know how to keep the jumps of weapons and items in sync?
+	bool			bSyncsJumps;
+
 	// [BB] Did the client not yet acknowledge receiving the last full update?
 	bool			bFullUpdateIncomplete;
 

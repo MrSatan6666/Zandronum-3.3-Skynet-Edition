@@ -5004,6 +5004,45 @@ void ServerCommands::PlayerTaunt::Execute()
 
 //*****************************************************************************
 //
+void ServerCommands::WeaponJump::Execute()
+{
+	if (( gamestate != GS_LEVEL ) || ( stateOwner->ActorInfo == NULL ))
+		return;
+
+	FState *state = stateOwner->ActorInfo->OwnedStates + offset;
+	if ( stateOwner->ActorInfo->OwnsState( state ))
+		P_ServerWeaponJump( clientTic, position, stateOwner, state, calling >= 0 ? stateOwner->ActorInfo->OwnedStates + calling : NULL, lost, tics, count, ammo1, ammo2 );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::WeaponItemAmount::Execute()
+{
+	if ( gamestate == GS_LEVEL )
+		P_ServerWeaponItemAmount( clientTic, itemType, amount );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::SetStateChainJumps::Execute()
+{
+	TArray<FStateChainJump> list;
+	for ( unsigned int i = 0; i < jumps.Size( ); i++ )
+	{
+		FActorInfo *info = jumps[i].stateOwner->ActorInfo;
+		if ( info == NULL )
+			return;
+
+		FStateChainJump jump = { jumps[i].step, info->OwnedStates + jumps[i].offset };
+		if ( info->OwnsState( jump.State ) == false )
+			return;
+		list.Push( jump );
+	}
+	ACustomInventory::SetServerJumps( static_cast<int>( player - players ), itemType, chain, list );
+}
+
+//*****************************************************************************
+//
 void ServerCommands::PlayerUseInventory::Execute()
 {
 	// Try to find this object within the player's personal inventory.
@@ -5720,6 +5759,7 @@ void ServerCommands::SetThingSpecial2::Execute()
 void ServerCommands::SetThingTics::Execute()
 {
 	actor->tics = tics;
+	actor->WakeUp( );
 }
 
 //*****************************************************************************
@@ -6205,6 +6245,8 @@ static void client_SetGameDMFlags( BYTESTREAM_s *pByteStream )
 
 	// [BB] ... and zacompatflags.
 	Value.Int = pByteStream->ReadLong();
+	P_SetServerSyncsJumps( !!( Value.Int & ZACOMPATF_SERVER_SYNCS_JUMPS ));
+	Value.Int &= ~ZACOMPATF_SERVER_SYNCS_JUMPS;
 	zacompatflags.ForceSet( Value, CVAR_Int );
 
 	// [BB] ... and zadmflags.

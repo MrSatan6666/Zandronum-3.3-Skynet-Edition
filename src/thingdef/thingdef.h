@@ -366,6 +366,23 @@ int MatchString (const char *in, const char **strings);
 	
 
 
+// While this exists, random numbers in DECORATE expressions are the same on the client and on the
+// server (see P_WeaponJumpRandom).
+class player_t;
+
+class FSyncedRandom
+{
+public:
+	FSyncedRandom(player_t *player, FState *calling);	// nothing happens if player is NULL
+	~FSyncedRandom();
+	static bool IsActive() { return Player != NULL; }
+	static unsigned int Get();
+
+private:
+	static player_t *Player;
+	static FState *Calling;
+};
+
 struct StateCallData
 {
 	FState *State;

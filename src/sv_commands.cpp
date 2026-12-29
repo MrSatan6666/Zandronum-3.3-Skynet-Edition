@@ -2472,6 +2472,84 @@ void SERVERCOMMANDS_SetThingGravity( AActor *pActor, ULONG ulPlayerExtra, Server
 
 //*****************************************************************************
 //
+void SERVERCOMMANDS_WeaponJump( ULONG ulPlayer, FState *pState, LONG lPosition, FState *calling, int lost, int tics, int count )
+{
+	if (( SERVER_IsValidClient( ulPlayer ) == false ) || ( players[ulPlayer].ReadyWeapon == NULL ))
+		return;
+
+	AWeapon *weapon = players[ulPlayer].ReadyWeapon;
+	const PClass *stateOwner = FState::StaticFindStateOwner( pState, weapon->GetClass( )->ActorInfo );
+	if ( stateOwner == NULL )
+		stateOwner = FState::StaticFindStateOwner( pState );
+
+	if ( stateOwner && stateOwner->ActorInfo && stateOwner->ActorInfo->OwnsState( pState ))
+	{
+		ServerCommands::WeaponJump command;
+		command.SetClientTic( SERVER_GetClient( ulPlayer )->ulClientGameTic & 0xffff );
+		command.SetStateOwner( stateOwner );
+		command.SetOffset( pState - stateOwner->ActorInfo->OwnedStates );
+		command.SetCalling( calling && stateOwner->ActorInfo->OwnsState( calling ) ? static_cast<int>( calling - stateOwner->ActorInfo->OwnedStates ) : -1 );
+		command.SetPosition( lPosition );
+		command.SetLost( lost );
+		command.SetCount( count );
+		command.SetTics( tics );
+		command.SetAmmo1( weapon->Ammo1 ? weapon->Ammo1->Amount : 0 );
+		command.SetAmmo2( weapon->Ammo2 ? weapon->Ammo2->Amount : 0 );
+		command.sendCommandToClients( ulPlayer, SVCF_ONLYTHISCLIENT );
+	}
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_WeaponItemAmount( ULONG ulPlayer, const PClass *itemType, int amount )
+{
+	if ( SERVER_IsValidClient( ulPlayer ) == false )
+		return;
+
+	ServerCommands::WeaponItemAmount command;
+	command.SetClientTic( SERVER_GetClient( ulPlayer )->ulClientGameTic & 0xffff );
+	command.SetItemType( itemType );
+	command.SetAmount( amount );
+	command.sendCommandToClients( ulPlayer, SVCF_ONLYTHISCLIENT );
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_SetStateChainJumps( ULONG ulPlayer, const PClass *itemType, int chain, const TArray<FStateChainJump> &jumps )
+{
+	if ( PLAYER_IsValidPlayer( ulPlayer ) == false )
+		return;
+
+	TArray<ServerCommands::StateChainJump> list;
+	for ( unsigned int i = 0; i < jumps.Size( ); i++ )
+	{
+		const PClass *stateOwner = FState::StaticFindStateOwner( jumps[i].State, itemType->ActorInfo );
+		if ( stateOwner == NULL )
+			stateOwner = FState::StaticFindStateOwner( jumps[i].State );
+		if (( stateOwner == NULL ) || ( stateOwner->ActorInfo->OwnsState( jumps[i].State ) == false ))
+			return;
+
+		ServerCommands::StateChainJump jump;
+		jump.step = jumps[i].Step;
+		jump.stateOwner = stateOwner;
+		jump.offset = jumps[i].State - stateOwner->ActorInfo->OwnedStates;
+		list.Push( jump );
+	}
+
+	ServerCommands::SetStateChainJumps command;
+	command.SetPlayer( &players[ulPlayer] );
+	command.SetItemType( itemType );
+	command.SetChain( chain );
+	command.SetJumps( list );
+	for ( ULONG ulIdx = 0; ulIdx < MAXPLAYERS; ulIdx++ )
+	{
+		if ( SERVER_IsValidClient( ulIdx ) && SERVER_GetClient( ulIdx )->bSyncsJumps )
+			command.sendCommandToClients( ulIdx, SVCF_ONLYTHISCLIENT );
+	}
+}
+
+//*****************************************************************************
+//
 void SERVERCOMMANDS_SetThingFrame( AActor *pActor, FState *pState, ULONG ulPlayerExtra, ServerCommandFlags flags, bool bCallStateFunction )
 {
 	if ( !EnsureActorHasNetID (pActor) || (pState == NULL) )
@@ -2931,7 +3009,7 @@ void SERVERCOMMANDS_SetGameDMFlags( ULONG ulPlayerExtra, ServerCommandFlags flag
 	command.addLong ( dmflags2 );
 	command.addLong ( compatflags );
 	command.addLong ( compatflags2 );
-	command.addLong ( zacompatflags );
+	command.addLong ( zacompatflags | ZACOMPATF_SERVER_SYNCS_JUMPS );
 	command.addLong ( zadmflags );
 	command.addLong ( sv_forbidvoteflags );
 	command.sendCommandToClients( ulPlayerExtra, flags );

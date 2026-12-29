@@ -134,11 +134,92 @@ bool NETWORK_ShouldActorNotBeSpawned ( const AActor *pSpawner, const PClass *pSp
 //
 //==========================================================================
 
+//==========================================================================
+//
+// The states of an item are run by the server, and then again by the clients
+// when they are told that the item was used or picked up. Clients can't know
+// how jumps end that depend on random numbers or on anything else that only
+// the server knows. So the server sends the way it took through the states
+// first, and the clients follow it. (Only to those that know about this, see
+// ZACOMPATF_SERVER_SYNCS_JUMPS.)
+//
+//==========================================================================
+
+struct FServerJumps
+{
+	int Player, Chain;
+	const PClass *Type;
+	TArray<FStateChainJump> Jumps;
+};
+static TArray<FServerJumps> ServerJumps;				// client: sent by the server, but not used yet
+static TMap<const PClass *, bool> ItemsWithJumps;		// server: items that jumped at least once
+
+void ACustomInventory::SetServerJumps (int player, const PClass *type, int chain, const TArray<FStateChainJump> &jumps)
+{
+	unsigned int i;
+
+	// If there's still one for this, the server's item failed and it wasn't needed.
+	for (i = 0; i < ServerJumps.Size(); i++)
+	{
+		if (ServerJumps[i].Player == player && ServerJumps[i].Type == type && ServerJumps[i].Chain == chain) break;
+	}
+	if (i == ServerJumps.Size())
+	{
+		if (i >= 256)
+		{
+			ServerJumps.Delete(0);
+			i--;
+		}
+		ServerJumps.Reserve(1);
+	}
+	ServerJumps[i].Player = player;
+	ServerJumps[i].Type = type;
+	ServerJumps[i].Chain = chain;
+	ServerJumps[i].Jumps = jumps;
+}
+
 bool ACustomInventory::CallStateChain (AActor *actor, FState * State)
 {
 	StateCallData StateCall;
 	bool result = false;
 	int counter = 0;
+
+	const int playernum = actor != NULL && actor->player != NULL ? int(actor->player - players) : -1;
+	const int chain = State == NULL ? 0 : State == FindState(NAME_Use) ? 1 : State == FindState(NAME_Pickup) ? 2 : 0;
+	const PClass *const type = GetClass();		// the item can be destroyed by its states
+	const bool record = NETWORK_GetState() == NETSTATE_SERVER && playernum >= 0 && State != NULL;
+	TArray<FStateChainJump> jumps;				// server: the ones that were done, client: the ones to do
+	bool follow = false;
+	unsigned int next = 0;
+
+	if (NETWORK_InClientMode() && playernum >= 0)
+	{
+		for (unsigned int i = 0; i < ServerJumps.Size(); i++)
+		{
+			if (ServerJumps[i].Player == playernum && ServerJumps[i].Type == type && ServerJumps[i].Chain == chain)
+			{
+				jumps = ServerJumps[i].Jumps;
+				ServerJumps.Delete(i);
+				follow = true;
+				break;
+			}
+		}
+	}
+	struct FSendJumps
+	{
+		bool Active;
+		int Player, Chain;
+		const PClass *Type;
+		TArray<FStateChainJump> &Jumps;
+
+		~FSendJumps()
+		{
+			if (!Active) return;
+			if (Jumps.Size() > 0) ItemsWithJumps[Type] = true;
+			else if (ItemsWithJumps.CheckKey(Type) == NULL) return;
+			SERVERCOMMANDS_SetStateChainJumps(Player, Type, Chain, Jumps);
+		}
+	} send = { record, playernum, chain, type, jumps };
 
 	while (State != NULL)
 	{
@@ -151,6 +232,17 @@ bool ACustomInventory::CallStateChain (AActor *actor, FState * State)
 			result |= StateCall.Result;
 		}
 
+
+		if (follow)
+		{
+			if (next < jumps.Size() && jumps[next].Step == counter) StateCall.State = jumps[next++].State;
+			else StateCall.State = State;
+		}
+		else if (record && StateCall.State != State && StateCall.State != NULL)
+		{
+			FStateChainJump jump = { counter, StateCall.State };
+			jumps.Push(jump);
+		}
 
 		// Since there are no delays it is a good idea to check for infinite loops here!
 		counter++;
@@ -698,6 +790,16 @@ static void DoJump(AActor * self, FState * CallingState, FState *jumpto, StateCa
 {
 	if (jumpto == NULL) return;
 
+	// The server will also tell this client about the jump. Remember that it's already done.
+	if (( clientUpdateFlags & CLIENTUPDATE_FRAME ) && ( statecall == NULL ) && ( self->player != NULL ) &&
+		( NETWORK_InClientMode( )) && ( P_SyncsWeaponJumps( self->player )))
+	{
+		if ( CallingState == self->player->psprites[ps_weapon].state )
+			P_PredictedWeaponJump( self->player, ps_weapon, CallingState, jumpto );
+		else if ( CallingState == self->player->psprites[ps_flash].state )
+			P_PredictedWeaponJump( self->player, ps_flash, CallingState, jumpto );
+	}
+
 	if (statecall != NULL)
 	{
 		statecall->State = jumpto;
@@ -759,6 +861,41 @@ static void DoJump(AActor * self, FState * CallingState, FState *jumpto, StateCa
 // [BB] Added clientUpdateFlags.
 #define ACTION_JUMP(offset,clientUpdateFlags) DoJump(self, CallingState, offset, statecall, clientUpdateFlags)
 
+// True if a client must leave it to the server whether there's a jump. It doesn't have to for its own
+// weapon (see P_SyncsWeaponJumps).
+static bool JumpIsUpToServer(AActor *self, FState *CallingState, StateCallData *statecall)
+{
+	if ( NETWORK_InClientMode( ) == false || ( self->NetworkFlags & NETFL_CLIENTSIDEONLY ))
+		return false;
+
+	return !( ACTION_CALL_FROM_WEAPON( ) && P_CanPredictWeaponJump( self->player, CallingState ));
+}
+
+// The player if the random numbers for a jump must be the same on the client and on the server.
+static player_t *GetSyncedPlayer(AActor *self, FState *CallingState, StateCallData *statecall)
+{
+	return ACTION_CALL_FROM_WEAPON( ) && P_SyncsWeaponJumps( self->player ) ? self->player : NULL;
+}
+
+player_t *FSyncedRandom::Player;
+FState *FSyncedRandom::Calling;
+
+FSyncedRandom::FSyncedRandom(player_t *player, FState *calling)
+{
+	Player = player;
+	Calling = calling;
+}
+
+FSyncedRandom::~FSyncedRandom()
+{
+	Player = NULL;
+}
+
+unsigned int FSyncedRandom::Get()
+{
+	return P_WeaponJumpRandom(Player, Calling);
+}
+
 //==========================================================================
 //
 // State jump function
@@ -771,15 +908,26 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_Jump)
 	ACTION_PARAM_INT(maxchance, 1);
 
 	// [BC] Don't jump here in client mode.
-	if ( NETWORK_InClientMode() )
+	if ( JumpIsUpToServer( self, CallingState, statecall ))
+		return;
+
+	int chance, choice;
+	if (player_t *synced = GetSyncedPlayer( self, CallingState, statecall ))
 	{
-		if (( self->NetworkFlags & NETFL_CLIENTSIDEONLY ) == false )
-			return;
+		const unsigned int random = P_WeaponJumpRandom( synced, CallingState );
+		chance = random & 255;
+		choice = random >> 8;
+	}
+	else
+	{
+		// Don't use more random numbers than necessary.
+		chance = count >= 2 && maxchance < 256 ? pr_cajump( ) : 0;
+		choice = count > 2 && ( maxchance >= 256 || chance < maxchance ) ? pr_cajump( ) : 0;
 	}
 
-	if (count >= 2 && (maxchance >= 256 || pr_cajump() < maxchance))
+	if (count >= 2 && (maxchance >= 256 || chance < maxchance))
 	{
-		int jumps = 2 + (count == 2? 0 : (pr_cajump() % (count - 1)));
+		int jumps = 2 + (count == 2? 0 : (choice % (count - 1)));
 		ACTION_PARAM_STATE(jumpto, jumps);
 		ACTION_JUMP(jumpto, CLIENTUPDATE_FRAME ); // [BC] Random state changes shouldn't be client-side.
 	}
@@ -798,11 +946,8 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_JumpIfHealthLower)
 	ACTION_PARAM_STATE(jump, 1);
 
 	// [BC] Don't jump here in client mode.
-	if ( NETWORK_InClientMode() )
-	{
-		if (( self->NetworkFlags & NETFL_CLIENTSIDEONLY ) == false )
-			return;
-	}
+	if ( JumpIsUpToServer( self, CallingState, statecall ))
+		return;
 
 	if (self->health < health) ACTION_JUMP(jump, CLIENTUPDATE_FRAME);	// [BC] Clients don't know what the actor's health is.
 
@@ -879,11 +1024,8 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_JumpIfCloser)
 	AActor *target;
 
 	// [BC] Don't jump here in client mode.
-	if ( NETWORK_InClientMode() )
-	{
-		if (( self->NetworkFlags & NETFL_CLIENTSIDEONLY ) == false )
-			return;
-	}
+	if ( JumpIsUpToServer( self, CallingState, statecall ))
+		return;
 
 	if (!self->player)
 	{
@@ -2167,6 +2309,9 @@ static void DoGiveInventory(AActor * receiver, DECLARE_PARAMINFO)
 		}
 		item->flags |= MF_DROPPED;
 		item->ClearCounters();
+		// The clients do this by themselves (see above). Make sure that it's still the same.
+		const bool own = bNeedClientUpdate == false && receiver == self->player->mo;
+		const int before = own ? P_GetWeaponItemAmount( self->player, mi ) : 0;
 		if (!item->CallTryPickup (receiver))
 		{
 			item->Destroy ();
@@ -2175,6 +2320,8 @@ static void DoGiveInventory(AActor * receiver, DECLARE_PARAMINFO)
 		else
 		{
 			res = true;
+			if ( own )
+				P_WeaponItemChanged( self->player, mi, before );
 			// [BB] If we're the server, give the item to the clients.
 			if (( NETWORK_GetState( ) == NETSTATE_SERVER ) &&
 				( bNeedClientUpdate ))
@@ -2291,6 +2438,8 @@ void DoTakeInventory(AActor * receiver, DECLARE_PARAMINFO)
 	bool res = false;
 
 	AInventory * inv = receiver->FindInventory(item);
+	const bool own = bNeedClientUpdate == false && receiver == self->player->mo;
+	const int before = own ? P_GetWeaponItemAmount( self->player, item ) : 0;
 
 	if (inv && !inv->IsKindOf(RUNTIME_CLASS(AHexenArmor)))
 	{
@@ -2333,6 +2482,8 @@ void DoTakeInventory(AActor * receiver, DECLARE_PARAMINFO)
 			}
 		}
 	}
+	if ( own )
+		P_WeaponItemChanged( self->player, item, before );
 	ACTION_SET_RESULT(res);
 }
 
@@ -3532,15 +3683,13 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_SetBlend)
 DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_JumpIf)
 {
 	ACTION_PARAM_START(2);
+	FSyncedRandom synced( GetSyncedPlayer( self, CallingState, statecall ), CallingState );
 	ACTION_PARAM_BOOL(expression, 0);
 	ACTION_PARAM_STATE(jump, 1);
 
 	// [BC] Don't jump here in client mode.
-	if ( NETWORK_InClientMode() )
-	{
-		if (( self->NetworkFlags & NETFL_CLIENTSIDEONLY ) == false )
-			return;
-	}
+	if ( JumpIsUpToServer( self, CallingState, statecall ))
+		return;
 
 	ACTION_SET_RESULT(false);	// Jumps should never set the result for inventory state chains!
 	if (expression) ACTION_JUMP(jump, CLIENTUPDATE_FRAME);	// [BC] It's probably not good to do this client-side.

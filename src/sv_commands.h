@@ -77,6 +77,7 @@ enum ServerCommandFlag
 };
 
 typedef TFlags<ServerCommandFlag, unsigned int> ServerCommandFlags;
+struct FStateChainJump;
 DEFINE_TFLAGS_OPERATORS (ServerCommandFlags)
 
 //*****************************************************************************
@@ -139,6 +140,9 @@ void	SERVERCOMMANDS_SetPlayerPendingWeapon( ULONG ulPlayer, ULONG ulPlayerExtra 
 // [BB] Does not work with the latest ZDoom changes. Check if it's still necessary.
 //void	SERVERCOMMANDS_SetPlayerPieces( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_SetPlayerPSprite( ULONG ulPlayer, FState *pState, LONG lPosition, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
+void	SERVERCOMMANDS_WeaponJump( ULONG ulPlayer, FState *pState, LONG lPosition, FState *calling, int lost, int tics, int count );
+void	SERVERCOMMANDS_WeaponItemAmount( ULONG ulPlayer, const PClass *itemType, int amount );
+void	SERVERCOMMANDS_SetStateChainJumps( ULONG ulPlayer, const PClass *itemType, int chain, const TArray<FStateChainJump> &jumps );
 void	SERVERCOMMANDS_SetPlayerBlend( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_SetPlayerMaxHealth( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_SetPlayerLivesLeft( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );

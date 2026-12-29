@@ -2176,6 +2176,8 @@ void SERVER_SetupNewConnection( BYTESTREAM_s *pByteStream, bool bNewPlayer )
 	g_aClients[lClient].lOverMovementLevel = 0;
 	g_aClients[lClient].bRunEnterScripts = false;
 	g_aClients[lClient].bSuspicious = false;
+	g_aClients[lClient].bSyncsJumps = false;
+	P_ResetWeaponSync( &players[lClient] );
 	g_aClients[lClient].ulNumConsistencyWarnings = 0;
 	g_aClients[lClient].numMissingPackets = 0;
 	g_aClients[lClient].numConsistentMoveCmdArrivals = 0;
@@ -5466,6 +5468,11 @@ bool SERVER_ProcessCommand( LONG lCommand, BYTESTREAM_s *pByteStream )
 			break;
 		}
 
+	case CLC_SYNCJUMPS:
+
+		g_aClients[g_lCurrentClient].bSyncsJumps = true;
+		return ( false );
+
 	case CLC_CONVERSATIONCLOSE:
 		{
 			P_ConversationClose( g_lCurrentClient );
@@ -5544,6 +5551,14 @@ void SERVER_HandleWeaponStateJump( ULONG ulPlayer, FState *pState, LONG lPositio
 
 	if ( pReadyWeapon == NULL )
 		return;
+
+	// This client most likely already did the same jump. It only needs to correct its weapon if not.
+	if ( P_SyncsWeaponJumps( &players[ulPlayer] ))
+	{
+		SERVERCOMMANDS_WeaponJump( ulPlayer, pState, lPosition, players[ulPlayer].psprites[lPosition].state, 0, 0, P_WeaponJumpCount( &players[ulPlayer] ));
+		SERVERCOMMANDS_SetPlayerPSprite( ulPlayer, pState, lPosition, ulPlayer, SVCF_SKIPTHISCLIENT );
+		return;
+	}
 
 	// [BB] First set the weapon sprite of the player according to the jump.
 	SERVERCOMMANDS_SetPlayerPSprite( ulPlayer, pState, lPosition );
