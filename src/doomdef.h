@@ -532,6 +532,9 @@ enum
 	// The same for updates of player positions that only have what changed (see network/playerupdates.h),
 	// and for packets with both reliable and unreliable commands.
 	ZACOMPATF_SERVER_COMPACT_UPDATES	= 1 << 29,
+
+	// The same for the compact encoding of all reliable commands (see network/compactcommands.h).
+	ZACOMPATF_SERVER_COMPACT_COMMANDS	= 1 << 28,
 };
 
 // Emulate old bugs for select maps. These are not exposed by a cvar

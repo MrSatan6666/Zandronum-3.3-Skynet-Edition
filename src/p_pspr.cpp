@@ -277,8 +277,6 @@ void P_SetServerSyncsJumps (bool on)
 		memset(WeaponTics, 0, sizeof(WeaponTics));
 	}
 	ServerSyncsJumps = on;
-
-	if (on) CLIENTCOMMANDS_SyncJumps();
 }
 
 bool P_SyncsWeaponJumps (player_t *player)

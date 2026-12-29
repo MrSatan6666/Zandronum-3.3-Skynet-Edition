@@ -341,7 +341,7 @@ void NetCommand::sendCommandToOneClient( ULONG i )
 
 	// [BB] 5 = 1 + 4 (SVC_HEADER + packet number)
 	const unsigned int estimateSize = getBufferForClient( i ).CalcSize() + _buffer.ulCurrentSize + 5;
-	if ( estimateSize >= SERVER_GetMaxPacketSize( ) )
+	if ( estimateSize >= SERVER_GetMaxBufferSize( i, _unreliable == false ) )
 	{
 		// [BB] This should never happen.
 		if ( getBufferForClient( i ).CalcSize() > 0 )
@@ -352,6 +352,8 @@ void NetCommand::sendCommandToOneClient( ULONG i )
 	}
 
 	writeCommandToStream( getBytestreamForClient( i ));
+	if ( _unreliable == false )
+		SERVER_ReliableCommandAdded( i, _buffer.CalcSize() );
 }
 
 //*****************************************************************************

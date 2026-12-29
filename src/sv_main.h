@@ -599,6 +599,8 @@ LONG		SERVER_AdjustDoorDirection( LONG lDirection );
 LONG		SERVER_AdjustFloorDirection( LONG lDirection );
 LONG		SERVER_AdjustCeilingDirection( LONG lDirection );
 LONG		SERVER_AdjustElevatorDirection( LONG lDirection );
+ULONG		SERVER_GetMaxBufferSize( ULONG ulClient, bool bReliable );
+void		SERVER_ReliableCommandAdded( ULONG ulClient, ULONG ulSize );
 ULONG		SERVER_GetMaxPacketSize( void );
 const char	*SERVER_GetMapMusic( void );
 int			SERVER_GetMapMusicOrder( void );

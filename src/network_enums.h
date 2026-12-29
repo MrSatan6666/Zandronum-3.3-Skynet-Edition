@@ -313,6 +313,10 @@ BEGIN_ENUM( SVC )
 	// clients that asked for them (see ZACOMPATF_SERVER_COMPACT_UPDATES).
 	ENUM_ELEMENT ( SVC_PLAYERUPDATES ),
 	ENUM_ELEMENT ( SVC_HEADERWITHUNRELIABLE ),
+	// These are the whole content of a reliable packet (see network/compactcommands.h). The first one also means that
+	// both sides start with an empty memory.
+	ENUM_ELEMENT ( SVC_FIRSTCOMPACTCOMMANDS ),
+	ENUM_ELEMENT ( SVC_COMPACTCOMMANDS ),
 
 	ENUM_ELEMENT ( NUM_SERVER_COMMANDS ),
 }
@@ -492,6 +496,7 @@ BEGIN_ENUM( CLC_SRP )
 	ENUM_ELEMENT( CLC_SYNCJUMPS ),
 	ENUM_ELEMENT( CLC_COMPACTUPDATES ),
 	ENUM_ELEMENT( CLC_CONFIRMUPDATE ),
+	ENUM_ELEMENT( CLC_COMPACTCOMMANDS ),
 }
 END_ENUM( CLC_SRP )
 

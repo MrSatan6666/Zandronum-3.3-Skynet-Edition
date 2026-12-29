@@ -85,6 +85,7 @@
 #include "m_cheat.h"
 #include "cl_main.h"
 #include "network/playerupdates.h"
+#include "network/compactcommands.h"
 #include "p_effect.h"
 #include "p_lnspec.h"
 #include "possession.h"
@@ -308,6 +309,7 @@ CUSTOM_CVAR( Int, cl_backupcommands, 0, CVAR_ARCHIVE )
 // Game commands.
 static	void	client_SetGameMode( BYTESTREAM_s *pByteStream );
 static	void	client_SetGameSkill( BYTESTREAM_s *pByteStream );
+static	void	client_RequestFeatures( void );
 static	void	client_PlayerUpdates( BYTESTREAM_s *pByteStream );
 static	void	client_ResetPlayerUpdates( void );
 static	void	client_ConfirmPlayerUpdate( void );
@@ -1146,6 +1148,38 @@ void CLIENT_RequestSnapshot( void )
 }
 
 //*****************************************************************************
+// Turns a packet with compact commands into a normal one. This depends on all earlier ones, so it must be done exactly
+// once for each packet, in the right order.
+static CompactCommands	*g_pCompactCommands = NULL;
+
+static void client_ReadCompactCommands( NETBUFFER_s *pBuffer )
+{
+	static BYTE		commands[MAX_UDP_PACKET * 2];
+	const BYTE		type = pBuffer->pbData[0];
+
+	if ( type == SVC_FIRSTCOMPACTCOMMANDS )
+	{
+		if ( g_pCompactCommands == NULL )
+			g_pCompactCommands = new CompactCommands;
+		else
+			g_pCompactCommands->Reset( );
+	}
+
+	const int size = g_pCompactCommands ? g_pCompactCommands->ReadPacket( pBuffer->pbData + 1, pBuffer->ulCurrentSize - 1, commands, sizeof( commands )) : -1;
+	if (( size < 0 ) || ( static_cast<ULONG>( size ) > pBuffer->ulMaxSize ))
+	{
+		CLIENT_QuitNetworkGame( "Received an invalid packet from the server.\n" );
+		pBuffer->ByteStream.pbStreamEnd = pBuffer->ByteStream.pbStream;
+		return;
+	}
+
+	memcpy( pBuffer->pbData, commands, size );
+	pBuffer->ulCurrentSize = size;
+	pBuffer->ByteStream.pbStream = pBuffer->pbData;
+	pBuffer->ByteStream.pbStreamEnd = pBuffer->pbData + size;
+}
+
+//*****************************************************************************
 //
 bool CLIENT_GetNextPacket( void )
 {
@@ -1163,6 +1197,12 @@ bool CLIENT_GetNextPacket( void )
 			NETWORK_GetNetworkMessageBuffer( )->ByteStream.pbStream = NETWORK_GetNetworkMessageBuffer( )->pbData;
 			NETWORK_GetNetworkMessageBuffer( )->ByteStream.pbStreamEnd = NETWORK_GetNetworkMessageBuffer( )->ByteStream.pbStream + g_lPacketSize[ulIdx];
 
+			if (( g_lPacketSize[ulIdx] > 0 ) &&
+				(( NETWORK_GetNetworkMessageBuffer( )->pbData[0] == SVC_COMPACTCOMMANDS ) || ( NETWORK_GetNetworkMessageBuffer( )->pbData[0] == SVC_FIRSTCOMPACTCOMMANDS )))
+			{
+				client_ReadCompactCommands( NETWORK_GetNetworkMessageBuffer( ));
+			}
+
 			return ( true );
 		}
 	}
@@ -1175,6 +1215,26 @@ bool CLIENT_GetNextPacket( void )
 // The unreliable commands of the current packet if it also has reliable ones.
 static BYTE		g_UnreliableCommands[MAX_UDP_PACKET];
 static LONG		g_lUnreliableCommandsSize = 0;
+
+//*****************************************************************************
+// Tells the server which of the things that it offers this client knows. The packet with this can get lost, so it's
+// repeated a few times.
+static LONG		g_lServerFeatures = 0;
+static LONG		g_lFeatureRequests = 0;
+
+static void client_RequestFeatures( void )
+{
+	if ( g_lFeatureRequests <= 0 )
+		return;
+
+	g_lFeatureRequests--;
+	if ( g_lServerFeatures & ZACOMPATF_SERVER_SYNCS_JUMPS )
+		CLIENTCOMMANDS_SyncJumps( );
+	if ( g_lServerFeatures & ZACOMPATF_SERVER_COMPACT_UPDATES )
+		CLIENTCOMMANDS_CompactUpdates( );
+	if ( g_lServerFeatures & ZACOMPATF_SERVER_COMPACT_COMMANDS )
+		CLIENTCOMMANDS_CompactCommands( );
+}
 
 //*****************************************************************************
 //
@@ -2762,6 +2822,9 @@ void CLIENT_SendCmd( void )
 	{
 		return;
 	}
+
+	if (( gametic % TICRATE ) == 0 )
+		client_RequestFeatures( );
 
 	// If we're at intermission, and toggling our "ready to go" status, tell the server.
 	if ( gamestate == GS_INTERMISSION )
@@ -6438,6 +6501,7 @@ static void client_SetGameDMFlags( BYTESTREAM_s *pByteStream )
 
 	// [BB] ... and zacompatflags.
 	Value.Int = pByteStream->ReadLong();
+	const LONG features = Value.Int & ( ZACOMPATF_SERVER_SYNCS_JUMPS | ZACOMPATF_SERVER_COMPACT_UPDATES | ZACOMPATF_SERVER_COMPACT_COMMANDS );
 	P_SetServerSyncsJumps( !!( Value.Int & ZACOMPATF_SERVER_SYNCS_JUMPS ));
 	Value.Int &= ~ZACOMPATF_SERVER_SYNCS_JUMPS;
 	if ( Value.Int & ZACOMPATF_SERVER_COMPACT_UPDATES )
@@ -6445,9 +6509,11 @@ static void client_SetGameDMFlags( BYTESTREAM_s *pByteStream )
 		// This comes again whenever the server changes a flag.
 		if ( CLIENT_GetConnectionState( ) != CTS_ACTIVE )
 			client_ResetPlayerUpdates( );
-		CLIENTCOMMANDS_CompactUpdates( );
 	}
-	Value.Int &= ~ZACOMPATF_SERVER_COMPACT_UPDATES;
+	g_lServerFeatures = features;
+	g_lFeatureRequests = 10;
+	client_RequestFeatures( );
+	Value.Int &= ~( ZACOMPATF_SERVER_COMPACT_UPDATES | ZACOMPATF_SERVER_COMPACT_COMMANDS );
 	zacompatflags.ForceSet( Value, CVAR_Int );
 
 	// [BB] ... and zadmflags.

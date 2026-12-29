@@ -3167,6 +3167,11 @@ void SERVERCOMMANDS_SetGameSkill( ULONG ulPlayerExtra, ServerCommandFlags flags 
 }
 
 //*****************************************************************************
+// Big fights only need less than half as much traffic with this. But the server has to do more for each client: in the
+// worst case that's a few percent of a CPU core. Clients that are already connected aren't affected when it's changed.
+CVAR( Bool, sv_compactcommands, true, CVAR_ARCHIVE|CVAR_NOSETBYACS )
+
+//*****************************************************************************
 //
 void SERVERCOMMANDS_SetGameDMFlags( ULONG ulPlayerExtra, ServerCommandFlags flags )
 {
@@ -3175,7 +3180,7 @@ void SERVERCOMMANDS_SetGameDMFlags( ULONG ulPlayerExtra, ServerCommandFlags flag
 	command.addLong ( dmflags2 );
 	command.addLong ( compatflags );
 	command.addLong ( compatflags2 );
-	command.addLong ( zacompatflags | ZACOMPATF_SERVER_SYNCS_JUMPS | ZACOMPATF_SERVER_COMPACT_UPDATES );
+	command.addLong ( zacompatflags | ZACOMPATF_SERVER_SYNCS_JUMPS | ZACOMPATF_SERVER_COMPACT_UPDATES | ( sv_compactcommands ? ZACOMPATF_SERVER_COMPACT_COMMANDS : 0 ));
 	command.addLong ( zadmflags );
 	command.addLong ( sv_forbidvoteflags );
 	command.sendCommandToClients( ulPlayerExtra, flags );

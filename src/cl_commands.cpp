@@ -884,6 +884,16 @@ void CLIENTCOMMANDS_CompactUpdates( void )
 }
 
 //*****************************************************************************
+// Tells the server that this version knows compact commands (see network/compactcommands.h).
+void CLIENTCOMMANDS_CompactCommands( void )
+{
+	if ( CLIENTDEMO_IsPlaying( ))
+		return;
+
+	CLIENT_GetLocalBuffer( )->ByteStream.WriteByte( CLC_COMPACTCOMMANDS );
+}
+
+//*****************************************************************************
 // The server can use this update as the base for the next ones.
 void CLIENTCOMMANDS_ConfirmUpdate( int tic )
 {

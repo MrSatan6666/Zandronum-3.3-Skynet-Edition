@@ -114,6 +114,7 @@ void	CLIENTCOMMANDS_KillCheat( const char* what );
 void	CLIENTCOMMANDS_SpecialCheat( int special, const TArray<int>& args );
 void	CLIENTCOMMANDS_SyncJumps( void );
 void	CLIENTCOMMANDS_CompactUpdates( void );
+void	CLIENTCOMMANDS_CompactCommands( void );
 void	CLIENTCOMMANDS_ConfirmUpdate( int tic );
 void	CLIENTCOMMANDS_SetWantHideInfo( const int info, const bool value );
 void	CLIENTCOMMANDS_SetVideoResolution();

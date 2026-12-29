@@ -80,6 +80,7 @@
 #include "g_game.h"
 #include "p_local.h"
 #include "sv_main.h"
+#include "network/compactcommands.h"
 #include "sv_ban.h"
 #include "i_system.h"
 #include "c_console.h"
@@ -950,6 +951,103 @@ void SERVER_Tick( void )
 
 //*****************************************************************************
 //*****************************************************************************
+// [Compact commands] Clients that know SVC_COMPACTCOMMANDS have one of these, and the sizes of all commands
+// in the PacketBuffer.
+static CompactCommands	*g_CompactCommands[MAXPLAYERS];
+static bool				g_FirstCompactCommands[MAXPLAYERS];
+static TArray<WORD>		g_ReliableCommandSizes[MAXPLAYERS];
+
+//*****************************************************************************
+//
+static void server_SetCompactCommands( ULONG ulClient, bool on )
+{
+	if ( on && g_CompactCommands[ulClient] )
+		return;
+
+	delete g_CompactCommands[ulClient];
+	g_CompactCommands[ulClient] = on ? new CompactCommands : NULL;
+	g_FirstCompactCommands[ulClient] = true;
+	g_ReliableCommandSizes[ulClient].Clear( );
+}
+
+//*****************************************************************************
+//
+void SERVER_ReliableCommandAdded( ULONG ulClient, ULONG ulSize )
+{
+	if ( g_CompactCommands[ulClient] )
+		g_ReliableCommandSizes[ulClient].Push( static_cast<WORD>( ulSize ));
+}
+
+//*****************************************************************************
+// Compact commands are split into packets when they are encoded, so there's room for more of them.
+ULONG SERVER_GetMaxBufferSize( ULONG ulClient, bool bReliable )
+{
+	if ( bReliable && g_CompactCommands[ulClient] )
+		return MAX_UDP_PACKET - 64;
+
+	return SERVER_GetMaxPacketSize( );
+}
+
+//*****************************************************************************
+// Sends everything in the PacketBuffer. Returns true if the unreliable commands were in the last packet.
+static bool server_SendCompactCommands( ULONG ulClient, const NETBUFFER_s *pUnreliable )
+{
+	CLIENT_s *pClient = SERVER_GetClient( ulClient );
+	CompactCommands &compact = *g_CompactCommands[ulClient];
+	TArray<WORD> &sizes = g_ReliableCommandSizes[ulClient];
+	const BYTE *data = pClient->PacketBuffer.pbData;
+	const int maxSize = static_cast<int>( SERVER_GetMaxPacketSize( ));
+	const int total = pClient->PacketBuffer.CalcSize( );
+	int known = 0;
+
+	for ( unsigned int i = 0; i < sizes.Size( ); i++ )
+		known += sizes[i];
+
+	// Something was put there in another way (or removed). This only happens while connecting.
+	if ( known != total )
+	{
+		sizes.Clear( );
+		sizes.Push( static_cast<WORD>( total ));
+	}
+
+	NETBUFFER_s packet;
+	bool sent = false;
+	packet.Init( MAX_UDP_PACKET, BUFFERTYPE_WRITE );
+	for ( unsigned int i = 0; i < sizes.Size( ); )
+	{
+		packet.Clear( );
+		if (( known != total ) || ( sizes[i] > CompactCommands::MAX_COMMAND_SIZE ))
+		{
+			packet.ByteStream.WriteBuffer( data, sizes[i] );
+			data += sizes[i++];
+		}
+		else
+		{
+			compact.StartPacket( );
+			do
+			{
+				compact.AddCommand( data, sizes[i] );
+				data += sizes[i++];
+			} while (( i < sizes.Size( )) && ( sizes[i] <= CompactCommands::MAX_COMMAND_SIZE ) && ( compact.GetPacketSize( ) + sizes[i] + 16 < maxSize ));
+
+			const std::vector<BYTE> &encoded = compact.FinishPacket( );
+			packet.ByteStream.WriteByte( g_FirstCompactCommands[ulClient] ? SVC_FIRSTCOMPACTCOMMANDS : SVC_COMPACTCOMMANDS );
+			if ( encoded.size( ) > 0 )
+				packet.ByteStream.WriteBuffer( &encoded[0], static_cast<int>( encoded.size( )));
+			g_FirstCompactCommands[ulClient] = false;
+		}
+
+		const bool together = pUnreliable && ( i == sizes.Size( )) && ( pUnreliable->CalcSize( ) > 0 ) && ( packet.CalcSize( ) + pUnreliable->CalcSize( ) + 8 < maxSize );
+		sent = pClient->SavedPackets.ScheduleUnsentPacket( packet, together ? pUnreliable : NULL );
+	}
+	packet.Free( );
+
+	pClient->PacketBuffer.Clear( );
+	sizes.Clear( );
+	return sent;
+}
+
+//*****************************************************************************
 //
 void SERVER_SendOutPackets( void )
 {
@@ -961,7 +1059,15 @@ void SERVER_SendOutPackets( void )
 			continue;
 
 		// Each packet has 28 bytes that don't appear anywhere here, so it's better to send only one.
-		if ( g_aClients[ulIdx].bCompactUpdates && ( g_aClients[ulIdx].State >= CLS_CONNECTED ) &&
+		if ( g_CompactCommands[ulIdx] )
+		{
+			if (( g_aClients[ulIdx].PacketBuffer.CalcSize() > 0 ) &&
+				server_SendCompactCommands( ulIdx, g_aClients[ulIdx].bCompactUpdates ? &g_aClients[ulIdx].UnreliablePacketBuffer : NULL ))
+			{
+				g_aClients[ulIdx].UnreliablePacketBuffer.Clear();
+			}
+		}
+		else if ( g_aClients[ulIdx].bCompactUpdates && ( g_aClients[ulIdx].State >= CLS_CONNECTED ) &&
 			( g_aClients[ulIdx].PacketBuffer.CalcSize() > 0 ) && ( g_aClients[ulIdx].UnreliablePacketBuffer.CalcSize() > 0 ) &&
 			( g_aClients[ulIdx].PacketBuffer.CalcSize() + g_aClients[ulIdx].UnreliablePacketBuffer.CalcSize() + 8 < static_cast<LONG>( SERVER_GetMaxPacketSize( ))))
 		{
@@ -992,6 +1098,12 @@ void SERVER_SendClientPacket( ULONG ulClient, bool bReliable )
 
 	if ( bReliable )
 	{
+		if ( g_CompactCommands[ulClient] )
+		{
+			server_SendCompactCommands( ulClient, NULL );
+			return;
+		}
+
 		pClient->SavedPackets.ScheduleUnsentPacket( pClient->PacketBuffer );
 		pClient->PacketBuffer.Clear();
 		return;
@@ -1037,7 +1149,7 @@ void SERVER_CheckClientBuffer( ULONG ulClient, ULONG ulSize, bool bReliable )
 	// Make sure we have enough room for the upcoming message. If not, send
 	// out the current buffer and clear the packet.
 	pBuffer->ulCurrentSize = pBuffer->ByteStream.pbStream - pBuffer->pbData;
-	if (( pBuffer->ulCurrentSize + ( ulSize + 5 )) >= SERVER_GetMaxPacketSize( ))
+	if (( pBuffer->ulCurrentSize + ( ulSize + 5 )) >= SERVER_GetMaxBufferSize( ulClient, bReliable ))
 	{
 		if ( debugfile )
 			fprintf( debugfile, "Launching premature packet: %d\n", bReliable );
@@ -2188,6 +2300,7 @@ void SERVER_SetupNewConnection( BYTESTREAM_s *pByteStream, bool bNewPlayer )
 	g_aClients[lClient].bSuspicious = false;
 	g_aClients[lClient].bSyncsJumps = false;
 	g_aClients[lClient].bCompactUpdates = false;
+	server_SetCompactCommands( lClient, false );
 	SERVERCOMMANDS_ResetPlayerUpdates( lClient );
 	P_ResetWeaponSync( &players[lClient] );
 	g_aClients[lClient].ulNumConsistencyWarnings = 0;
@@ -5498,6 +5611,11 @@ bool SERVER_ProcessCommand( LONG lCommand, BYTESTREAM_s *pByteStream )
 	case CLC_COMPACTUPDATES:
 
 		g_aClients[g_lCurrentClient].bCompactUpdates = true;
+		return ( false );
+
+	case CLC_COMPACTCOMMANDS:
+
+		server_SetCompactCommands( g_lCurrentClient, true );
 		return ( false );
 
 	case CLC_CONFIRMUPDATE:
