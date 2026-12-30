@@ -255,6 +255,8 @@ void P_LineOpening (FLineOpening &open, AActor *actor, const line_t *linedef,
 //
 //==========================================================================
 
+unsigned int P_ThingListChanges;
+
 void AActor::UnlinkFromWorld ()
 {
 	sector_list = NULL;
@@ -265,6 +267,7 @@ void AActor::UnlinkFromWorld ()
 
 		// killough 8/11/98: simpler scheme using pointers-to-pointers for prev
 		// pointers, allows head node pointers to be treated like everything else
+		P_ThingListChanges++;
 		AActor **prev = sprev;
 		AActor  *next = snext;
 
@@ -367,6 +370,7 @@ void AActor::LinkToWorld (sector_t *sec, bool touchesNoLines)
 		// killough 8/11/98: simpler scheme using pointer-to-pointer prev
 		// pointers, allows head nodes to be treated like everything else
 
+		P_ThingListChanges++;
 		AActor **link = &sec->thinglist;
 		AActor *next = *link;
 		if ((snext = next))

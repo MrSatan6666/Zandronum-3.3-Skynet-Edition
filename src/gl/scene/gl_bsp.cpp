@@ -1817,10 +1817,16 @@ struct FThingJob
 
 static inline void PrefetchThing(const AActor *thing)
 {
-	// what GLSprite::Process reads
+	// what GLSprite::IsThingOutOfView reads
 	PREFETCH_MEMORY(&thing->x);
 	PREFETCH_MEMORY(&thing->PrevX);
 	PREFETCH_MEMORY(&thing->renderflags);
+}
+
+static inline void PrefetchVisibleThing(const AActor *thing)
+{
+	// what GLSprite::Process reads if it's not far out of the view
+	if (GLRenderer->DistanceOutOfView(FIXED2FLOAT(thing->x), FIXED2FLOAT(thing->y), FIXED2FLOAT(thing->z)) > 128.f) return;
 	PREFETCH_MEMORY(&thing->subsector);
 	PREFETCH_MEMORY(&thing->velx);
 	PREFETCH_MEMORY(&thing->flags);
@@ -1858,7 +1864,8 @@ static void MakeThingChunk(const FThingJob &job, unsigned c)
 		const unsigned last = MIN(first + THINGCHUNK, job.numthings);
 		for (unsigned i = first; i < last; i++)
 		{
-			if (i + 4 < last) PrefetchThing(job.things[i + 4]);
+			if (i + 8 < last) PrefetchThing(job.things[i + 8]);
+			if (i + 4 < last) PrefetchVisibleThing(job.things[i + 4]);
 			GLRenderer->ProcessSprite(job.things[i], job.front);
 		}
 		chunk.count = sink->mSprites.Size() - chunk.start;
@@ -1914,6 +1921,7 @@ static TArray<AActor *> &ListThings(sector_t *sec)
 	{
 		sector_t *sec;
 		int current;
+		unsigned int changes;		// P_ThingListChanges when this was made
 		TArray<AActor *> things[2];
 	};
 	enum { NUMLISTS = 8, AHEAD = 32 };
@@ -1925,6 +1933,12 @@ static TArray<AActor *> &ListThings(sector_t *sec)
 		list.sec = sec;
 		list.things[list.current].Clear();
 	}
+	// Without a tic since the last time, it's still the same.
+	else if (list.changes == P_ThingListChanges && list.things[list.current].Size() > 0)
+	{
+		return list.things[list.current];
+	}
+	list.changes = P_ThingListChanges;
 	const TArray<AActor *> &last = list.things[list.current];
 	list.current ^= 1;
 	TArray<AActor *> &things = list.things[list.current];

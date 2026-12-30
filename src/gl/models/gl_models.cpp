@@ -627,6 +627,11 @@ void gl_InitModels()
 //===========================================================================
 EXTERN_CVAR (Bool, r_drawvoxels)
 
+bool gl_HasModels()
+{
+	return gl_use_models && SpriteModelFrames.Size() > 0;
+}
+
 FSpriteModelFrame * gl_FindModelFrame(const PClass * ti, int sprite, int frame, bool dropped)
 {
 	// [BB] The user doesn't want to use models, so just pretend that there is no model for this frame.

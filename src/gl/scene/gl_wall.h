@@ -346,6 +346,7 @@ public:
 	bool AllowColorBlending() const;
 	int PremultipliedTextureMode() const;
 	void PutSprite(bool translucent);
+	static bool IsThingOutOfView(const AActor *thing);
 	void Process(AActor* thing,sector_t * sector);
 	void ProcessParticle (particle_t *particle, sector_t *sector);//, int shade, int fakeside)
 	void SetThingColor(PalEntry);

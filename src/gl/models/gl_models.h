@@ -352,6 +352,7 @@ struct FSpriteModelFrame
 
 class GLSprite;
 
+bool gl_HasModels();	// false if there's no model or voxel for anything
 FSpriteModelFrame * gl_FindModelFrame(const PClass * ti, int sprite, int frame, bool dropped);
 
 void gl_RenderModel(GLSprite * spr, int cm);

@@ -593,6 +593,36 @@ void GLSprite::SetSpriteColor(sector_t *sector, fixed_t center_y)
 //
 //==========================================================================
 
+// In a big open sector most things can be outside of the view. This finds out about nearly all of
+// them with only a part of what Process does, and without reading as much of the thing's memory.
+// Process checks the remaining ones when it knows the exact size.
+bool GLSprite::IsThingOutOfView(const AActor *thing)
+{
+	if (thing->player != NULL || (thing->flags2 & MF2_FLOATBOB) || thing->sprite == 0 || gl_HasModels()) return false;
+
+	const fixed_t ticFracToUse = C_ShouldForceInterpolation() ? FRACUNIT : r_TicFrac;
+	const fixed_t thingx = thing->PrevX + FixedMul (ticFracToUse, thing->x - thing->PrevX);
+	const fixed_t thingy = thing->PrevY + FixedMul (ticFracToUse, thing->y - thing->PrevY);
+	const fixed_t thingz = thing->PrevZ + FixedMul (ticFracToUse, thing->z - thing->PrevZ);
+	const float dist = GLRenderer->DistanceOutOfView(FIXED2FLOAT(thingx), FIXED2FLOAT(thingy), FIXED2FLOAT(thingz - thing->floorclip));
+	if (dist <= 1.f) return false;
+
+	const FTextureID patch = gl_GetSpriteFrame(thing->sprite, thing->frame, -1, R_PointToAngle(thingx, thingy) - thing->angle, NULL);
+	if (!patch.isValid()) return false;
+	const FMaterial *tex = FMaterial::ValidateTexture(patch, false);
+	if (tex == NULL) return false;
+
+	// How far the image can reach from the thing's position, no matter how it's turned.
+	FloatRect r;
+	tex->GetRect(&r, (gl.flags & RFL_NPOT_TEXTURE) ? GLUSE_SPRITE : GLUSE_PATCH);
+	const float cx = MAX(fabsf(r.left), fabsf(r.left + r.width)), cy = r.top + r.height * 0.5f;
+	const float radius = sqrtf(cx*cx + cy*cy) + sqrtf(r.width*r.width + r.height*r.height) * 0.5f;
+	const float scale = FIXED2FLOAT(MAX(abs(thing->scaleX), abs(thing->scaleY)));
+	// gl_spriteclip can move it up or down by less than twice the threshold.
+	const float clip = gl_spriteclip > 0 ? fabsf((float)gl_sclipthreshold) * 2.f : 0.f;
+	return dist > radius * scale * 1.01f + clip + 1.f;
+}
+
 void GLSprite::Process(AActor* thing,sector_t * sector)
 {
 	sector_t rs;
@@ -601,7 +631,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (thing==GLRenderer->mViewActor) return;
 
 	// Don't waste time projecting sprites that are definitely not visible.
-	if (thing == NULL || thing->sprite == 0 || !thing->IsVisibleToPlayer())
+	if (thing == NULL || thing->sprite == 0 || IsThingOutOfView(thing) || !thing->IsVisibleToPlayer())
 	{
 		return;
 	}
@@ -847,6 +877,14 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 		x2=x-viewvecY*rightfac;
 		y1=y+viewvecX*leftfac;
 		y2=y+viewvecX*rightfac;		
+
+		// In a big open sector most things can be outside of the view. This is a sphere because
+		// the sprite may still be turned around its center.
+		const float sx = x2 - x1, sy = y2 - y1, sz = z2 - z1;
+		if (GLRenderer->IsOutOfView((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, (z1 + z2) * 0.5f, sqrtf(sx*sx + sy*sy + sz*sz) * 0.5f))
+		{
+			return;
+		}
 	}
 	else 
 	{

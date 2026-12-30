@@ -1088,6 +1088,7 @@ public:
 	FTextureID		picnum;				// Draw this instead of sprite if valid
 	unsigned		EffectSlot;			// place in the list of actors that may have effects + 1 (see P_TrackEffects)
 	fixed_t			alpha;
+	fixed_t			floorclip;		// value to use for floor clipping
 	DWORD			fillcolor;			// Color to draw when STYLE_Shaded
 	DWORD Translation;
 
@@ -1147,7 +1148,6 @@ public:
 	FNameNoInit		Species;		// For monster families
 	TObjPtr<AActor>	tracer;			// Thing being chased/attacked for tracers
 	TObjPtr<AActor>	master;			// Thing which spawned this one (prevents mutual attacks)
-	fixed_t			floorclip;		// value to use for floor clipping
 	int				tid;			// thing identifier
 	int				special;		// special
 	int				args[5];		// special arguments

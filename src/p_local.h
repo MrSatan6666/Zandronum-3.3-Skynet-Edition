@@ -323,6 +323,9 @@ public:
 	void Reset() { StartBlock(minx, miny); }
 };
 
+// This is different each time when a sector's list of things has changed.
+extern unsigned int P_ThingListChanges;
+
 class FBlockThingsIterator
 {
 	int minx, maxx;
