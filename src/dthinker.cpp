@@ -581,7 +581,7 @@ void DThinker::RunThinkers ()
 	for (i = STAT_FIRST_THINKING; i <= MAX_STATNUM; ++i)
 	{
 #ifndef NO_GL
-		if (i == STAT_DLIGHT && !ThinkProfiling && Thinkers[i].GetHead () != NULL)
+		if (i == STAT_DLIGHT && Thinkers[i].GetHead () != NULL)
 		{
 			TickLights (&Thinkers[i]);
 			continue;
@@ -721,9 +721,13 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 			node->ObjectFlags &= ~OF_JustSpawned;
 			if (ThinkProfiling)
 			{
-				const long long start = ThinkProfileTime ();
-				GC::CheckGCInTic();
-				ThinkProfileGC += (ThinkProfileTime () - start) * 1e-6;
+				// Reading the clock isn't free, so only do it if there's something to measure.
+				if (GC::NeedStepInTic())
+				{
+					const long long start = ThinkProfileTime ();
+					GC::CheckGCInTic();
+					ThinkProfileGC += (ThinkProfileTime () - start) * 1e-6;
+				}
 				ThinkProfileThinkers++;
 			}
 			else GC::CheckGCInTic();
@@ -775,6 +779,9 @@ void DThinker::TickLights (FThinkerList *list)
 	}
 
 	const unsigned int count = lights.Size ();
+	if (count == 0) return;
+	// They're measured as a whole. Doing that for each would take longer than ticking them.
+	const long long start = ThinkProfiling ? ThinkProfileTime () : 0;
 	for (unsigned int i = 0; i < count; i++)
 	{
 		if (i + LOOKAHEAD_LIGHT < count) static_cast<ADynamicLight *> (lights[i + LOOKAHEAD_LIGHT])->PrefetchLight ();
@@ -789,6 +796,13 @@ void DThinker::TickLights (FThinkerList *list)
 			node->ObjectFlags &= ~OF_JustSpawned;
 			GC::CheckGCInTic ();
 		}
+	}
+	if (ThinkProfiling)
+	{
+		FThinkCost &cost = ThinkCosts[FThinkProfile::THING][RUNTIME_CLASS (ADynamicLight)];
+		cost.Time += ThinkProfileTime () - start;
+		cost.Count += count;
+		ThinkProfileThinkers += count;
 	}
 }
 #endif

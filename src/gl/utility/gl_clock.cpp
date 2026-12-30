@@ -24,6 +24,7 @@ glcycle_t RenderWall,SetupWall,ClipWall,SplitWall;
 glcycle_t RenderFlat,SetupFlat;
 glcycle_t RenderSprite,SetupSprite;
 glcycle_t SpriteSort, SpriteLight, SpriteMake, SpriteOrder, SpriteSingle, SpriteFlush, SpriteSpace, SpriteCopy, SpriteCall;
+glcycle_t LightLinking;	// which surfaces the lights that moved reach now
 int sprite_runs, sprite_singles;
 glcycle_t All, Finish, PortalAll, Bsp;
 glcycle_t ProcessAll;
@@ -141,6 +142,7 @@ void ResetProfilingData()
 	SetupSprite.Reset();
 	SpriteSort.Reset();
 	SpriteLight.Reset();
+	LightLinking.Reset();
 	SpriteMake.Reset();
 	SpriteOrder.Reset();
 	SpriteSingle.Reset();
@@ -179,14 +181,14 @@ static void AppendRenderTimes(FString &str)
 		"S render parts: Lights=%2.3f, Make=%2.3f, Order=%2.3f, Single=%2.3f, Flush=%2.3f, Space=%2.3f, Copy=%2.3f, Call=%2.3f (Sort=%2.3f)\n"
 		"S: %d sprites, %d big draws, %d drawn alone, %d draw calls in all, %d image sheets of %d\n"
 		"Map: %d walls, %d flats, areas out of view: %d, hidden: %d, in part: %d, tested: %d%s, missing textures=%2.3f\n"
-		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Finish=%2.3f\n",
+		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Moved lights=%2.3f, Finish=%2.3f\n",
 	RenderWall.TimeMS(), SplitWall.TimeMS(), setupwall, clipwall, RenderFlat.TimeMS(), SetupFlat.TimeMS(),
 	RenderSprite.TimeMS(), SetupSprite.TimeMS(),
 	SpriteLight.TimeMS(), SpriteMake.TimeMS(), SpriteOrder.TimeMS(), SpriteSingle.TimeMS(), SpriteFlush.TimeMS(), SpriteSpace.TimeMS(), SpriteCopy.TimeMS(), SpriteCall.TimeMS(), SpriteSort.TimeMS(),
 	rendered_sprites, sprite_runs, sprite_singles, batch_drawcalls, gl_SpriteAtlas.NumPages(), gl_SpriteAtlas.PageSize(),
 	rendered_lines, rendered_flats, out, hidden, part, tested, late ? " (late)" : "", gl_MissingTexturesMS(),
 	All.TimeMS() + Finish.TimeMS(), RenderAll.TimeMS(),
-	ProcessAll.TimeMS(), bsp, PortalAll.TimeMS(), Finish.TimeMS());
+	ProcessAll.TimeMS(), bsp, PortalAll.TimeMS(), LightLinking.TimeMS(), Finish.TimeMS());
 }
 
 static void AppendRenderStats(FString &out)

@@ -124,6 +124,7 @@ extern glcycle_t RenderFlat,SetupFlat;
 extern glcycle_t RenderSprite,SetupSprite;
 // The parts of drawing sorted sprites
 extern glcycle_t SpriteSort, SpriteLight, SpriteMake, SpriteOrder, SpriteSingle, SpriteFlush, SpriteSpace, SpriteCopy, SpriteCall;
+extern glcycle_t LightLinking;
 extern int sprite_runs, sprite_singles;
 extern glcycle_t All, Finish, PortalAll, Bsp;
 extern glcycle_t ProcessAll;

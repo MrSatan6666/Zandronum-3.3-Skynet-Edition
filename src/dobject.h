@@ -312,9 +312,13 @@ namespace GC
 
 	// The same as CheckGC for thinkers. When a lot is spawned at once, this leaves
 	// some of the work for the next tics, so that no single one takes that much longer.
+	static inline bool NeedStepInTic()
+	{
+		return AllocBytes >= Threshold && TicWork > 0;
+	}
 	static inline void CheckGCInTic()
 	{
-		if (AllocBytes >= Threshold && TicWork > 0)
+		if (NeedStepInTic())
 			Step();
 	}
 
