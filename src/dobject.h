@@ -304,6 +304,20 @@ namespace GC
 			Step();
 	}
 
+	// How many objects thinkers may still look at this tic.
+	extern int TicWork;
+
+	// Must be called before the thinkers of a tic run.
+	void StartTic();
+
+	// The same as CheckGC for thinkers. When a lot is spawned at once, this leaves
+	// some of the work for the next tics, so that no single one takes that much longer.
+	static inline void CheckGCInTic()
+	{
+		if (AllocBytes >= Threshold && TicWork > 0)
+			Step();
+	}
+
 	// Forces a collection to start now.
 	static inline void StartCollection()
 	{

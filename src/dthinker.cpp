@@ -53,6 +53,9 @@
 #include <unordered_map>
 #include "p_acs.h"
 #include "thingdef/thingdef.h"
+#ifndef NO_GL
+#include "gl/dynlights/gl_dynlight.h"
+#endif
 
 
 static cycle_t ThinkCycles;
@@ -572,10 +575,18 @@ void DThinker::RunThinkers ()
 	ThinkCycles.Reset();
 
 	ThinkCycles.Clock();
+	GC::StartTic ();
 
 	// Tick every thinker left from last time
 	for (i = STAT_FIRST_THINKING; i <= MAX_STATNUM; ++i)
 	{
+#ifndef NO_GL
+		if (i == STAT_DLIGHT && !ThinkProfiling && Thinkers[i].GetHead () != NULL)
+		{
+			TickLights (&Thinkers[i]);
+			continue;
+		}
+#endif
 		TickThinkers (&Thinkers[i], NULL);
 	}
 
@@ -671,7 +682,7 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 		PrefetchThinkers (node, asleep);
 		if (asleep)
 		{
-			GC::CheckGC();
+			GC::CheckGCInTic();
 			node = NextToThink;
 			continue;
 		}
@@ -711,16 +722,76 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 			if (ThinkProfiling)
 			{
 				const long long start = ThinkProfileTime ();
-				GC::CheckGC();
+				GC::CheckGCInTic();
 				ThinkProfileGC += (ThinkProfileTime () - start) * 1e-6;
 				ThinkProfileThinkers++;
 			}
-			else GC::CheckGC();
+			else GC::CheckGCInTic();
 		}
 		node = NextToThink;
 	}
 	return count;
 }
+
+#ifndef NO_GL
+// The same as TickThinkers for the dynamic lights. There's one for each fireball, puff and so
+// on, which can be tens of thousands. Unlike other thinkers, one of them never removes or adds
+// another one, so it's known in advance which ones come next.
+void DThinker::TickLights (FThinkerList *list)
+{
+	enum { LOOKAHEAD_NODE = 32, LOOKAHEAD_LIGHT = 12, LOOKAHEAD_TARGET = 5, SEARCH = 16 };
+	static TArray<DThinker *> Lists[2];
+	static int This;
+
+	const TArray<DThinker *> &last = Lists[This];
+	This ^= 1;
+	TArray<DThinker *> &lights = Lists[This];
+	unsigned int lastpos = 0;
+
+	lights.Clear ();
+	for (DThinker *node = list->GetHead (); node != list->Sentinel; node = node->NextThinker)
+	{
+		// Most of them were there last tic, too, in the same order.
+		if (lastpos + LOOKAHEAD_NODE < last.Size ())
+		{
+			PREFETCH_MEMORY (&last[lastpos + LOOKAHEAD_NODE]->NextThinker);
+		}
+		for (unsigned int i = lastpos; i < last.Size () && i < lastpos + SEARCH; i++)
+		{
+			if (last[i] == node)
+			{
+				lastpos = i + 1;
+				break;
+			}
+		}
+		// Should there ever be something else in this list, leave all of it to TickThinkers.
+		if (!node->IsKindOf (RUNTIME_CLASS (ADynamicLight)))
+		{
+			lights.Clear ();
+			TickThinkers (list, NULL);
+			return;
+		}
+		lights.Push (node);
+	}
+
+	const unsigned int count = lights.Size ();
+	for (unsigned int i = 0; i < count; i++)
+	{
+		if (i + LOOKAHEAD_LIGHT < count) static_cast<ADynamicLight *> (lights[i + LOOKAHEAD_LIGHT])->PrefetchLight ();
+		if (i + LOOKAHEAD_TARGET < count) static_cast<ADynamicLight *> (lights[i + LOOKAHEAD_TARGET])->PrefetchTarget ();
+
+		DThinker *node = lights[i];
+		NextToThink = node->NextThinker;
+		if (node->ObjectFlags & OF_JustSpawned) node->PostBeginPlay ();
+		if (!(node->ObjectFlags & OF_EuthanizeMe))
+		{
+			node->Tick ();
+			node->ObjectFlags &= ~OF_JustSpawned;
+			GC::CheckGCInTic ();
+		}
+	}
+}
+#endif
 
 void DThinker::Tick ()
 {

@@ -87,6 +87,7 @@ private:
 	static void DestroyThinkersInList (FThinkerList &list);
 	static void DestroyMostThinkersInList (FThinkerList &list, int stat);
 	static int TickThinkers (FThinkerList *list, FThinkerList *dest);	// Returns: # of thinkers ticked
+	static void TickLights (FThinkerList *list);
 	static void SaveList(FArchive &arc, DThinker *node);
 	void Remove();
 

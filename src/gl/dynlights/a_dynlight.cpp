@@ -51,6 +51,8 @@
 #include "gl/dynlights/gl_dynlight.h"
 #include "gl/utility/gl_convert.h"
 #include "gl/utility/gl_templates.h"
+#include "r_data/colormaps.h"
+#include "prefetch.h"
 #include "r_utility.h"
 #include "po_man.h"
 #include "m_alloc.h"
@@ -424,6 +426,85 @@ void ADynamicLight::SetOffset(fixed_t x, fixed_t y, fixed_t z)
 	m_offY = y;
 	m_offZ = z;
 	UpdateLocation();
+}
+
+
+//==========================================================================
+//
+// Nearly all the time for ticking a light is spent on waiting for the memory
+// of the light and of its owner, see DThinker::TickLights.
+//
+//==========================================================================
+
+void ADynamicLight::PrefetchLight() const
+{
+	PREFETCH_MEMORY(&ObjectFlags);
+	PREFETCH_MEMORY(&x);
+	PREFETCH_MEMORY(&flags2);
+	PREFETCH_MEMORY(&PrevX);
+	PREFETCH_MEMORY(&Sector);
+	PREFETCH_MEMORY(&target);
+	PREFETCH_MEMORY(&m_linkedRadius);
+	PREFETCH_MEMORY(&m_intensity[1]);
+	PREFETCH_MEMORY(&owned);
+}
+
+void ADynamicLight::PrefetchTarget() const
+{
+	// It isn't read, so it doesn't matter if it has been destroyed.
+	const AActor *owner = *(AActor *const *)&target;
+	if (owner == NULL) return;
+	PREFETCH_MEMORY(&owner->ObjectFlags);
+	PREFETCH_MEMORY(&owner->x);
+	PREFETCH_MEMORY(&owner->flags);
+	PREFETCH_MEMORY(&owner->state);
+}
+
+
+//==========================================================================
+//
+// Does what Spawn does, as far as it matters for a light that takes its
+// position from its owner. It isn't linked into a sector, because nothing
+// looks for it there, and all that goes through the sector's actors would
+// have to skip it. It has no network ID, either.
+//
+//==========================================================================
+
+ADynamicLight *ADynamicLight::SpawnAttached(AActor *owner)
+{
+	ADynamicLight *light = static_cast<ADynamicLight *>(RUNTIME_CLASS(ADynamicLight)->CreateNew());
+
+	light->EffectSlot = 0;
+	light->ConversationRoot = -1;
+	light->Conversation = NULL;
+	light->x = light->PrevX = light->lastX = light->SpawnPoint[0] = owner->x;
+	light->y = light->PrevY = light->lastY = light->SpawnPoint[1] = owner->y;
+	light->z = light->PrevZ = light->lastZ = owner->z;
+	light->picnum.SetInvalid();
+	light->health = light->SpawnHealth();
+	light->flags |= MF_NOGRAVITY | MF_NOSECTOR;
+
+	FState *st = light->SpawnState;
+	light->state = light->InitialState = st;
+	light->tics = st->GetTics();
+	light->sprite = st->sprite;
+	light->frame = st->GetFrame();
+	light->renderflags = (light->renderflags & ~RF_FULLBRIGHT) | st->GetFullbright();
+
+	light->touching_sectorlist = NULL;
+	light->Sector = light->floorsector = light->ceilingsector = owner->Sector;
+	light->AActor::subsector = owner->subsector;
+	light->floorz = light->dropoffz = owner->floorz;
+	light->ceilingz = owner->ceilingz;
+	light->floorpic = owner->Sector->GetTexture(sector_t::floor);
+	light->ceilingpic = owner->Sector->GetTexture(sector_t::ceiling);
+	light->floorclip = 0;
+	light->NetID = 0;
+	light->FixedColormap = NOFIXEDCOLORMAP;
+	light->target = owner;
+	light->owned = true;
+	light->BeginPlay();
+	return light;
 }
 
 

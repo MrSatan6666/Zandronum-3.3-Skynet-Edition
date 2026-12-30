@@ -680,6 +680,32 @@ extern FBlockThings *blockthings;	// for each block, like blocklinks
 class FDecalBase;
 class AInventory;
 
+// User variables that were set by the map. Hardly any actor has them, so the
+// map is only created for those that do.
+class FSavedUserVars
+{
+	typedef TMap<PSymbolVariable *, int> FVars;
+	FVars *Vars;
+
+public:
+	FSavedUserVars () : Vars(NULL) {}
+	FSavedUserVars (const FSavedUserVars &other) : Vars(other.Vars != NULL ? new FVars (*other.Vars) : NULL) {}
+	~FSavedUserVars () { delete Vars; }
+	FSavedUserVars &operator= (const FSavedUserVars &other)
+	{
+		FVars *vars = other.Vars != NULL ? new FVars (*other.Vars) : NULL;
+		delete Vars;
+		Vars = vars;
+		return *this;
+	}
+	void Insert (PSymbolVariable *var, int value)
+	{
+		if (Vars == NULL) Vars = new FVars;
+		Vars->Insert (var, value);
+	}
+	int *CheckKey (PSymbolVariable *var) { return Vars != NULL ? Vars->CheckKey (var) : NULL; }
+};
+
 inline AActor *GetDefaultByName (const char *name)
 {
 	return (AActor *)(PClass::FindClass(name)->Defaults);
@@ -1015,6 +1041,8 @@ public:
 
 // These are the fields that TickQuickly reads. They're kept together, because with
 // thousands of actors most of the time is spent on waiting for their memory.
+// What follows is sorted by how often it is used, too: what moving, thinking and
+// drawing need comes first (see THINKER_PREFETCH), what few actors use comes last.
 	fixed_t			velx, vely, velz;	// velocity
 	angle_t			angle;
 	fixed_t			floorz, ceilingz;	// closest together of contacted secs
@@ -1046,6 +1074,10 @@ public:
 	bool InventoryIsQuiet () { return *(&Inventory) == QuietInventory || CheckQuietInventory (); }
 	bool CheckQuietInventory ();
 	BYTE			boomwaterlevel;	// splash information for non-swimmable water sectors
+	BYTE smokecounter;
+	BYTE FloatBobPhase;
+	BYTE FriendPlayer;				// [RH] Player # + 1 this friendly monster works for (so 0 is no player, 1 is player 0, etc)
+	WORD			BounceFlags;	// which bouncing type?
 
 	AActor			*snext, **sprev;	// links in sector (if needed)
 	int				sprite;				// used to find patch_t and flip value
@@ -1057,18 +1089,26 @@ public:
 	unsigned		EffectSlot;			// place in the list of actors that may have effects + 1 (see P_TrackEffects)
 	fixed_t			alpha;
 	DWORD			fillcolor;			// Color to draw when STYLE_Shaded
+	DWORD Translation;
 
 // interaction info
 	fixed_t			pitch;
 	angle_t			roll;	// This was fixed_t before, which is probably wrong
 	FBlockNode		*BlockNode;			// links in blocks (if needed)
+	struct msecnode_t	*touching_sectorlist;	// phares 3/14/98: a linked list of sectors where this object appears
+	line_t			*BlockingLine;	// Line that blocked the last move
 	subsector_t *		subsector;
+	FState *SpawnState;
 	fixed_t			dropoffz;		// killough 11/98: the lowest floor over all contacted Sectors.
 
 	FTextureID		floorpic;			// contacted sec floorpic
 	struct sector_t	*ceilingsector;
 	FTextureID		ceilingpic;			// contacted sec ceilingpic
 	fixed_t			projectilepassheight;	// height for clipping projectile movement against this actor
+	fixed_t			gravity;		// [GRB] Gravity factor
+	fixed_t Speed;
+	fixed_t FloatSpeed;
+	fixed_t MaxDropOffHeight, MaxStepHeight;
 	SDWORD			Damage;			// For missiles and monster railgun
 	int				projectileKickback;
 
@@ -1099,13 +1139,10 @@ public:
 									// player to freeze a bit after teleporting
 	SDWORD			threshold;		// if > 0, the target will be chased
 									// no matter what (even if shot)
-	TObjPtr<AActor>	LastLookActor;	// Actor last looked for (if TIDtoHate != 0)
-	fixed_t			SpawnPoint[3]; 	// For nightmare respawn
-	WORD			SpawnAngle;
-	int				StartHealth;
+	TArray<TObjPtr<AActor> >		dynamiclights;	// GZDoom
+	void *				lightassociations;	// GZDoom
 	BYTE			WeaveIndexXY;	// Separated from special2 because it's used by globally accessible functions.
 	BYTE			WeaveIndexZ;
-	int				skillrespawncount;
 	int				TIDtoHate;			// TID of things to hate (0 if none)
 	FNameNoInit		Species;		// For monster families
 	TObjPtr<AActor>	tracer;			// Thing being chased/attacked for tracers
@@ -1113,19 +1150,13 @@ public:
 	fixed_t			floorclip;		// value to use for floor clipping
 	int				tid;			// thing identifier
 	int				special;		// special
-	BYTE			SavedSpecial;	// [BC] Saved actor special for when a map gets reset.
 	int				args[5];		// special arguments
-	int				SavedArgs[5];	// [Dusk] More map reset stuff
-	int				SavedTID;		// [Dusk]
-
-	int		accuracy, stamina;		// [RH] Strife stats -- [XA] moved here for DECORATE/ACS access.
 
 	AActor			*inext, **iprev;// Links to other mobjs in same bucket
 	AActor			*tidnext, **tidprev;// The same for TIDIndex
 	TObjPtr<AActor> goal;			// Monster's goal if not chasing anything
 	BYTE			MinMissileChance;// [RH] If a random # is > than this, then missile attack.
 	SBYTE			LastLookPlayerNumber;// Player number last looked for (if TIDtoHate == 0)
-	WORD			BounceFlags;	// which bouncing type?
 	DWORD			SpawnFlags;		// Increased to DWORD because of Doom 64
 	fixed_t			meleerange;		// specifies how far a melee attack reaches.
 	fixed_t			meleethreshold;	// Distance below which a monster doesn't try to shoot missiles anynore
@@ -1135,7 +1166,6 @@ public:
 	fixed_t			bouncefactor;	// Strife's grenades use 50%, Hexen's Flechettes 70.
 	fixed_t			wallbouncefactor;	// The bounce factor for walls can be different.
 	int				bouncecount;	// Strife's grenades only bounce twice before exploding
-	fixed_t			gravity;		// [GRB] Gravity factor
 	int 			FastChaseStrafeCount;
 	fixed_t			pushfactor;
 	int				lastpush;
@@ -1145,7 +1175,16 @@ public:
 	FString *		Tag;			// Strife's tag name.
 	int				DesignatedTeam;	// Allow for friendly fire cacluations to be done on non-players.
 
-	line_t			*BlockingLine;	// Line that blocked the last move
+	TObjPtr<AActor>	LastLookActor;	// Actor last looked for (if TIDtoHate != 0)
+	fixed_t			SpawnPoint[3]; 	// For nightmare respawn
+	WORD			SpawnAngle;
+	int				StartHealth;
+	int				skillrespawncount;
+	BYTE			SavedSpecial;	// [BC] Saved actor special for when a map gets reset.
+	int				SavedArgs[5];	// [Dusk] More map reset stuff
+	int				SavedTID;		// [Dusk]
+
+	int		accuracy, stamina;		// [RH] Strife stats -- [XA] moved here for DECORATE/ACS access.
 
 	int PoisonDamage; // Damage received per tic from poison.
 	FNameNoInit PoisonDamageType; // Damage type dealt by poison.
@@ -1157,18 +1196,11 @@ public:
 	int PoisonPeriodReceived; // How often poison damage is applied. (Every X tics.)
 	TObjPtr<AActor> Poisoner; // Last source of received poison damage.
 
-	// a linked list of sectors where this object appears
-	struct msecnode_t	*touching_sectorlist;				// phares 3/14/98
-
 	DWORD			InventoryID;	// A unique ID to keep track of inventory items
 
 	//Added by MC:
 	SDWORD id;						// Player ID (for items, # in list.)
 
-	BYTE smokecounter;
-	BYTE FloatBobPhase;
-	BYTE FriendPlayer;				// [RH] Player # + 1 this friendly monster works for (so 0 is no player, 1 is player 0, etc)
-	DWORD Translation;
 
 	// [RH] Stuff that used to be part of an Actor Info
 	FSoundIDNoInit SeeSound;
@@ -1181,9 +1213,6 @@ public:
 	FSoundIDNoInit WallBounceSound;
 	FSoundIDNoInit CrushPainSound;
 
-	fixed_t Speed;
-	fixed_t FloatSpeed;
-	fixed_t MaxDropOffHeight, MaxStepHeight;
 	SDWORD Mass;
 	SWORD PainChance;
 	int PainThreshold;
@@ -1194,7 +1223,6 @@ public:
 	FNameNoInit PainType;
 	FNameNoInit DeathType;
 
-	FState *SpawnState;
 	FState *SeeState;
 	FState *MeleeState;
 	FState *MissileState;
@@ -1250,7 +1278,7 @@ public:
 	bool DelayedMoveExact;
 
 	// [BOF] Save more MapThing values for map resets.
-	TMap<PSymbolVariable *, int> savedUserVars;
+	FSavedUserVars savedUserVars;
 
 	fixed_t				SavedPitch, SavedRoll;
 
@@ -1351,8 +1379,6 @@ public:
 	bool HasSpecialDeathStates () const;
 
 	// begin of GZDoom specific additions
-	TArray<TObjPtr<AActor> >		dynamiclights;
-	void *				lightassociations;
 	bool				hasmodel;
 	// end of GZDoom specific additions
 
