@@ -122,7 +122,7 @@ bool NETWORK_ShouldActorNotBeSpawned ( const AActor *pSpawner, const PClass *pSp
 	else if ( ( NETWORK_GetState( ) == NETSTATE_SERVER ) && bSpawnOnClient )
 		return true;
 	else
-		return false;
+		return bSpawnOnClient && P_TooManyEffects ( pSpawnType );
 }
 
 //==========================================================================

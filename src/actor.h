@@ -1078,6 +1078,8 @@ public:
 	BYTE FloatBobPhase;
 	BYTE FriendPlayer;				// [RH] Player # + 1 this friendly monster works for (so 0 is no player, 1 is player 0, etc)
 	WORD			BounceFlags;	// which bouncing type?
+	bool			InOneSector;	// touching_sectorlist has nothing but Sector, so there's no need to look at it (see LinkToWorld)
+	bool			CountedEffect;	// see P_TooManyEffects
 
 	AActor			*snext, **sprev;	// links in sector (if needed)
 	int				sprite;				// used to find patch_t and flip value
@@ -1333,6 +1335,8 @@ public:
 			th.radius = radius;
 		}
 	}
+	// If it would still be in the same blocks there
+	bool StaysInBlocks (fixed_t newx, fixed_t newy) const;
 	void UnlinkFromWorld ();
 	void AdjustFloorClip ();
 	void SetOrigin (fixed_t x, fixed_t y, fixed_t z);

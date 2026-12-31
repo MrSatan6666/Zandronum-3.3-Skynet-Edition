@@ -299,6 +299,12 @@ struct polyblock_t;
 void P_InitBlockLineBoxes ();
 void P_FreeBlockLineBoxes ();
 
+// If no line touches this box. If that takes a closer look, the answer may be no, too.
+bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top);
+
+// If there's so much smoke, blood and so on already that this one shouldn't be spawned, see cl_maxeffects.
+bool P_TooManyEffects (const PClass *type);
+
 class FBlockLinesIterator
 {
 	int minx, maxx;
@@ -467,6 +473,8 @@ struct FCheckPosition
 	// out: the lines were checked, and none of them is touched with this radius
 	bool			TouchesNoLines;
 	fixed_t			CheckedRadius;
+	// in: the actor is only an effect, and it's known already that there are no lines, see P_IsClearForEffect
+	bool			NoLinesNear;
 
 	FCheckPosition(bool rip=false)
 	{
@@ -477,6 +485,7 @@ struct FCheckPosition
 		IgnoreActors = false;
 		TouchesNoLines = false;
 		CheckedRadius = 0;
+		NoLinesNear = false;
 	}
 };
 

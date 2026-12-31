@@ -2060,6 +2060,70 @@ bool P_SeekerMissile (AActor *actor, angle_t thresh, angle_t turnMax, bool preci
 }
 
 
+//==========================================================================
+//
+// P_TooManyEffects
+//
+// Some mods spawn a hundred trails for each monster that dies. When a whole
+// crowd does that at once, there can be hundreds of thousands. cl_maxeffects
+// is how many there may be of those that are nothing but decoration: they
+// exist only on the clients, and nothing can touch them. 0 is no limit.
+//
+//==========================================================================
+
+CUSTOM_CVAR (Int, cl_maxeffects, 10000, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+{
+	if (self < 0) self = 0;
+}
+
+static int NumEffects;
+
+static bool P_IsOnlyEffect (const AActor *def)
+{
+	return (def->NetworkFlags & NETFL_CLIENTSIDEONLY) && (def->flags & MF_NOBLOCKMAP) &&
+		((def->flags & MF_NOCLIP) || (def->flags5 & MF5_NOINTERACTION)) &&
+		!(def->flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE)) && !(def->flags3 & MF3_ISMONSTER);
+}
+
+bool P_TooManyEffects (const PClass *type)
+{
+	static unsigned int count = 0;
+
+	if (NumEffects < cl_maxeffects - cl_maxeffects / 4 || cl_maxeffects == 0 || demorecording || demoplayback)
+		return false;
+	if (!P_IsOnlyEffect (GetDefaultByType (const_cast<PClass *>(type)->GetReplacement ())))
+		return false;
+	// Leave out every second one first, so that they get thinner before there are none.
+	return NumEffects >= cl_maxeffects || (++count & 1);
+}
+
+//==========================================================================
+//
+// P_IsClearForEffect
+//
+// Blood, gibs, smoke and so on go through all actors, or through everything.
+// If there's also no line and only one flat floor where such an actor goes,
+// nothing can happen on the way, no matter how many steps it's moved in.
+//
+//==========================================================================
+
+static inline bool P_IsClearForEffect (AActor *mo, fixed_t newx, fixed_t newy)
+{
+	if (!((mo->flags & MF_NOCLIP) || (mo->flags2 & MF2_THRUACTORS)) ||
+		(mo->flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE | MF_SKULLFLY)) ||
+		(mo->flags2 & (MF2_SLIDE | MF2_BLASTED | MF2_RIP)) ||
+		(mo->flags3 & (MF3_ISMONSTER | MF3_FLOORHUGGER | MF3_CEILINGHUGGER)) ||
+		(mo->flags6 & (MF6_STEPMISSILE | MF6_TOUCHY)) || mo->player != NULL)
+		return false;
+
+	const sector_t *sec = mo->Sector;
+	if ((sec->floorplane.a | sec->floorplane.b | sec->ceilingplane.a | sec->ceilingplane.b) != 0 || sec->e->XFloor.ffloors.Size () != 0)
+		return false;
+
+	const fixed_t radius = mo->radius;
+	return P_NoLinesInBox (MIN (mo->x, newx) - radius, MIN (mo->y, newy) - radius, MAX (mo->x, newx) + radius, MAX (mo->y, newy) + radius);
+}
+
 //
 // P_XYMovement
 //
@@ -2262,6 +2326,11 @@ fixed_t P_XYMovement (AActor *mo, fixed_t scrollx, fixed_t scrolly)
 
 	FCheckPosition tm(!!(mo->flags2 & MF2_RIP));
 
+	if (!bForceSlide && walkplane == NULL && P_IsClearForEffect (mo, startx + xmove, starty + ymove))
+	{
+		tm.NoLinesNear = true;
+		steps = totalsteps = 1;
+	}
 
 	do
 	{
@@ -4215,13 +4284,28 @@ void AActor::Tick ()
 		// GZDoom does the same.
 		if (velx != 0 || vely != 0 || velz != 0 || !(flags & MF_NOBLOCKMAP))
 		{
-			UnlinkFromWorld ();
-			flags |= MF_NOBLOCKMAP;
+			// If it doesn't leave its sector and touches no other, it can stay where it is in the list.
+			// Its place there matters only for monsters.
+			if ((flags & (MF_NOBLOCKMAP | MF_NOSECTOR)) == MF_NOBLOCKMAP && !(flags3 & MF3_ISMONSTER) &&
+				touching_sectorlist != NULL && InOneSector &&
+				P_NoLinesInBox (x + velx - radius, y + vely - radius, x + velx + radius, y + vely + radius) &&
+				P_PointInSector (x + velx, y + vely) == Sector)
+			{
+				x += velx;
+				y += vely;
+				z += velz;
+				subsector = R_PointInSubsector (x, y);
+			}
+			else
+			{
+				UnlinkFromWorld ();
+				flags |= MF_NOBLOCKMAP;
 
-			x += velx;
-			y += vely;
-			z += velz;
-			LinkToWorld ();
+				x += velx;
+				y += vely;
+				z += velz;
+				LinkToWorld ();
+			}
 		}
 	}
 	else
@@ -5121,6 +5205,8 @@ AActor *AActor::StaticSpawn (const PClass *type, fixed_t ix, fixed_t iy, fixed_t
 	
 	actor = static_cast<AActor *>(const_cast<PClass *>(type)->CreateNew ());
 	actor->EffectSlot = 0;		// copied from the defaults
+	actor->CountedEffect = P_IsOnlyEffect(actor);
+	if (actor->CountedEffect) NumEffects++;
 	P_TrackEffects(actor);		// effects from the defaults
 
 	// Set default dialogue
@@ -5537,6 +5623,11 @@ bool AActor::IsActive( void ) const
 void AActor::Destroy ()
 {
 	P_UntrackEffects(this);
+	if (CountedEffect)
+	{
+		CountedEffect = false;
+		NumEffects--;
+	}
 
 	// [BC/BB] Free it's network ID.
 	g_ActorNetIDList.freeID ( NetID );

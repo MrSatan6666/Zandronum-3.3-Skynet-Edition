@@ -361,7 +361,9 @@ void AActor::LinkToWorld (sector_t *sec, bool touchesNoLines)
 		LinkToWorld ();
 		return;
 	}
+	const bool samesector = InOneSector && Sector == sec;
 	Sector = sec;
+	InOneSector = false;
 	subsector = R_PointInSubsector(x, y);	// this is from the rendering nodes, not the gameplay nodes!
 
 	if ( !(flags & MF_NOSECTOR) )
@@ -391,8 +393,13 @@ void AActor::LinkToWorld (sector_t *sec, bool touchesNoLines)
 		// at sector_t->touching_thinglist) are broken. When a node is
 		// added, new sector links are created.
 		// If it's in the same single sector as before, the list is already right.
-		if (!touchesNoLines || sector_list == NULL || sector_list->m_sector != sec || sector_list->m_tnext != NULL)
+		if (touchesNoLines && samesector && sector_list != NULL)
+			InOneSector = true;
+		else
+		{
 			P_CreateSecNodeList (this, x, y);
+			InOneSector = sector_list != NULL && sector_list->m_sector == sec && sector_list->m_tnext == NULL;
+		}
 		touching_sectorlist = sector_list;	// Attach to thing
 		sector_list = NULL;		// clear for next time
     }
@@ -626,6 +633,17 @@ void AActor::SetOrigin (fixed_t ix, fixed_t iy, fixed_t iz)
 	STFlags |= STFL_POSITIONCHANGED;
 }
 
+bool AActor::StaysInBlocks (fixed_t newx, fixed_t newy) const
+{
+	if (BlockNode == NULL || blockthings[BlockNode->BlockIndex].Things[BlockNode->Index].radius != radius)
+		return false;
+
+	return GetSafeBlockX (x - radius - bmaporgx) == GetSafeBlockX (newx - radius - bmaporgx) &&
+		GetSafeBlockX (x + radius - bmaporgx) == GetSafeBlockX (newx + radius - bmaporgx) &&
+		GetSafeBlockY (y - radius - bmaporgy) == GetSafeBlockY (newy - radius - bmaporgy) &&
+		GetSafeBlockY (y + radius - bmaporgy) == GetSafeBlockY (newy + radius - bmaporgy);
+}
+
 FBlockNode *FBlockNode::FreeBlocks = NULL;
 
 unsigned int FBlockNode::LinkCount = 0;
@@ -772,6 +790,41 @@ void P_FreeBlockLineBoxes ()
 {
 	delete[] BlockLineBoxes;
 	BlockLineBoxes = NULL;
+}
+
+//===========================================================================
+//
+// P_NoLinesInBox
+//
+//===========================================================================
+
+bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top)
+{
+	if (BlockLineBoxes == NULL) return false;
+
+	const int x1 = GetSafeBlockX(left - bmaporgx), x2 = GetSafeBlockX(right - bmaporgx);
+	const int y1 = GetSafeBlockY(bottom - bmaporgy), y2 = GetSafeBlockY(top - bmaporgy);
+	if (x1 < 0 || y1 < 0 || x2 >= bmapwidth || y2 >= bmapheight) return false;
+
+	for (int y = y1; y <= y2; y++)
+	{
+		for (int x = x1; x <= x2; x++)
+		{
+			const int offset = y*bmapwidth + x;
+			const FBlockLineBox &all = BlockLineBoxes[offset];
+
+			if (PolyBlockMap != NULL && PolyBlockMap[offset] != NULL) return false;
+			if (right <= all.Left || left >= all.Right || top <= all.Bottom || bottom >= all.Top) continue;
+
+			for (const int *list = blockmaplump + *(blockmap + offset) + 1; *list != -1; list++)
+			{
+				const line_t *ld = &lines[*list];
+				if (right > ld->bbox[BOXLEFT] && left < ld->bbox[BOXRIGHT] && top > ld->bbox[BOXBOTTOM] && bottom < ld->bbox[BOXTOP])
+					return false;
+			}
+		}
+	}
+	return true;
 }
 
 FBlockLinesIterator::FBlockLinesIterator(int _minx, int _miny, int _maxx, int _maxy, bool keepvalidcount)

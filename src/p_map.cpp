@@ -1756,7 +1756,11 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 
 	// [AK] Ignore spectators without physical restrictions; they have noclip.
 	if ((thing->flags & MF_NOCLIP) && !(thing->flags & MF_SKULLFLY) && P_IsSpectatorUnrestricted(thing) == false)
+	{
+		tm.TouchesNoLines = tm.NoLinesNear;
+		tm.CheckedRadius = thing->radius;
 		return true;
+	}
 
 	// Check things first, possibly picking things up.
 	thing->BlockingMobj = NULL;
@@ -1770,7 +1774,8 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 	FBoundingBox box(x, y, thing->radius);
 	tm.CheckedRadius = thing->radius;
 
-	if (!tm.IgnoreActors)
+	// It doesn't do anything at all for one that goes through all actors.
+	if (!tm.IgnoreActors && !(thing->flags2 & MF2_THRUACTORS))
 	{
 		// PIT_CheckThing does nothing for actors that aren't near.
 		FBlockThingsIterator it2(box, thing, x, y);
@@ -1839,6 +1844,13 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 	// [AK] Ignore spectators without physical restrictions; they have noclip.
 	if (actorsonly || ((thing->flags & MF_NOCLIP) && P_IsSpectatorUnrestricted(thing) == false))
 		return (thing->BlockingMobj = thingblocker) == NULL;
+
+	if (tm.NoLinesNear)
+	{
+		tm.floorz = tm.dropoffz;
+		tm.TouchesNoLines = true;
+		return tm.ceilingz - tm.floorz >= thing->height;
+	}
 
 	// PIT_CheckLine does nothing for lines that aren't near.
 	FBlockLinesIterator it(box, !P_IsSpectatorUnrestricted(thing));
@@ -2165,7 +2177,7 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 	line_t* 	ld;
 	sector_t*	oldsec = thing->Sector;	// [RH] for sector actions
 	sector_t*	newsec;
-	bool		touchesNoLines, staysLinked;
+	bool		touchesNoLines, staysLinked, staysInBlocks;
 
 	tm.floatok = false;
 	oldz = thing->z;
@@ -2413,11 +2425,15 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 	touchesNoLines = tm.TouchesNoLines && tm.CheckedRadius == thing->radius;
 	// A projectile that's still in the same single sector can stay linked there. This only
 	// changes its place in the sector's list, which nothing depends on for projectiles.
-	staysLinked = (tm.IgnoreActors || (thing->flags & (MF_MISSILE | MF_SHOOTABLE)) == MF_MISSILE) && touchesNoLines && tm.sector == thing->Sector
-		&& (thing->flags & (MF_NOBLOCKMAP | MF_NOSECTOR)) == MF_NOBLOCKMAP
-		&& thing->touching_sectorlist != NULL
-		&& thing->touching_sectorlist->m_sector == tm.sector
-		&& thing->touching_sectorlist->m_tnext == NULL;
+	// The same goes for effects.
+	staysLinked = (tm.IgnoreActors || tm.NoLinesNear || (thing->flags & (MF_MISSILE | MF_SHOOTABLE)) == MF_MISSILE) && touchesNoLines && tm.sector == thing->Sector
+		&& !(thing->flags & MF_NOSECTOR)
+		&& thing->touching_sectorlist != NULL && thing->InOneSector;
+
+	staysInBlocks = staysLinked && !(thing->flags & MF_NOBLOCKMAP);
+	// Nothing depends on the order in the blocks for effects that aren't there at all on a server.
+	if (staysInBlocks && !(tm.NoLinesNear && (thing->NetworkFlags & NETFL_CLIENTSIDEONLY) && thing->StaysInBlocks(x, y)))
+		staysLinked = staysInBlocks = false;
 
 	if (!staysLinked)
 		thing->UnlinkFromWorld();
@@ -2437,6 +2453,8 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 	// [BC] Flag this thing as having moved.
 	thing->STFlags |= STFL_POSITIONCHANGED;
 
+	if (staysInBlocks)
+		thing->UpdateBlockNodes();
 	if (staysLinked)
 		thing->subsector = R_PointInSubsector(x, y);
 	else
