@@ -896,6 +896,62 @@ unsigned int FSyncedRandom::Get()
 	return P_WeaponJumpRandom(Player, Calling);
 }
 
+DECLARE_ACTION_PARAMS(A_JumpIf)
+DECLARE_ACTION_PARAMS(A_SetTics)
+
+//==========================================================================
+//
+// ClientWaitForJump
+//
+// Clients mostly leave jumps to the server, and go on with the next state
+// until they're told about one. That doesn't work in a loop that takes no
+// time, such as
+//
+//	TNT1 A 0 A_SetUserVar("user_loop", user_loop + 1)
+//	TNT1 A 0 A_JumpIf(user_loop == 36, 1)
+//	Loop
+//
+// because only the jump ends it. SetState would go through it thousands of
+// times before it gives up. Here the client waits for the server instead.
+// It knows when that is for A_JumpIf, so everything in the loop is done as
+// often as on the server. With other jumps it can't know, so it goes
+// through the loop only once.
+//
+//==========================================================================
+
+static void ClientWaitForJump(AActor *self, FState *CallingState, StateCallData *statecall, bool isJumpIf, bool wouldJump)
+{
+	if (statecall != NULL || CallingState == NULL || self->state != CallingState || self->tics != 0) return;
+	if (isJumpIf && !wouldJump) return;
+
+	// Find out if there's any way out of here without a jump.
+	FState *mark = CallingState;
+	unsigned int steps = 0, limit = 2;
+	for (FState *st = CallingState->GetNextState(); st != mark; st = st->GetNextState())
+	{
+		if (st == NULL || st->Tics != 0 || st->TicRange != 0) return;
+		if (++steps == limit)
+		{
+			mark = st;
+			limit *= 2;
+			steps = 0;
+		}
+	}
+
+	// mark is in the loop now. Look at what's in it.
+	FState *st = mark;
+	do
+	{
+		if (st->ActionFunc == AFP_A_SetTics) return;
+		if (!isJumpIf && st->ActionFunc == AFP_A_JumpIf) return;		// that one knows better when to wait
+		st = st->GetNextState();
+	}
+	while (st != mark);
+
+	// The jump usually arrives together with what has started the loop. Should it never come, go on.
+	self->tics = 2 * TICRATE;
+}
+
 //==========================================================================
 //
 // State jump function
@@ -909,7 +965,10 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_Jump)
 
 	// [BC] Don't jump here in client mode.
 	if ( JumpIsUpToServer( self, CallingState, statecall ))
+	{
+		ClientWaitForJump( self, CallingState, statecall, false, false );
 		return;
+	}
 
 	int chance, choice;
 	if (player_t *synced = GetSyncedPlayer( self, CallingState, statecall ))
@@ -947,7 +1006,10 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_JumpIfHealthLower)
 
 	// [BC] Don't jump here in client mode.
 	if ( JumpIsUpToServer( self, CallingState, statecall ))
+	{
+		ClientWaitForJump( self, CallingState, statecall, false, false );
 		return;
+	}
 
 	if (self->health < health) ACTION_JUMP(jump, CLIENTUPDATE_FRAME);	// [BC] Clients don't know what the actor's health is.
 
@@ -1025,7 +1087,10 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_JumpIfCloser)
 
 	// [BC] Don't jump here in client mode.
 	if ( JumpIsUpToServer( self, CallingState, statecall ))
+	{
+		ClientWaitForJump( self, CallingState, statecall, false, false );
 		return;
+	}
 
 	if (!self->player)
 	{
@@ -1075,6 +1140,7 @@ void DoJumpIfInventory(AActor * owner, DECLARE_PARAMINFO)
 			if ((( self->NetworkFlags & NETFL_CLIENTSIDEONLY ) == false ) &&
 				(( self->player == NULL ) || (( self->player - players ) != consoleplayer )))
 			{
+				ClientWaitForJump( self, CallingState, statecall, false, false );
 				return;
 			}
 		}
@@ -3689,7 +3755,10 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_JumpIf)
 
 	// [BC] Don't jump here in client mode.
 	if ( JumpIsUpToServer( self, CallingState, statecall ))
+	{
+		ClientWaitForJump( self, CallingState, statecall, true, expression );
 		return;
+	}
 
 	ACTION_SET_RESULT(false);	// Jumps should never set the result for inventory state chains!
 	if (expression) ACTION_JUMP(jump, CLIENTUPDATE_FRAME);	// [BC] It's probably not good to do this client-side.
