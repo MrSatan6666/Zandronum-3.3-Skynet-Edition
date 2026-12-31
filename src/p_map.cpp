@@ -1663,6 +1663,109 @@ static bool P_ClientIgnoresActors(AActor *thing)
 
 //==========================================================================
 //
+// P_CountFreeSteps
+//
+// Fast projectiles move in very small steps: one with a speed of 150 and a
+// radius of 1 needs 256 of them each tic, and P_TryMove for each. This finds
+// out how many of the next steps would do nothing but change its position,
+// because it stays between the same flat floor and ceiling, and touches no
+// line and no actor that it could hit. If in doubt, it returns less.
+//
+//==========================================================================
+
+int P_CountFreeSteps (AActor *mo, fixed_t dx, fixed_t dy, fixed_t dz, int steps)
+{
+	const sector_t *sec = mo->Sector;
+
+	if ((mo->flags & (MF_MISSILE | MF_NOBLOCKMAP | MF_NOSECTOR | MF_NOCLIP | MF_SOLID | MF_SPECIAL | MF_SHOOTABLE | MF_SKULLFLY)) != (MF_MISSILE | MF_NOBLOCKMAP) ||
+		(mo->flags2 & (MF2_BLASTED | MF2_FLOORCLIP | MF2_FLY | MF2_CANTLEAVEFLOORPIC)) ||
+		(mo->flags3 & (MF3_FLOORHUGGER | MF3_CEILINGHUGGER)) || (mo->flags5 & MF5_NODROPOFF) ||
+		(mo->flags6 & (MF6_STEPMISSILE | MF6_TOUCHY)) || mo->player != NULL ||
+		mo->touching_sectorlist == NULL || !mo->InOneSector)
+		return 0;
+
+	// It must be in a simple sector, and what it knows about it must be up to date.
+	if ((sec->floorplane.a | sec->floorplane.b | sec->ceilingplane.a | sec->ceilingplane.b) != 0 ||
+		sec->heightsec != NULL || sec->e->XFloor.ffloors.Size() != 0 ||
+		mo->floorsector != sec || mo->ceilingsector != sec ||
+		mo->floorz != sec->floorplane.ZatPoint(mo->x, mo->y) || mo->dropoffz != mo->floorz ||
+		mo->ceilingz != sec->ceilingplane.ZatPoint(mo->x, mo->y) ||
+		mo->floorpic != sec->GetTexture(sector_t::floor) || mo->ceilingpic != sec->GetTexture(sector_t::ceiling))
+		return 0;
+
+	// Stop before it gets to the floor or the ceiling.
+	const fixed_t above = mo->z - mo->floorz, below = mo->ceilingz - mo->height - mo->z;
+	if (above <= 0 || below < 0) return 0;
+	if (dz < 0) steps = MIN(steps, (above - 1) / -dz);
+	else if (dz > 0) steps = MIN(steps, below / dz);
+	if (steps <= 0) return 0;
+
+	FStepPath path;
+	path.x = mo->x; path.y = mo->y;
+	path.dx = dx; path.dy = dy;
+	path.radius = mo->radius;
+	path.free = steps + 1;
+
+	P_ClipPathToLines (path);
+	if (path.free < 2) return 0;
+
+	if (!P_ClientIgnoresActors(mo) && !(mo->flags2 & MF2_THRUACTORS))
+	{
+		const double endx = path.x + path.free * dx, endy = path.y + path.free * dy;
+		// P_ClipPathToLines has made sure that this is inside of the blockmap.
+		const fixed_t left = fixed_t(MIN(path.x, endx) - path.radius) - 1, right = fixed_t(MAX(path.x, endx) + path.radius) + 1;
+		const fixed_t bottom = fixed_t(MIN(path.y, endy) - path.radius) - 1, top = fixed_t(MAX(path.y, endy) + path.radius) + 1;
+		const int x1 = GetSafeBlockX(left - bmaporgx), x2 = GetSafeBlockX(right - bmaporgx);
+		const int y1 = GetSafeBlockY(bottom - bmaporgy), y2 = GetSafeBlockY(top - bmaporgy);
+		const fixed_t centerx = left + ((right - left) >> 1), centery = bottom + ((top - bottom) >> 1);
+		const fixed_t sizex = ((right - left) >> 1) + 1, sizey = ((top - bottom) >> 1) + 1;
+		const bool special = mo->HasSpecialMissileHit();
+
+		for (int y = y1; y <= y2; y++)
+		{
+			for (int x = x1; x <= x2; x++)
+			{
+				const FBlockThings &block = blockthings[y*bmapwidth + x];
+
+				for (unsigned int i = 0; i < block.Count; i++)
+				{
+					const FBlockThing &th = block.Things[i];
+					if ((abs(th.x - centerx) >= th.radius + sizex) | (abs(th.y - centery) >= th.radius + sizey))
+						continue;
+					if (block.Nodes[i].Node == NULL)
+						continue;
+
+					// These are the reasons for PIT_CheckThing to do nothing.
+					AActor *thing = block.Nodes[i].Me;
+					if (!((thing->flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE)) || (thing->flags6 & MF6_TOUCHY)) || (thing->flags2 & MF2_THRUACTORS))
+						continue;
+
+					const double blockdist = path.radius + th.radius;
+					double from = 0, to = path.free;
+					if (!FStepPath::Clip (path.x, path.dx, th.x - blockdist, th.x + blockdist, from, to) ||
+						!FStepPath::Clip (path.y, path.dy, th.y - blockdist, th.y + blockdist, from, to))
+						continue;
+
+					if (!(thing->flags6 & MF6_TOUCHY) && !(mo->flags3 & thing->flags3 & MF3_DONTOVERLAP))
+					{
+						if (thing == mo->target && !special)
+							continue;
+						if (!FStepPath::Clip (mo->z, dz, double(thing->z) - mo->height, double(thing->z) + P_GetMissileClipHeight(thing), from, to))
+							continue;
+					}
+					path.free = from;
+					if (from < 2) return 0;
+				}
+			}
+		}
+	}
+
+	// The last step that's certainly before that
+	return MIN(steps, int(ceil (path.free)) - 1);
+}
+
+//==========================================================================
+//
 // P_CheckPosition
 // This is purely informative, nothing is modified
 // (except things picked up and missile damage applied).
@@ -2430,7 +2533,7 @@ bool P_TryMove(AActor *thing, fixed_t x, fixed_t y,
 		&& !(thing->flags & MF_NOSECTOR)
 		&& thing->touching_sectorlist != NULL && thing->InOneSector;
 
-	staysInBlocks = staysLinked && !(thing->flags & MF_NOBLOCKMAP);
+	staysInBlocks = staysLinked && !(thing->flags & MF_NOBLOCKMAP) && (thing->BlockNode != NULL || !thing->IsUntouchable());
 	// Nothing depends on the order in the blocks for effects that aren't there at all on a server.
 	if (staysInBlocks && !(tm.NoLinesNear && (thing->NetworkFlags & NETFL_CLIENTSIDEONLY) && thing->StaysInBlocks(x, y)))
 		staysLinked = staysInBlocks = false;
@@ -4084,13 +4187,14 @@ bool aim_t::AimTraverse3DFloors(const divline_t &trace, intercept_t * in)
 
 void aim_t::AimTraverse(fixed_t startx, fixed_t starty, fixed_t endx, fixed_t endy, AActor *target)
 {
-	FPathTraverse it(startx, starty, endx, endy, PT_ADDLINES | PT_ADDTHINGS | PT_COMPATIBLE);
-	intercept_t *in;
+	FPathTraverse it(startx, starty, endx, endy, PT_ADDLINES | PT_ADDTHINGS | PT_COMPATIBLE | PT_LAZY);
+	intercept_t *in, copy;
 
 	while ((in = it.Next()))
 	{
 		line_t* 			li;
 		AActor* 			th;
+		in = &(copy = *in);		// the list can be moved by it.Finish
 		fixed_t 			pitch;
 		fixed_t 			thingtoppitch;
 		fixed_t 			thingbottompitch;
@@ -4209,6 +4313,7 @@ void aim_t::AimTraverse(fixed_t startx, fixed_t starty, fixed_t endx, fixed_t en
 #ifdef _3DFLOORS
 		if (crossedffloors)
 		{
+			it.Finish();
 			// if 3D floors were in the way do an extra visibility check for safety
 			if (!P_CheckSight(shootthing, th, SF_IGNOREVISIBILITY | SF_IGNOREWATERBOUNDARY))
 			{
@@ -4567,8 +4672,8 @@ AActor *P_LineAttack(AActor *t1, angle_t angle, fixed_t distance,
 	}
 
 	int tflags;
-	if (puffDefaults != NULL && puffDefaults->flags6 & MF6_NOTRIGGER) tflags = TRACE_NoSky;
-	else tflags = TRACE_NoSky | TRACE_Impact;
+	if (puffDefaults != NULL && puffDefaults->flags6 & MF6_NOTRIGGER) tflags = TRACE_NoSky | TRACE_OnlyLooks;
+	else tflags = TRACE_NoSky | TRACE_Impact | TRACE_OnlyLooks;
 
 	// [Spleen]
 	const bool hitSomething = Trace(t1->x, t1->y, shootz, t1->Sector, vx, vy, vz, distance,

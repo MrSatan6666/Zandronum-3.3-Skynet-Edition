@@ -302,6 +302,30 @@ void P_FreeBlockLineBoxes ();
 // If no line touches this box. If that takes a closer look, the answer may be no, too.
 bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top);
 
+// A straight way in equal steps, see P_CountFreeSteps
+struct FStepPath
+{
+	double x, y;			// where it starts
+	double dx, dy;			// the size of one step
+	double radius;
+	double free;			// so far nothing is touched before this step (not a whole number)
+
+	// Something is touched while a + t * b (t is the step) is between lo and hi. Narrows [from, to] down to that.
+	static bool Clip (double a, double b, double lo, double hi, double &from, double &to)
+	{
+		if (b == 0) return a >= lo && a <= hi;
+		double t1 = (lo - a) / b, t2 = (hi - a) / b;
+		if (t1 > t2) { const double t = t1; t1 = t2; t2 = t; }
+		// Be sure not to miss it: it must be right for the steps before and after, too.
+		t1 -= 1.01; t2 += 1.01;
+		if (t1 > from) from = t1;
+		if (t2 < to) to = t2;
+		return from <= to;
+	}
+};
+void P_ClipPathToLines (FStepPath &path);
+int P_CountFreeSteps (AActor *mo, fixed_t dx, fixed_t dy, fixed_t dz, int steps);
+
 // If there's so much smoke, blood and so on already that this one shouldn't be spawned, see cl_maxeffects.
 bool P_TooManyEffects (const PClass *type);
 
@@ -416,6 +440,16 @@ class FPathTraverse
 	fixed_t maxfrac;
 	unsigned int count;
 
+	// for going through the blocks, see WalkBlock
+	int flags;
+	int mapx, mapy, mapxstep, mapystep;
+	int lastx, lasty;
+	fixed_t xstep, ystep, xintercept, yintercept;
+	bool compatible, walking;
+	fixed_t safefrac;		// everything up to here is in the list already
+	FBlockThingsIterator btit;
+
+	void WalkBlock();
 	void AddLineIntercepts(int bx, int by);
 	void AddThingIntercepts(int bx, int by, FBlockThingsIterator &it, bool compatible);
 public:
@@ -424,6 +458,8 @@ public:
 
 	FPathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, int flags);
 	~FPathTraverse();
+	// With PT_LAZY, goes through the rest of the blocks. Must be called before anything that changes validcount.
+	void Finish() { while (walking) WalkBlock(); }
 	const divline_t &Trace() const { return trace; }
 };
 
@@ -432,6 +468,7 @@ public:
 #define PT_ADDTHINGS	2
 #define PT_COMPATIBLE	4
 #define PT_DELTA		8		// x2,y2 is passed as a delta, not as an endpoint
+#define PT_LAZY			16		// only go through the blocks as far as needed. Nothing may be moved in the meantime, see Finish
 
 AActor *P_BlockmapSearch (AActor *mo, int distance, AActor *(*check)(AActor*, int, void *), void *params = NULL);
 AActor *P_RoughMonsterSearch (AActor *mo, int distance, bool onlyseekable=false);

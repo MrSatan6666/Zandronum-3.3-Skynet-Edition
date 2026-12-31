@@ -406,7 +406,7 @@ void AActor::LinkToWorld (sector_t *sec, bool touchesNoLines)
 
 	
 	// link into blockmap (inert things don't need to be in the blockmap)
-	if ( !(flags & MF_NOBLOCKMAP) )
+	if ( !(flags & MF_NOBLOCKMAP) && !IsUntouchable() )
 	{
 		int x1 = GetSafeBlockX(x - radius - bmaporgx);
 		int x2 = GetSafeBlockX(x + radius - bmaporgx);
@@ -825,6 +825,70 @@ bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top)
 		}
 	}
 	return true;
+}
+
+//===========================================================================
+//
+// P_ClipPathToLines
+//
+// Finds out which step is the first one that could touch any line.
+//
+//===========================================================================
+
+void P_ClipPathToLines (FStepPath &path)
+{
+	const double endx = path.x + path.free * path.dx, endy = path.y + path.free * path.dy;
+	const double radius = path.radius + FRACUNIT/16;	// for rounding errors
+	const double left = MIN(path.x, endx) - radius, right = MAX(path.x, endx) + radius;
+	const double bottom = MIN(path.y, endy) - radius, top = MAX(path.y, endy) + radius;
+
+	if (BlockLineBoxes == NULL || left <= FIXED_MIN || bottom <= FIXED_MIN || right >= FIXED_MAX || top >= FIXED_MAX)
+	{
+		path.free = 0;
+		return;
+	}
+
+	const int x1 = GetSafeBlockX(fixed_t(left) - bmaporgx), x2 = GetSafeBlockX(fixed_t(right) - bmaporgx);
+	const int y1 = GetSafeBlockY(fixed_t(bottom) - bmaporgy), y2 = GetSafeBlockY(fixed_t(top) - bmaporgy);
+	if (x1 < 0 || y1 < 0 || x2 >= bmapwidth || y2 >= bmapheight)
+	{
+		path.free = 0;
+		return;
+	}
+
+	for (int y = y1; y <= y2; y++)
+	{
+		for (int x = x1; x <= x2; x++)
+		{
+			const int offset = y*bmapwidth + x;
+			const FBlockLineBox &all = BlockLineBoxes[offset];
+
+			if (PolyBlockMap != NULL && PolyBlockMap[offset] != NULL)
+			{
+				path.free = 0;
+				return;
+			}
+			if (right <= all.Left || left >= all.Right || top <= all.Bottom || bottom >= all.Top) continue;
+
+			for (const int *list = blockmaplump + *(blockmap + offset) + 1; *list != -1; list++)
+			{
+				const line_t *ld = &lines[*list];
+				if (right <= ld->bbox[BOXLEFT] || left >= ld->bbox[BOXRIGHT] || top <= ld->bbox[BOXBOTTOM] || bottom >= ld->bbox[BOXTOP])
+					continue;
+
+				double from = 0, to = path.free;
+				if (!FStepPath::Clip (path.x, path.dx, double(ld->bbox[BOXLEFT]) - radius, double(ld->bbox[BOXRIGHT]) + radius, from, to) ||
+					!FStepPath::Clip (path.y, path.dy, double(ld->bbox[BOXBOTTOM]) - radius, double(ld->bbox[BOXTOP]) + radius, from, to))
+					continue;
+				// How far it is from the line, times the line's length
+				const double ldx = ld->dx, ldy = ld->dy, size = radius * (fabs (ldx) + fabs (ldy));
+				if (!FStepPath::Clip ((path.x - ld->v1->x) * ldy - (path.y - ld->v1->y) * ldx, path.dx * ldy - path.dy * ldx, -size, size, from, to))
+					continue;
+				path.free = from;
+				if (from <= 0) return;
+			}
+		}
+	}
 }
 
 FBlockLinesIterator::FBlockLinesIterator(int _minx, int _miny, int _maxx, int _maxy, bool keepvalidcount)
@@ -1618,19 +1682,27 @@ void FPathTraverse::AddThingIntercepts (int bx, int by, FBlockThingsIterator &it
 
 intercept_t *FPathTraverse::Next()
 {
-	intercept_t *in = NULL;
+	intercept_t *in;
+	fixed_t dist;
 
-	fixed_t dist = FIXED_MAX;
-	for (unsigned scanpos = intercept_index; scanpos < intercepts.Size (); scanpos++)
+	for (;;)
 	{
-		intercept_t *scan = &intercepts[scanpos];
-		if (scan->frac < dist && !scan->done)
+		in = NULL;
+		dist = FIXED_MAX;
+		for (unsigned scanpos = intercept_index; scanpos < intercepts.Size (); scanpos++)
 		{
-			dist = scan->frac;
-			in = scan;
+			intercept_t *scan = &intercepts[scanpos];
+			if (scan->frac < dist && !scan->done)
+			{
+				dist = scan->frac;
+				in = scan;
+			}
 		}
+		// Could there be anything closer in the blocks that weren't looked at yet?
+		if (!walking || (in != NULL && dist <= safefrac)) break;
+		do WalkBlock(); while (walking && (in == NULL ? safefrac < 0 : safefrac < dist));
 	}
-	
+
 	if (dist > maxfrac || in == NULL) return NULL;	// checked everything in range			
 	in->done = true;
 	return in;
@@ -1644,27 +1716,14 @@ intercept_t *FPathTraverse::Next()
 //===========================================================================
 
 FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, int flags)
+	: flags(flags)
 {
 	fixed_t 	xt1, xt2;
 	fixed_t 	yt1, yt2;
 	long long	_x1, _x2, _y1, _y2;
 	
-	fixed_t 	xstep;
-	fixed_t 	ystep;
-	
 	fixed_t 	partialx, partialy;
-	
-	fixed_t 	xintercept;
-	fixed_t 	yintercept;
-	
-	int 		mapx;
-	int 		mapy;
-	
-	int 		mapxstep;
-	int 		mapystep;
 
-	int 		count;
-				
 	validcount++;
 	intercept_index = intercepts.Size();
 		
@@ -1781,11 +1840,28 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 	mapx = xt1;
 	mapy = yt1;
 
-	bool compatible = (flags & PT_COMPATIBLE) && (i_compatflags & COMPATF_HITSCAN);
-		
-	// we want to use one list of checked actors for the entire operation
-	FBlockThingsIterator btit;
-	for (count = 0 ; count < 100 ; count++)
+	compatible = (flags & PT_COMPATIBLE) && (i_compatflags & COMPATF_HITSCAN);
+	lastx = xt2;
+	lasty = yt2;
+	count = 0;
+	safefrac = -1;
+	walking = true;
+	maxfrac = FRACUNIT;
+
+	if (!(flags & PT_LAZY)) Finish();
+}
+
+//===========================================================================
+//
+// FPathTraverse :: WalkBlock
+//
+// Adds what's in the current block, and goes on to the next one.
+//
+//===========================================================================
+
+void FPathTraverse::WalkBlock()
+{
+	// we want to use one list of checked actors for the entire operation (btit)
 	{
 		if (flags & PT_ADDLINES)
 		{
@@ -1797,9 +1873,10 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 			AddThingIntercepts(mapx, mapy, btit, compatible);
 		}
 				
-		if (mapx == xt2 && mapy == yt2)
+		if (mapx == lastx && mapy == lasty)
 		{
-			break;
+			walking = false;
+			return;
 		}
 
 		// [RH] Handle corner cases properly instead of pretending they don't exist.
@@ -1849,7 +1926,24 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 			break;
 		}
 	}
-	maxfrac = FRACUNIT;
+	if (++count >= 100)
+	{
+		walking = false;
+	}
+	else if (flags & PT_LAZY)
+	{
+		// How far is it at least to the next block? Leave some room for rounding errors.
+		const double size = MAPBLOCKSIZE, room = 8 * FRACUNIT;
+		double x = 0, y = 0;
+		if (mapxstep > 0) x = double(mapx) * size + bmaporgx - trace.x;
+		else if (mapxstep < 0) x = trace.x - (double(mapx + 1) * size + bmaporgx);
+		if (mapystep > 0) y = double(mapy) * size + bmaporgy - trace.y;
+		else if (mapystep < 0) y = trace.y - (double(mapy + 1) * size + bmaporgy);
+		x = mapxstep != 0 && x > room ? (x - room) / fabs (double(trace.dx)) : 0;
+		y = mapystep != 0 && y > room ? (y - room) / fabs (double(trace.dy)) : 0;
+		const double frac = MAX (x, y) * FRACUNIT - 2;
+		if (frac > safefrac) safefrac = frac >= FRACUNIT ? FRACUNIT : fixed_t(frac);
+	}
 }
 
 FPathTraverse::~FPathTraverse()

@@ -1335,6 +1335,16 @@ public:
 			th.radius = radius;
 		}
 	}
+	// Casings and the like, which no server has: nothing can hit them, and they go through all actors.
+	// They would only be in the way when something looks for actors in the blocks, so they aren't linked there.
+	bool IsUntouchable () const
+	{
+		return (NetworkFlags & NETFL_CLIENTSIDEONLY) && (flags2 & MF2_THRUACTORS) &&
+			!(flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE | MF_CORPSE)) && !(flags2 & MF2_WINDTHRUST) &&
+			!(flags3 & MF3_ISMONSTER) && !(flags6 & (MF6_TOUCHY | MF6_VULNERABLE)) && special == 0 && player == NULL;
+	}
+	// Must be called when it isn't untouchable anymore
+	void LinkTouchable () { if (Sector != NULL && !IsUntouchable ()) { UnlinkFromWorld (); LinkToWorld (); } }
 	// If it would still be in the same blocks there
 	bool StaysInBlocks (fixed_t newx, fixed_t newy) const;
 	void UnlinkFromWorld ();
