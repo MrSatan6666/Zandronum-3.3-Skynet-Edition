@@ -367,9 +367,6 @@ bool FSpriteQuads::Make(const TArray<int> &items, const TArray<GLSprite> &sprite
 	if (items.Size() < MIN_SPRITES || !gl_Batch.IsActive() || !gl_spritepremultiply || gl.shadermodel != 4 || gl_spritebrightfog ||
 		gl_fixedcolormap != CM_DEFAULT || glset.lightmode == 8 || gl_fogmode == 0 || !gl_RenderState.IsBrightmapEnabled()) return false;
 
-	mGeneration = gl_SpriteAtlas.Generation();
-	if (mGeneration == -1) return false;
-
 	mPremultiply[0] = gl_RenderState.CanPremultiplyShader(0);
 	mPremultiply[1] = mPremultiply[2] = false;
 	mPremultiply[3] = gl_RenderState.CanPremultiplyShader(3);
@@ -377,7 +374,10 @@ bool FSpriteQuads::Make(const TArray<int> &items, const TArray<GLSprite> &sprite
 	mFogMode = gl_fogmode;
 	mExtraLight = getExtraLight();
 	mBase = gl_Batch.GetCurrent();
-	mLights = gl_light_sprites && gl_lights && GLRenderer->mLightCount;
+	mActorLights = gl_light_sprites && gl_lights && GLRenderer->mLightCount;
+	mLights = mActorLights || gl_light_particles;
+	gl_SpriteAtlas.MakeWhite();
+	mGeneration = gl_SpriteAtlas.Generation();
 	if (mLights)
 	{
 		SpriteLight.Clock();
@@ -433,7 +433,7 @@ void FSpriteQuads::FindLights(unsigned from, unsigned to)
 		for (unsigned i = from; i < end; i++)
 		{
 			const GLSprite &sprite = mSprites[i];
-			if (sprite.actor == NULL || sprite.lightsub == last) continue;
+			if (sprite.lightsub == NULL || sprite.lightsub == last || (sprite.actor != NULL && !mActorLights)) continue;
 			last = sprite.lightsub;
 			std::atomic<unsigned> &seen = mSeen[last - subsectors];
 			if (seen.load(std::memory_order_relaxed) == mSeenMark) continue;
@@ -466,15 +466,21 @@ void FSpriteQuads::MakeQuads(unsigned from, unsigned to)
 void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatchVertex *vertices) const
 {
 	info.found = info.valid = false;
-	if (sprite.gltexture == NULL || sprite.modelframe != NULL || sprite.Colormap.colormap != CM_DEFAULT) return;
-	if (!sprite.gltexture->IsTransparencyKnown()) return;
+	if (sprite.modelframe != NULL || sprite.Colormap.colormap != CM_DEFAULT) return;
+	if (sprite.gltexture == NULL ? sprite.particle == NULL || sprite.actor != NULL : !sprite.gltexture->IsTransparencyKnown()) return;
 
 	// Brightmaps are not used with fog.
 	const bool blackfade = gl_isBlack(sprite.Colormap.FadeColor);
 	const bool brightmap = blackfade && !(level.flags & LEVEL_HASFADETABLE) && sprite.RenderStyle.BlendOp == STYLEOP_Add;
 
 	FSpriteAtlasEntry atlas;
-	if (!sprite.gltexture->FindSpriteAtlas(sprite.translation, sprite.OverrideShader, brightmap, atlas, info.effect, info.warptime)) return;
+	if (sprite.gltexture == NULL)
+	{
+		if (sprite.RenderStyle.BlendOp != STYLEOP_Add || !mPremultiply[0] || !gl_SpriteAtlas.FindWhite(atlas)) return;
+		info.effect = 0;
+		info.warptime = 1.f;
+	}
+	else if (!sprite.gltexture->FindSpriteAtlas(sprite.translation, sprite.OverrideShader, brightmap, atlas, info.effect, info.warptime)) return;
 
 	info.style = sprite.PremultipliedTextureMode();
 	// As in FMaterial::BindSpriteAtlas
@@ -486,7 +492,7 @@ void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatc
 	info.fadecolor = sprite.Colormap.FadeColor;
 	info.found = true;
 
-	if (info.style < 0 || !mPremultiply[info.effect] || sprite.actor == NULL || sprite.RenderStyle.BlendOp != STYLEOP_Add ||
+	if (info.style < 0 || !mPremultiply[info.effect] || (sprite.actor == NULL && sprite.particle == NULL) || sprite.RenderStyle.BlendOp != STYLEOP_Add ||
 		(sprite.RenderStyle.Flags & (STYLEF_RedIsAlpha | STYLEF_ColorIsFixed | STYLEF_InvertSource | STYLEF_InvertOverlay | STYLEF_FadeToBlack))) return;
 
 	int tm, sb, db, be;
@@ -501,7 +507,7 @@ void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatc
 	// Light
 	float rgb[3];
 	BYTE lightlevel;
-	if (mLights && !sprite.fullbright)
+	if (sprite.actor != NULL ? mActorLights && !sprite.fullbright : sprite.lightsub != NULL)
 	{
 		lightlevel = gl_CalcSpriteLight(sprite.actor, sprite.lightx, sprite.lighty, sprite.lightz, sprite.lightsub,
 			sprite.lightlevel, mExtraLight, &sprite.Colormap, sprite.ThingColor, rgb);
@@ -543,8 +549,14 @@ void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatc
 	vertex.glowdist[1] = sharedbright ? blendmode + 4.f : blendmode;
 
 	// Corners
-	const float u1 = atlas.u0 + sprite.ul * atlas.su, u2 = atlas.u0 + sprite.ur * atlas.su;
-	const float v1 = atlas.v0 + sprite.vt * atlas.sv, v2 = atlas.v0 + sprite.vb * atlas.sv;
+	float u1 = atlas.u0, u2 = atlas.u0, v1 = atlas.v0, v2 = atlas.v0;
+	if (sprite.gltexture != NULL)
+	{
+		u1 += sprite.ul * atlas.su;
+		u2 += sprite.ur * atlas.su;
+		v1 += sprite.vt * atlas.sv;
+		v2 += sprite.vb * atlas.sv;
+	}
 	float corners[4][3];
 	sprite.GetCorners(sprite.UsesXYBillboard(), corners);
 	for (int i = 0; i < 4; i++)

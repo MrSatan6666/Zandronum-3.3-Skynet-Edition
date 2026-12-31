@@ -107,6 +107,7 @@ FSpriteAtlas::FSpriteAtlas()
 	mFilter = GL_NEAREST;
 	mResetPending = false;
 	mFull = false;
+	mWhiteGen = 0;
 }
 
 FSpriteAtlas::~FSpriteAtlas()
@@ -428,6 +429,46 @@ bool FSpriteAtlas::Find(const FGLTexture *tex, int translation, bool bright, FSp
 	}
 	entry = mEntries[index];
 	return entry.page >= 0 && (!bright || entry.bright > 0);
+}
+
+//==========================================================================
+//
+// All corners of a sprite get the same texture coordinates in the middle of
+// this spot, so the texture has the same color as no texture.
+//
+//==========================================================================
+
+void FSpriteAtlas::MakeWhite()
+{
+	if (mResetPending) Reset();
+	if (mWhiteGen == mGeneration) return;
+	mWhiteGen = mGeneration;
+	mWhite.page = -1;
+
+	enum { SIZE = 4 };
+	int page, x, y;
+	if (!IsEnabled() || !Allocate(SIZE + 2 * BORDER, SIZE + 2 * BORDER, page, x, y)) return;
+
+	unsigned char buffer[SIZE * SIZE * 4];
+	memset(buffer, 255, sizeof(buffer));
+	x += BORDER;
+	y += BORDER;
+	Upload(mPages[page].texture, x, y, buffer, SIZE, SIZE);
+	mWhite.page = page;
+	mWhite.x = x;
+	mWhite.y = y;
+	mWhite.w = mWhite.h = SIZE;
+	mWhite.bright = -1;
+	mWhite.u0 = (x + SIZE / 2) / (float)mPageSize;
+	mWhite.v0 = (y + SIZE / 2) / (float)mPageSize;
+	mWhite.su = mWhite.sv = 0;
+}
+
+bool FSpriteAtlas::FindWhite(FSpriteAtlasEntry &entry) const
+{
+	if (mResetPending || mWhiteGen != mGeneration || mWhite.page < 0) return false;
+	entry = mWhite;
+	return true;
 }
 
 //==========================================================================

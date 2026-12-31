@@ -74,6 +74,8 @@ class FSpriteAtlas
 	int mFilter;
 	bool mResetPending;
 	bool mFull;
+	FSpriteAtlasEntry mWhite;	// a white spot, for sprites without an image
+	int mWhiteGen;
 
 	int Add(FGLTexture *tex, int translation);
 	bool Allocate(int w, int h, int &page, int &x, int &y);
@@ -95,6 +97,10 @@ public:
 	bool HasBright(int page) const { return mPages[page].brighttexture != 0; }
 	// Like Get and GetBright, but false if the image isn't there yet. Changes nothing.
 	bool Find(const FGLTexture *tex, int translation, bool bright, FSpriteAtlasEntry &entry) const;
+	// The white spot can be used for sprites without an image, so that they can be drawn together with others.
+	// MakeWhite must be called before.
+	void MakeWhite();
+	bool FindWhite(FSpriteAtlasEntry &entry) const;
 	// All places are valid as long as this is the same and not -1.
 	int Generation() const { return mResetPending ? -1 : mGeneration; }
 

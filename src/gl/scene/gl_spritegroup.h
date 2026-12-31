@@ -62,7 +62,8 @@ class FSpriteQuads
 	FBatchVertex mBase;
 	int mFogMode;
 	int mExtraLight;
-	bool mLights;
+	bool mLights;			// anything may need lights
+	bool mActorLights;
 	bool mPremultiply[4];			// by shader index
 	bool mShareBright;
 

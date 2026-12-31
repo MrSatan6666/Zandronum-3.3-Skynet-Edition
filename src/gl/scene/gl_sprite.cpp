@@ -334,6 +334,7 @@ void GLSprite::Draw(int pass)
 	// With the sprite atlas only the texture coordinates change from sprite to sprite.
 	float aul = ul, aur = ur, avt = vt, avb = vb;
 	float premulthreshold = 0, premulmode = 0;
+	bool white = false;
 	bool sharedbright = pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
 		gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanShareBrightmapShader();
 	if (gltexture)
@@ -348,7 +349,21 @@ void GLSprite::Draw(int pass)
 		}
 		else gltexture->BindPatch(Colormap.colormap, translation, OverrideShader);
 	}
-	else if (!modelframe) gl_RenderState.EnableTexture(false);
+	else if (!modelframe)
+	{
+		// A particle. Untextured, it would need its own draw call.
+		FSpriteAtlasEntry atlas;
+		if (pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply && RenderStyle.BlendOp == STYLEOP_Add &&
+			Colormap.colormap == CM_DEFAULT && gl_fixedcolormap == CM_DEFAULT &&
+			gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanPremultiplyShader(0) &&
+			FMaterial::BindSpriteAtlasWhite(atlas, sharedbright))
+		{
+			aul = aur = atlas.u0;
+			avt = avb = atlas.v0;
+			white = true;
+		}
+		else gl_RenderState.EnableTexture(false);
+	}
 
 	if (!modelframe)
 	{
@@ -376,7 +391,7 @@ void GLSprite::Draw(int pass)
 		const float *v1 = corners[0], *v2 = corners[1], *v3 = corners[2], *v4 = corners[3];
 
 		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
-		if (gltexture)
+		if (gltexture || white)
 		{
 			gl_Batch.TexCoord(aul, avt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
 			gl_Batch.TexCoord(aur, avt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
@@ -1200,6 +1215,11 @@ void GLSprite::ProcessParticle (particle_t *particle, sector_t *sector)//, int s
 
 	actor=NULL;
 	this->particle=particle;
+	actorflags = 0;
+	lightx = particle->x;
+	lighty = particle->y;
+	lightz = particle->z;
+	lightsub = gl_light_particles ? particle->subsector : NULL;
 	
 	// [BB] Translucent particles have to be rendered without the alpha test.
 	if (gl_particles_style != 2 && trans>=1.0f-FLT_EPSILON) hw_styleflags = STYLEHW_Solid;

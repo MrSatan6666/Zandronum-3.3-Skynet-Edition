@@ -165,6 +165,7 @@ public:
 	void BindPatch(int cm, int translation = 0, int overrideshader = 0);
 	// If share is true and there are brightmaps in the page, it's bound with the brightmap shader
 	// even if this sprite doesn't need it. Then share stays true, otherwise it gets set to false.
+	static bool BindSpriteAtlasWhite(FSpriteAtlasEntry &entry, bool &share);
 	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool &share);
 	int GetSpriteAtlasPage(int cm, int translation);
 	// The place that BindSpriteAtlas would use, with the ordinary colormap. False if that

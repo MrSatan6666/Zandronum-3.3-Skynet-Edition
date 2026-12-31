@@ -939,6 +939,31 @@ bool FMaterial::SpriteAtlasUsable(int cm, int overrideshader) const
 //
 //===========================================================================
 
+// The same for the white spot. This is only for normal colors.
+bool FMaterial::BindSpriteAtlasWhite(FSpriteAtlasEntry &entry, bool &share)
+{
+	const bool wantshare = share;
+	share = false;
+	if (!gl_SpriteAtlas.FindWhite(entry)) return false;
+
+	int shaderindex = 0, cm = CM_DEFAULT;
+	gl_RenderState.SetupShader(false, shaderindex, cm, 1.f);
+	if (wantshare && gl_SpriteAtlas.HasBright(entry.page))
+	{
+		gl_RenderState.UseBrightmapShader();
+		share = true;
+	}
+	gl_SpriteAtlas.Bind(entry.page, share);
+
+	const int maxbound = share ? 1 : 0;
+	for(int i=maxbound+1; i<=mMaxBound;i++)
+	{
+		FHardwareTexture::Unbind(i);
+		mMaxBound = maxbound;
+	}
+	return true;
+}
+
 bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool &share)
 {
 	const bool wantshare = share;
