@@ -1316,6 +1316,9 @@ private:
 
 	sector_t *LinkToWorldForMapThing ();
 	bool TickQuickly ();
+	bool FlyQuickly ();
+	bool GlideQuickly ();
+	void TickState ();
 
 public:
 	void LinkToWorld (bool buggy=false);

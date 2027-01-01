@@ -53,4 +53,9 @@ void *M_Realloc (void *memblock, size_t size);
 
 void M_Free (void *memblock);
 
+// For DObjects. Hundreds of effects appear and disappear in each tic, so the memory is kept for
+// the next object of this size. Only for the main thread.
+void *M_AllocObject (size_t size);
+void M_FreeObject (void *memblock);
+
 #endif //__M_ALLOC_H__

@@ -80,6 +80,7 @@ public:
 	static void MarkRoots();
 
 	static DThinker *FirstThinker (int statnum);
+	static bool TickedQuickly;		// Set by Tick if there was next to nothing to do
 
 private:
 	enum no_link_type { NO_LINK };

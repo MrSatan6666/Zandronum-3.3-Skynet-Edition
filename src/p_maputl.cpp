@@ -757,10 +757,86 @@ struct FBlockLineBox
 };
 static FBlockLineBox *BlockLineBoxes;
 
+//===========================================================================
+//
+// For small squares of the map, how many squares away the nearest line is.
+// Nearly everything that moves or appears has to know if there's any line
+// next to it. In open areas that takes only one look at this. Not used for
+// levels with polyobjects, because they can move.
+//
+//===========================================================================
+
+static void P_InitLineDistances ()
+{
+	if (bmapwidth <= 0 || bmapheight <= 0) return;
+	bool canmove = false;
+	for (int i = 0; i < numlines; i++)
+	{
+		if (lines[i].sidedef[0] == NULL || (lines[i].sidedef[0]->Flags & WALLF_POLYOBJ)) canmove = true;
+	}
+
+	const int width = bmapwidth * FMapSquares::PERBLOCK, height = bmapheight * FMapSquares::PERBLOCK;
+	const double size = double(1 << FMapSquares::SHIFT);
+	const double margin = FRACUNIT;		// so that rounding doesn't matter
+	BYTE *dist = new BYTE[width * height];
+	memset (dist, canmove ? 0 : FMapSquares::MAXDIST, width * height);
+
+	for (int i = 0; i < numlines && !canmove; i++)
+	{
+		double x1 = double(lines[i].v1->x) - bmaporgx, y1 = double(lines[i].v1->y) - bmaporgy;
+		double x2 = double(lines[i].v2->x) - bmaporgx, y2 = double(lines[i].v2->y) - bmaporgy;
+		if (y1 > y2)
+		{
+			swapvalues (x1, x2);
+			swapvalues (y1, y2);
+		}
+		const int top = MIN (height - 1, (int)floor ((y2 + margin) / size));
+		for (int y = MAX (0, (int)floor ((y1 - margin) / size)); y <= top; y++)
+		{
+			// The part of the line in this row
+			double from = x1, to = x2;
+			if (y2 > y1)
+			{
+				from = x1 + (x2 - x1) * clamp ((y * size - margin - y1) / (y2 - y1), 0., 1.);
+				to = x1 + (x2 - x1) * clamp (((y + 1) * size + margin - y1) / (y2 - y1), 0., 1.);
+			}
+			const int left = MAX (0, (int)floor ((MIN (from, to) - margin) / size));
+			const int right = MIN (width - 1, (int)floor ((MAX (from, to) + margin) / size));
+			for (int x = left; x <= right; x++) dist[y * width + x] = 0;
+		}
+	}
+
+	// Everything outside counts as a line.
+	for (int x = 0; x < width; x++) dist[x] = dist[(height - 1) * width + x] = 0;
+	for (int y = 0; y < height; y++) dist[y * width] = dist[y * width + width - 1] = 0;
+
+	for (int y = 1; y < height - 1; y++)
+	{
+		for (int x = 1; x < width - 1; x++)
+		{
+			BYTE *d = &dist[y * width + x];
+			const int next = MIN (MIN (d[-1], d[-width]), MIN (d[-width - 1], d[-width + 1])) + 1;
+			if (*d > next) *d = next;
+		}
+	}
+	for (int y = height - 2; y > 0; y--)
+	{
+		for (int x = width - 2; x > 0; x--)
+		{
+			BYTE *d = &dist[y * width + x];
+			const int next = MIN (MIN (d[1], d[width]), MIN (d[width + 1], d[width - 1])) + 1;
+			if (*d > next) *d = next;
+		}
+	}
+	MapSquares.Init (dist, width, height);
+	delete[] dist;
+}
+
 // Must be called after the polyobjects were initialized.
 void P_InitBlockLineBoxes ()
 {
 	P_FreeBlockLineBoxes ();
+	P_InitLineDistances ();
 	BlockLineBoxes = new FBlockLineBox[bmapwidth * bmapheight];
 	for (int i = 0; i < bmapwidth * bmapheight; i++)
 	{
@@ -790,6 +866,7 @@ void P_FreeBlockLineBoxes ()
 {
 	delete[] BlockLineBoxes;
 	BlockLineBoxes = NULL;
+	MapSquares.Free ();
 }
 
 //===========================================================================
@@ -801,10 +878,12 @@ void P_FreeBlockLineBoxes ()
 bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top)
 {
 	if (BlockLineBoxes == NULL) return false;
+	if (P_IsFarFromLines (left + ((right - left) >> 1), bottom + ((top - bottom) >> 1), (MAX (right - left, top - bottom) >> 1) + 1)) return true;
 
 	const int x1 = GetSafeBlockX(left - bmaporgx), x2 = GetSafeBlockX(right - bmaporgx);
 	const int y1 = GetSafeBlockY(bottom - bmaporgy), y2 = GetSafeBlockY(top - bmaporgy);
 	if (x1 < 0 || y1 < 0 || x2 >= bmapwidth || y2 >= bmapheight) return false;
+	const FBoundingBox box(left, bottom, right, top);
 
 	for (int y = y1; y <= y2; y++)
 	{
@@ -819,7 +898,8 @@ bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top)
 			for (const int *list = blockmaplump + *(blockmap + offset) + 1; *list != -1; list++)
 			{
 				const line_t *ld = &lines[*list];
-				if (right > ld->bbox[BOXLEFT] && left < ld->bbox[BOXRIGHT] && top > ld->bbox[BOXBOTTOM] && bottom < ld->bbox[BOXTOP])
+				if (right > ld->bbox[BOXLEFT] && left < ld->bbox[BOXRIGHT] && top > ld->bbox[BOXBOTTOM] && bottom < ld->bbox[BOXTOP] &&
+					box.BoxOnLineSide(ld) == -1)
 					return false;
 			}
 		}
@@ -847,6 +927,7 @@ void P_ClipPathToLines (FStepPath &path)
 		path.free = 0;
 		return;
 	}
+	if (P_IsFarFromLines (fixed_t((left + right) * 0.5), fixed_t((bottom + top) * 0.5), fixed_t(MAX(right - left, top - bottom) * 0.5) + 2)) return;
 
 	const int x1 = GetSafeBlockX(fixed_t(left) - bmaporgx), x2 = GetSafeBlockX(fixed_t(right) - bmaporgx);
 	const int y1 = GetSafeBlockY(fixed_t(bottom) - bmaporgy), y2 = GetSafeBlockY(fixed_t(top) - bmaporgy);

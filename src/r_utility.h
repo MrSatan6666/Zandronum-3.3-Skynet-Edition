@@ -108,11 +108,67 @@ private:
 	fixed_t OrgX, OrgY;
 
 	node_t *Find (unsigned int bx, unsigned int by);
+	friend class FMapSquares;
+	static node_t *FindInRect (node_t *node, SQWORD left, SQWORD bottom, SQWORD right, SQWORD top);
 
 	FStartNodes (const FStartNodes &);
 	FStartNodes &operator= (const FStartNodes &);
 };
 extern FStartNodes GameStartNodes, RenderStartNodes;
+
+// What's known about even smaller squares of the map. Both values are in one place, because most of
+// the time is spent on waiting for memory and most things that move need both.
+class FMapSquares
+{
+public:
+	enum
+	{
+		SHIFT = FRACBITS + 5,	// 32 map units
+		PERBLOCK = 4,			// squares per side in a block of the blockmap
+		MAXDIST = 255
+	};
+
+	FMapSquares () : Squares(NULL), Width(0), Height(0) {}
+	~FMapSquares () { Free (); }
+	void Init (const BYTE *dist, unsigned int width, unsigned int height);	// same place as the blockmap
+	void Free ();
+
+	// 0: there may be a line in this square, 1: there may be one in a square next to it and so on
+	unsigned int LineDistance (fixed_t x, fixed_t y) const
+	{
+		const DWORD *square = Find (x, y);
+		return square != NULL ? *square & 255 : 0;
+	}
+	// The subsector of the gameplay nodes, if all of the square is in the same. Otherwise NULL.
+	subsector_t *Subsector (fixed_t x, fixed_t y)
+	{
+		DWORD *square = Find (x, y);
+		if (square == NULL) return NULL;
+		DWORD sub = *square >> 8;
+		if (sub == UNKNOWN) sub = FindSubsector (square);
+		return sub == NOTSINGLE ? NULL : gamesubsectors + (sub - 2);
+	}
+
+private:
+	enum { UNKNOWN, NOTSINGLE };
+
+	DWORD *Squares;			// lowest 8 bits: distance, the others: UNKNOWN, NOTSINGLE or the subsector's number + 2
+	unsigned int Width, Height;
+	fixed_t OrgX, OrgY;
+
+	DWORD *Find (fixed_t x, fixed_t y) const
+	{
+		if (x < OrgX || y < OrgY) return NULL;
+		const unsigned int bx = ((unsigned int)x - (unsigned int)OrgX) >> SHIFT;
+		const unsigned int by = ((unsigned int)y - (unsigned int)OrgY) >> SHIFT;
+		return bx < Width && by < Height ? Squares + by * Width + bx : NULL;
+	}
+	DWORD FindSubsector (DWORD *square);
+
+	FMapSquares (const FMapSquares &);
+	FMapSquares &operator= (const FMapSquares &);
+};
+extern FMapSquares MapSquares;
 fixed_t R_PointToDist2 (fixed_t dx, fixed_t dy);
 void R_ResetViewInterpolation ();
 void R_SetViewSize (int blocks);

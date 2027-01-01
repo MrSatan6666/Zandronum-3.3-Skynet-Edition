@@ -479,11 +479,11 @@ bool AActor::InStateSequence(FState * newstate, FState * basestate)
 int AActor::GetTics(FState * newstate)
 {
 	int tics = newstate->GetTics();
-	if (isFast() && newstate->Fast)
+	if (newstate->Fast && isFast())
 	{
 		return tics - (tics>>1);
 	}
-	else if (isSlow() && newstate->Slow)
+	else if (newstate->Slow && isSlow())
 	{
 		return tics<<1;
 	}
@@ -554,7 +554,7 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 			{ // okay to change sprite
 				// [AK] Check if the player is using a skin that overrides NOSKIN,
 				// except when this actor is a player chunk.
-				const int overrideSkin = IsKindOf( RUNTIME_CLASS( APlayerChunk )) ? -1 : PLAYER_GetOverrideSkin( this->player );
+				const int overrideSkin = ( this->player == NULL ) || IsKindOf( RUNTIME_CLASS( APlayerChunk )) ? -1 : PLAYER_GetOverrideSkin( this->player );
 				// [AK] Don't change to the skin's sprite if the new sprite is TNT1A0.
 				if ((!(flags4 & MF4_NOSKIN) || overrideSkin != -1) && newsprite == SpawnState->sprite && newsprite != SPR_TNT1)
 				{ // [RH] If the new sprite is the same as the original sprite, and
@@ -2107,7 +2107,7 @@ bool P_TooManyEffects (const PClass *type)
 //
 //==========================================================================
 
-static inline bool P_IsClearForEffect (AActor *mo, fixed_t newx, fixed_t newy)
+static bool P_IsClearForEffect (AActor *mo, fixed_t newx, fixed_t newy)
 {
 	if (!((mo->flags & MF_NOCLIP) || (mo->flags2 & MF2_THRUACTORS)) ||
 		(mo->flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE | MF_SKULLFLY)) ||
@@ -4189,13 +4189,113 @@ inline bool AActor::TickQuickly ()
 	return true;
 }
 
+//==========================================================================
+//
+// AActor :: FlyQuickly
+//
+// The same for blood, sparks, smoke and so on that fly through the air. If
+// there's nothing that could be touched (see P_IsClearForEffect), moving them
+// is only this, instead of all that P_XYMovement, P_TryMove, P_CheckPosition
+// and P_ZMovement do. Returns true if everything is done that Tick has to do
+// before the state. Anything that's added to these functions must be checked
+// here, too.
+//
+//==========================================================================
+
+bool AActor::FlyQuickly ()
+{
+	if ((velx | vely) == 0 || state == NULL || player != NULL || Sector == NULL)
+		return false;
+
+	if (flags5 & MF5_NOINTERACTION)
+		return GlideQuickly ();
+
+	if ((level.flags2 & LEVEL2_FROZEN) || CLIENT_PREDICT_IsPredicting () || level.Scrolls != NULL ||
+		(zacompatflags & ZACOMPATF_OLD_ZDOOM_ZMOVEMENT))
+		return false;
+
+	if (waterlevel != 0 || boomwaterlevel != 0 || PoisonDurationReceived != 0 || floorsector != Sector)
+		return false;
+
+	if ((flags & (MF_NOSECTOR | MF_STEALTH | MF_UNMORPHED | MF_FLOAT)) ||
+		(flags2 & (MF2_WINDTHRUST | MF2_PASSMOBJ | MF2_ONMOBJ | MF2_FLOORCLIP | MF2_CANTLEAVEFLOORPIC | MF2_FLY)) ||
+		(flags4 & (MF4_VFRICTION | MF4_SCROLLMOVE)) ||
+		(flags6 & MF6_BOSSCUBE) ||
+		(effects & (FX_ROCKET | FX_GRENADE | FX_VISIBILITYPULSE)))
+		return false;
+
+	// It must stay where it is in the lists (see P_TryMove).
+	if (touching_sectorlist == NULL || !InOneSector)
+		return false;
+	if (!(flags & MF_NOBLOCKMAP) && (BlockNode != NULL || !IsUntouchable ()))
+		return false;
+
+	if ((Sector->MoreFlags & SECF_UNDERWATER) || Sector->heightsec != NULL)
+		return false;
+
+	// Not at the floor or the ceiling, neither now nor after this. The height of both is the same
+	// everywhere in the sector, because P_IsClearForEffect needs that, too.
+	const fixed_t newz = z + velz;
+	if (z <= floorz || newz <= floorz || z + height > ceilingz || newz + height > ceilingz)
+		return false;
+
+	const fixed_t newx = x + velx, newy = y + vely;
+	if (!InventoryIsQuiet () || !P_IsClearForEffect (this, newx, newy) || P_PointInSector (newx, newy) != Sector ||
+		Sector->floorplane.ZatPoint (newx, newy) != floorz || Sector->ceilingplane.ZatPoint (newx, newy) != ceilingz)
+		return false;
+
+	PrevX = x;
+	PrevY = y;
+	PrevZ = z;
+	PrevAngle = angle;
+	x = newx;
+	y = newy;
+	z = newz;
+	if (!(flags & MF_NOGRAVITY))
+		velz -= GetGravity ();
+	subsector = R_PointInSubsector (x, y);
+	dropoffz = floorz;
+	floorpic = Sector->GetTexture (sector_t::floor);
+	ceilingpic = Sector->GetTexture (sector_t::ceiling);
+	ceilingsector = Sector;
+	STFlags |= STFL_POSITIONCHANGED;
+	BlockingMobj = NULL;
+	BlockingLine = NULL;
+	return true;
+}
+
+// For those that only move and never touch anything, as in Tick
+bool AActor::GlideQuickly ()
+{
+	if ((level.flags2 & LEVEL2_FROZEN) || (flags & (MF_NOBLOCKMAP | MF_NOSECTOR)) != MF_NOBLOCKMAP || (flags3 & MF3_ISMONSTER) ||
+		touching_sectorlist == NULL || !InOneSector)
+		return false;
+
+	const fixed_t newx = x + velx, newy = y + vely;
+	if (!P_NoLinesInBox (newx - radius, newy - radius, newx + radius, newy + radius) || P_PointInSector (newx, newy) != Sector)
+		return false;
+
+	PrevX = x;
+	PrevY = y;
+	PrevZ = z;
+	PrevAngle = angle;
+	x = newx;
+	y = newy;
+	z += velz;
+	subsector = R_PointInSubsector (x, y);
+	return true;
+}
+
 //
 // P_MobjThinker
 //
 void AActor::Tick ()
 {
 	if (TickQuickly ())
+	{
+		DThinker::TickedQuickly = true;
 		return;
+	}
 
 	// [BB] Start to measure how much outbound net traffic this call of AActor::Tick() needs.
 	NETWORK_StartTrafficMeasurement ( );
@@ -4218,6 +4318,11 @@ void AActor::Tick ()
 	static const BYTE HereticScrollDirs[4] = { 6, 9, 1, 4 };
 	static const BYTE HereticSpeedMuls[5] = { 5, 10, 25, 30, 35 };
 
+	if (FlyQuickly ())
+	{
+		TickState ();
+		return;
+	}
 
 	AActor *onmo;
 	// [BB] Zandronum's bot handling doesn't need this 'i'.
@@ -4766,6 +4871,12 @@ void AActor::Tick ()
 			if (!PoisonDurationReceived) PoisonDamageReceived = 0;
 		}
 	}
+	TickState ();
+}
+
+// The last part of Tick
+void AActor::TickState ()
+{
 	// [BC] Don't tick states while predicting.
 	if ( CLIENT_PREDICT_IsPredicting( ))
 		return;

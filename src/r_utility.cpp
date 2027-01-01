@@ -541,8 +541,13 @@ node_t *FStartNodes::Find (unsigned int bx, unsigned int by)
 	const SQWORD bottom = (SQWORD)OrgY + ((SQWORD)by << SHIFT);
 	const SQWORD right = MIN<SQWORD> (left + (1 << SHIFT) - 1, FIXED_MAX);
 	const SQWORD top = MIN<SQWORD> (bottom + (1 << SHIFT) - 1, FIXED_MAX);
-	node_t *node = Root;
 
+	return Starts[by * Width + bx] = FindInRect (Root, left, bottom, right, top);
+}
+
+// The last node that all points of this rectangle get to
+node_t *FStartNodes::FindInRect (node_t *node, SQWORD left, SQWORD bottom, SQWORD right, SQWORD top)
+{
 	while (!((size_t)node & 1))
 	{
 		// R_PointOnSide is linear, so if all corners are on the same side, everything between
@@ -559,7 +564,51 @@ node_t *FStartNodes::Find (unsigned int bx, unsigned int by)
 
 		node = (node_t *)node->children[side];
 	}
-	return Starts[by * Width + bx] = node;
+	return node;
+}
+
+//==========================================================================
+//
+// FMapSquares
+//
+//==========================================================================
+
+FMapSquares MapSquares;
+
+void FMapSquares::Free ()
+{
+	delete[] Squares;
+	Squares = NULL;
+	Width = Height = 0;
+}
+
+void FMapSquares::Init (const BYTE *dist, unsigned int width, unsigned int height)
+{
+	Free ();
+	Squares = new DWORD[width * height];
+	for (unsigned int i = 0; i < width * height; i++) Squares[i] = dist[i];		// and UNKNOWN
+	Width = width;
+	Height = height;
+	OrgX = bmaporgx;
+	OrgY = bmaporgy;
+}
+
+// Several threads may do this for the same square at the same time, but they all get the same.
+DWORD FMapSquares::FindSubsector (DWORD *square)
+{
+	DWORD result = NOTSINGLE;
+
+	if (numgamenodes > 0 && numgamesubsectors < 0xfffffd)
+	{
+		const size_t index = square - Squares;
+		const SQWORD left = (SQWORD)OrgX + ((SQWORD)(index % Width) << SHIFT);
+		const SQWORD bottom = (SQWORD)OrgY + ((SQWORD)(index / Width) << SHIFT);
+		const size_t node = (size_t)FStartNodes::FindInRect (gamenodes + numgamenodes - 1, left, bottom,
+			MIN<SQWORD> (left + (1 << SHIFT) - 1, FIXED_MAX), MIN<SQWORD> (bottom + (1 << SHIFT) - 1, FIXED_MAX));
+		if (node & 1) result = (DWORD)((subsector_t *)(node - 1) - gamesubsectors) + 2;
+	}
+	*square = (*square & 255) | (result << 8);
+	return result;
 }
 
 //==========================================================================
@@ -579,7 +628,12 @@ subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 	// single subsector is a special case
 	if (numnodes == 0)
 		return subsectors;
-				
+
+	if (nodes == gamenodes)
+	{
+		subsector_t *const sub = MapSquares.Subsector (x, y);
+		if (sub != NULL) return sub;
+	}
 	node = nodes + numnodes - 1;
 
 	FPointInSubsectorCache &cache = PointInSubsectorCache;

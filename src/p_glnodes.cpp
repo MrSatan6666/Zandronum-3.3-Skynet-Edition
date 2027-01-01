@@ -1316,7 +1316,9 @@ subsector_t *P_PointInSubsector (fixed_t x, fixed_t y)
 	// single subsector is a special case
 	if (numgamenodes == 0)
 		return gamesubsectors;
-				
+
+	subsector_t *const sub = MapSquares.Subsector (x, y);
+	if (sub != NULL) return sub;
 	node = gamenodes + numgamenodes - 1;
 
 	// Same memory as R_PointInSubsector: it's only used when the nodes are the same.

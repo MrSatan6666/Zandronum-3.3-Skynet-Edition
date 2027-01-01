@@ -300,6 +300,13 @@ void P_InitBlockLineBoxes ();
 void P_FreeBlockLineBoxes ();
 
 // If no line touches this box. If that takes a closer look, the answer may be no, too.
+
+// True if it's certain that no line is in the square with this radius around x/y, and that
+// all of it is in the blockmap.
+inline bool P_IsFarFromLines (fixed_t x, fixed_t y, fixed_t radius)
+{
+	return radius >= 0 && ((unsigned int)radius >> FMapSquares::SHIFT) + 1 < MapSquares.LineDistance (x, y);
+}
 bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top);
 
 // A straight way in equal steps, see P_CountFreeSteps

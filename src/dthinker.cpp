@@ -432,7 +432,14 @@ void DThinker::DestroyMostThinkersInList (FThinkerList &list, int stat)
 // will most likely come next. They may be gone by now, so these must never be
 // accessed. They're only good for asking for their memory ahead of time, and it
 // doesn't matter if that's wrong.
-static TArray<size_t> ThinkerOrder[2];	// this tic's and last tic's. The lowest bit is set for those that were asleep.
+static TArray<size_t> ThinkerOrder[2];	// this tic's and last tic's, plus one of these:
+enum
+{
+	THINKER_ASLEEP = 1,
+	THINKER_QUICK = 2,		// it ticked, but had next to nothing to do
+	THINKER_BITS = 3
+};
+bool DThinker::TickedQuickly;
 static int ThisOrder;
 static unsigned int LastOrderPos;
 
@@ -635,33 +642,34 @@ static inline void PrefetchThinkers (const void *node, bool asleep)
 	// Skip those that are gone. If this one is new, stay here.
 	for (unsigned int i = LastOrderPos; i < size && i < LastOrderPos + SEARCH; i++)
 	{
-		if ((LastOrder[i] & ~(size_t)1) == (size_t)node)
+		if ((LastOrder[i] & ~(size_t)THINKER_BITS) == (size_t)node)
 		{
 			LastOrderPos = i + 1;
-			if (i + THINKER_LOOKAHEAD < size && !(LastOrder[i + THINKER_LOOKAHEAD] & 1))
+			if (i + THINKER_LOOKAHEAD < size && !(LastOrder[i + THINKER_LOOKAHEAD] & THINKER_ASLEEP))
 			{
 				for (size_t line = 0; line < THINKER_PREFETCH_REST; line += 64)
 				{
-					PREFETCH_MEMORY ((const char *)LastOrder[i + THINKER_LOOKAHEAD] + line);
+					PREFETCH_MEMORY ((const char *)(LastOrder[i + THINKER_LOOKAHEAD] & ~(size_t)THINKER_BITS) + line);
 				}
 			}
 			// For one that's asleep, only its DThinker part is needed. That goes much faster,
 			// so it must be sooner.
-			if (i + THINKER_LOOKAHEAD_ASLEEP < size && (LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & 1))
+			if (i + THINKER_LOOKAHEAD_ASLEEP < size && (LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & THINKER_ASLEEP))
 			{
-				PREFETCH_MEMORY ((const char *)(LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & ~(size_t)1));
-				PREFETCH_MEMORY ((const char *)(LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & ~(size_t)1) + sizeof(DThinker) - 1);
+				PREFETCH_MEMORY ((const char *)(LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & ~(size_t)THINKER_BITS));
+				PREFETCH_MEMORY ((const char *)(LastOrder[i + THINKER_LOOKAHEAD_ASLEEP] & ~(size_t)THINKER_BITS) + sizeof(DThinker) - 1);
 			}
 			break;
 		}
 	}
 }
 
-// If this comes next and was asleep last tic
-static inline bool WasAsleep (const void *node)
+// If this comes next and was asleep last tic or had next to nothing to do. Then what PrefetchThinkers
+// has asked for is enough.
+static inline bool WasQuick (const void *node)
 {
 	const TArray<size_t> &LastOrder = ThinkerOrder[ThisOrder ^ 1];
-	return LastOrderPos < LastOrder.Size () && LastOrder[LastOrderPos] == ((size_t)node | 1);
+	return LastOrderPos < LastOrder.Size () && LastOrder[LastOrderPos] - (size_t)node - 1 < THINKER_BITS;
 }
 
 int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
@@ -679,6 +687,7 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 		++count;
 		NextToThink = node->NextThinker;
 		const bool asleep = node->Asleep && dest == NULL && !(node->ObjectFlags & (OF_JustSpawned | OF_EuthanizeMe));
+		const unsigned int place = ThinkerOrder[ThisOrder].Size ();
 		PrefetchThinkers (node, asleep);
 		if (asleep)
 		{
@@ -689,7 +698,7 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 		// Most of the time here is spent on waiting for the next thinker's
 		// memory, so ask for it now. That's only a hint: it doesn't matter
 		// if it's something smaller than an actor.
-		if (!WasAsleep (NextToThink)) for (size_t line = 0; line < THINKER_PREFETCH; line += 64)
+		if (!WasQuick (NextToThink)) for (size_t line = 0; line < THINKER_PREFETCH; line += 64)
 		{
 			PREFETCH_MEMORY((const char *)NextToThink + line);
 		}
@@ -716,7 +725,9 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 				( node != static_cast<DThinker *>( players[consoleplayer].mo )))
 			{
 				FThinkProfile::FScope profile (FThinkProfile::THING, ThinkProfiling ? node->GetClass () : NULL);
+				TickedQuickly = false;
 				node->Tick();
+				if (TickedQuickly) ThinkerOrder[ThisOrder][place] |= THINKER_QUICK;
 			}
 			node->ObjectFlags &= ~OF_JustSpawned;
 			if (ThinkProfiling)

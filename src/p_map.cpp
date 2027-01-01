@@ -304,12 +304,15 @@ void P_FindFloorCeiling(AActor *actor, int flags)
 	tmf.abovemidtex = false;
 	validcount++;
 
-	FBlockLinesIterator it(box);
-	line_t *ld;
-
-	while ((ld = it.Next()))
+	if (!P_IsFarFromLines(tmf.x, tmf.y, actor->radius))
 	{
-		PIT_FindFloorCeiling(ld, box, tmf, flags);
+		FBlockLinesIterator it(box);
+		line_t *ld;
+
+		while ((ld = it.Next()))
+		{
+			PIT_FindFloorCeiling(ld, box, tmf, flags);
+		}
 	}
 
 	if (tmf.touchmidtex) tmf.dropoffz = tmf.floorz;
@@ -1955,17 +1958,25 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 		return tm.ceilingz - tm.floorz >= thing->height;
 	}
 
-	// PIT_CheckLine does nothing for lines that aren't near.
-	FBlockLinesIterator it(box, !P_IsSpectatorUnrestricted(thing));
-	line_t *ld;
+	const bool unrestrictedSpectator = P_IsSpectatorUnrestricted(thing);
 
 	fixed_t thingdropoffz = tm.floorz;
 	//bool onthing = (thingdropoffz != tmdropoffz);
 	tm.floorz = tm.dropoffz;
 
 	bool good = true;
-	const bool unrestrictedSpectator = P_IsSpectatorUnrestricted(thing);
 	tm.TouchesNoLines = !unrestrictedSpectator;
+
+	// PIT_CheckLine does nothing for lines that aren't near.
+	if (!unrestrictedSpectator && P_IsFarFromLines(x, y, thing->radius))
+	{
+		if (tm.ceilingz - tm.floorz < thing->height) return false;
+		if (tm.stepthing != NULL) tm.dropoffz = thingdropoffz;
+		return (thing->BlockingMobj = thingblocker) == NULL;
+	}
+
+	FBlockLinesIterator it(box, !unrestrictedSpectator);
+	line_t *ld;
 
 	while ((ld = it.Next()))
 	{
@@ -7336,6 +7347,8 @@ void P_DelSeclist(msecnode_t *node)
 //
 //=============================================================================
 
+static void AddSectorsOfLines(AActor *thing);
+
 void P_CreateSecNodeList(AActor *thing, fixed_t x, fixed_t y)
 {
 	msecnode_t *node;
@@ -7352,6 +7365,34 @@ void P_CreateSecNodeList(AActor *thing, fixed_t x, fixed_t y)
 		node = node->m_tnext;
 	}
 
+	if (!P_IsFarFromLines(thing->x, thing->y, thing->radius)) AddSectorsOfLines(thing);
+
+	// Add the sector of the (x,y) point to sector_list.
+
+	sector_list = P_AddSecnode(thing->Sector, thing, sector_list);
+
+	// Now delete any nodes that won't be used. These are the ones where
+	// m_thing is still NULL.
+
+	node = sector_list;
+	while (node)
+	{
+		if (node->m_thing == NULL)
+		{
+			if (node == sector_list)
+				sector_list = node->m_tnext;
+			node = P_DelSecnode(node);
+		}
+		else
+		{
+			node = node->m_tnext;
+		}
+	}
+}
+
+// Adds the sectors of all lines that cross through the object.
+static void AddSectorsOfLines(AActor *thing)
+{
 	FBoundingBox box(thing->x, thing->y, thing->radius);
 	FBlockLinesIterator it(box, true);
 	line_t *ld;
@@ -7385,28 +7426,6 @@ void P_CreateSecNodeList(AActor *thing, fixed_t x, fixed_t y)
 
 		if (ld->backsector)
 			sector_list = P_AddSecnode(ld->backsector, thing, sector_list);
-	}
-
-	// Add the sector of the (x,y) point to sector_list.
-
-	sector_list = P_AddSecnode(thing->Sector, thing, sector_list);
-
-	// Now delete any nodes that won't be used. These are the ones where
-	// m_thing is still NULL.
-
-	node = sector_list;
-	while (node)
-	{
-		if (node->m_thing == NULL)
-		{
-			if (node == sector_list)
-				sector_list = node->m_tnext;
-			node = P_DelSecnode(node);
-		}
-		else
-		{
-			node = node->m_tnext;
-		}
 	}
 }
 
