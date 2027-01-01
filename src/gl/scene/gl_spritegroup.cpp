@@ -51,6 +51,7 @@
 #include "gl/system/gl_cvars.h"
 #include "gl/data/gl_data.h"
 #include "gl/gl_functions.h"
+#include "gl/models/gl_models.h"
 #include "g_level.h"
 #include "doomstat.h"
 #include "prefetch.h"
@@ -104,19 +105,19 @@ bool FSpriteGrouper::GetCells(const GLSprite *sprite, FCellRange &range)
 	float angle, anglesize;		// horizontal range
 	float bottom, top;			// vertical range
 
-	if (sprite->UsesXYBillboard())
+	if (sprite->modelframe != NULL || sprite->UsesXYBillboard())
 	{
-		// This gets rotated around its center so use the bounding sphere.
+		// This gets rotated around its center so use the bounding sphere. For models the corners are all the same.
 		const float dx = (sprite->x1 + sprite->x2) * 0.5f - camx;
 		const float dy = (sprite->y1 + sprite->y2) * 0.5f - camy;
 		const float dz = (sprite->z1 + sprite->z2) * 0.5f - camz;
 		const float sx = sprite->x2 - sprite->x1;
 		const float sy = sprite->y2 - sprite->y1;
 		const float sz = sprite->z2 - sprite->z1;
-		const float radius = sqrtf(sx*sx + sy*sy + sz*sz) * 0.5f;
+		const float radius = sprite->modelframe != NULL ? gl_GetModelRadius(sprite->modelframe, sprite->actor) : sqrtf(sx*sx + sy*sy + sz*sz) * 0.5f;
 		const float dist = sqrtf(dx*dx + dy*dy);
 
-		if (dist < radius * 1.5f + 1.f) return false;
+		if (!(dist >= radius * 1.5f + 1.f)) return false;
 
 		const float size = asinf(radius / dist);
 		const float center = FastAtan(dz / dist);
@@ -177,6 +178,10 @@ bool FSpriteGrouper::GetCells(const GLSprite *sprite, FCellRange &range)
 
 bool FSpriteGrouper::IsCompatible(const GLSprite *a, const void *atex, int astyle, const GLSprite *b, const void *btex, int bstyle)
 {
+	if (a->modelframe != NULL || b->modelframe != NULL)
+	{
+		return atex == btex && a->modelframe != NULL && b->modelframe != NULL && a->RenderStyle.AsDWORD == b->RenderStyle.AsDWORD;
+	}
 	if (astyle >= 0 || bstyle >= 0)
 	{
 		// Premultiplied sprites only need the same texture mode, the rest is in the vertices.
@@ -214,6 +219,7 @@ unsigned int FSpriteGrouper::GetHash(const GLSprite *sprite, const void *texture
 
 const void *FSpriteGrouper::GetTexture(const GLSprite *sprite)
 {
+	if (sprite->modelframe != NULL) return sprite->modelframe->models[0];
 	if (sprite->gltexture != NULL)
 	{
 		const int page = sprite->gltexture->GetSpriteAtlasPage(sprite->Colormap.colormap, sprite->translation);
@@ -625,6 +631,16 @@ void FSpriteQuads::Draw(const TArray<int> &items, const TArray<int> *order, TArr
 	while (i < count)
 	{
 		const unsigned firstpos = order != NULL ? (*order)[i] : i;
+		if (sprites[items[i]].modelframe != NULL)
+		{
+			SpriteModel.Clock();
+			sprites[items[i]].Draw(GLPASS_TRANSLUCENT);
+			if (i + 1 >= count || sprites[items[i + 1]].modelframe == NULL) gl_EndModels();
+			SpriteModel.Unclock();
+			sprite_models++;
+			i++;
+			continue;
+		}
 		SpriteSingle.Clock();
 		sprites[items[i]].Draw(GLPASS_TRANSLUCENT);
 		SpriteSingle.Unclock();

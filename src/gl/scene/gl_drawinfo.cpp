@@ -59,6 +59,7 @@
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_templates.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/models/gl_models.h"
 
 FDrawInfo * gl_drawinfo;
 
@@ -874,6 +875,7 @@ void GLDrawList::DoDraw(int pass, int i)
 			GLSprite * s=&sprites[drawitems[i].index];
 			RenderSprite.Clock();
 			s->Draw(pass);
+			if (s->modelframe != NULL) gl_EndModels();
 			RenderSprite.Unclock();
 		}
 		break;
@@ -895,7 +897,7 @@ void GLDrawList::DrawSortedItem(int i)
 {
 	// The order may only be changed if this reduces the number of draw calls.
 	if (gl_Batch.IsActive() && !GLRenderer->mStereoView && 
-		drawitems[i].rendertype == GLDIT_SPRITE && sprites[drawitems[i].index].modelframe == NULL)
+		drawitems[i].rendertype == GLDIT_SPRITE)
 	{
 		PendingSprites.Push(drawitems[i].index);
 	}
@@ -909,7 +911,7 @@ void GLDrawList::DrawSortedItem(int i)
 // The same for a sprite. This is an index into sprites.
 void GLDrawList::DrawSortedSprite(int i)
 {
-	if (gl_Batch.IsActive() && !GLRenderer->mStereoView && sprites[i].modelframe == NULL)
+	if (gl_Batch.IsActive() && !GLRenderer->mStereoView)
 	{
 		PendingSprites.Push(i);
 	}
@@ -918,6 +920,7 @@ void GLDrawList::DrawSortedSprite(int i)
 		DrawPendingSprites();
 		RenderSprite.Clock();
 		sprites[i].Draw(GLPASS_TRANSLUCENT);
+		if (sprites[i].modelframe != NULL) gl_EndModels();
 		RenderSprite.Unclock();
 	}
 }
@@ -938,12 +941,19 @@ void GLDrawList::DrawPendingSprites()
 	else
 	{
 		SpriteSingle.Clock();
-		sprite_singles += PendingSprites.Size();
-		sprite_alone[SPRITEALONE_LIST] += PendingSprites.Size();
 		for (unsigned int i = 0; i < PendingSprites.Size(); i++)
 		{
-			sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);
+			GLSprite &sprite = sprites[PendingSprites[i]];
+			if (sprite.modelframe == NULL)
+			{
+				gl_EndModels();
+				sprite_singles++;
+				sprite_alone[SPRITEALONE_LIST]++;
+			}
+			else sprite_models++;
+			sprite.Draw(GLPASS_TRANSLUCENT);
 		}
+		gl_EndModels();
 		SpriteSingle.Unclock();
 	}
 	PendingSprites.Clear();
@@ -990,10 +1000,10 @@ void GLDrawList::DrawSorted()
 	{
 		// PendingSprites is always empty here.
 		SpriteSort.Clock();
-		const bool nomodels = SortOnlySprites(PendingSprites);
+		SortOnlySprites(PendingSprites);
 		SpriteSort.Unclock();
 		gl_Batch.Begin();
-		if (!nomodels || !gl_Batch.IsActive() || GLRenderer->mStereoView)
+		if (!gl_Batch.IsActive() || GLRenderer->mStereoView)
 		{
 			static TArray<int> order;
 			order = PendingSprites;

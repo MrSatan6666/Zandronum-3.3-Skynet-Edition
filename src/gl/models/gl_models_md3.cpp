@@ -42,6 +42,7 @@
 #include "m_crc32.h"
 
 #include "gl/renderer/gl_renderstate.h"
+#include "gl/renderer/gl_batch.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/models/gl_models.h"
 #include "gl/textures/gl_material.h"
@@ -148,6 +149,8 @@ bool FMD3Model::Load(const char * path, int, const char * buffer, int length)
 	md3_surface_t * surf = (md3_surface_t*)(buffer + LittleLong(hdr->Ofs_Surfaces));
 
 	surfaces = new MD3Surface[numSurfaces];
+	float maxdist = 0;
+	canbatch = true;
 	for(int i=0;i<numSurfaces;i++)
 	{
 		MD3Surface * s = &surfaces[i];
@@ -201,8 +204,11 @@ bool FMD3Model::Load(const char * path, int, const char * buffer, int length)
 			s->vertices[i].y = LittleShort(vt[i].y)/64.f;
 			s->vertices[i].z = LittleShort(vt[i].z)/64.f * rModelAspectMod;
 			UnpackVector( LittleShort(vt[i].n), s->vertices[i].nx, s->vertices[i].ny, s->vertices[i].nz);
+			maxdist = MAX(maxdist, s->vertices[i].x * s->vertices[i].x + s->vertices[i].y * s->vertices[i].y + s->vertices[i].z * s->vertices[i].z);
 		}
+		if (s->numTriangles * 3 > MAX_BATCH_MODEL) canbatch = false;
 	}
+	radius = sqrtf(maxdist);
 	return true;
 }
 
@@ -218,18 +224,19 @@ int FMD3Model::FindFrame(const char * name)
 void FMD3Model::RenderTriangles(MD3Surface * surf, MD3Vertex * vert)
 {
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLES);
+	gl_Batch.BeginPrimitive(GL_TRIANGLES);
 	for(int i=0; i<surf->numTriangles;i++)
 	{
 		for(int j=0;j<3;j++)
 		{
 			int x = surf->tris[i].VertIndex[j];
 
-			glTexCoord2fv(&surf->texcoords[x].s);
-			glVertex3f(vert[x].x, vert[x].z, vert[x].y);
+			const float pos[3] = { vert[x].x, vert[x].z, vert[x].y };
+			gl_Batch.TexCoord(surf->texcoords[x].s, surf->texcoords[x].t);
+			gl_ModelVertex(pos);
 		}
 	}
-	glEnd();
+	gl_Batch.EndPrimitive();
 }
 
 void FMD3Model::RenderFrame(FTexture * skin, int frameno, int cm, int translation)

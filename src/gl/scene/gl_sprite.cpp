@@ -445,7 +445,6 @@ void GLSprite::Draw(int pass)
 	}
 	else
 	{
-		FRenderBatchSuspender suspender;
 		gl_RenderModel(this, Colormap.colormap);
 	}
 

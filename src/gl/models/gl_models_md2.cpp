@@ -44,6 +44,7 @@
 #include "m_crc32.h"
 
 #include "gl/renderer/gl_renderstate.h"
+#include "gl/renderer/gl_batch.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/models/gl_models.h"
 #include "gl/textures/gl_material.h"
@@ -211,6 +212,7 @@ bool FDMDModel::Load(const char * path, int, const char * buffer, int length)
 				vertexUsage[short(triangles[i][k].vertexIndices[c])] |= 1 << i;
 
 	loaded=true;
+	CalcRadius();
 	return true;
 }
 
@@ -258,6 +260,20 @@ int FDMDModel::FindFrame(const char * name)
 	return -1;
 }
 
+void FDMDModel::CalcRadius()
+{
+	float maxdist = 0;
+	for (int i = 0; i < info.numFrames; i++)
+	{
+		for (int k = 0; k < info.numVertices; k++)
+		{
+			const float *v = frames[i].vertices[k].xyz;
+			maxdist = MAX(maxdist, v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+		}
+	}
+	radius = sqrtf(maxdist);
+}
+
 //===========================================================================
 //
 // Render a set of GL commands using the given data.
@@ -276,7 +292,7 @@ void FDMDModel::RenderGLCommands(void *glCommands, unsigned int numVertices,FMod
 		pos += 4;
 
 		// The type of primitive depends on the sign.
-		glBegin(count > 0 ? GL_TRIANGLE_STRIP : GL_TRIANGLE_FAN);
+		gl_Batch.BeginPrimitive(count > 0 ? GL_TRIANGLE_STRIP : GL_TRIANGLE_FAN);
 		count = abs(count);
 
 		while(count--)
@@ -284,11 +300,11 @@ void FDMDModel::RenderGLCommands(void *glCommands, unsigned int numVertices,FMod
 			v = (FGLCommandVertex *) pos;
 			pos += sizeof(FGLCommandVertex);
 
-			glTexCoord2fv(&v->s);
-			glVertex3fv((float*)&vertices[v->index]);
+			gl_Batch.TexCoord(v->s, v->t);
+			gl_ModelVertex(vertices[v->index].xyz);
 		}
 
-		glEnd();
+		gl_Batch.EndPrimitive();
 	}
 }
 
@@ -497,6 +513,7 @@ bool FMD2Model::Load(const char * path, int, const char * buffer, int length)
 		skins[i] = LoadSkin(path, buffer + info.offsetSkins + i*64);
 	}
 	loaded=true;
+	CalcRadius();
 	return true;
 }
 

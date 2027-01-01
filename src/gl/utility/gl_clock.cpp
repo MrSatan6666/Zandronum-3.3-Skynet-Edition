@@ -24,9 +24,9 @@
 glcycle_t RenderWall,SetupWall,ClipWall,SplitWall;
 glcycle_t RenderFlat,SetupFlat;
 glcycle_t RenderSprite,SetupSprite;
-glcycle_t SpriteSort, SpriteLight, SpriteMake, SpriteOrder, SpriteSingle, SpriteFlush, SpriteSpace, SpriteCopy, SpriteCall;
+glcycle_t SpriteSort, SpriteLight, SpriteMake, SpriteOrder, SpriteSingle, SpriteModel, SpriteFlush, SpriteSpace, SpriteCopy, SpriteCall;
 glcycle_t LightLinking;	// which surfaces the lights that moved reach now
-int sprite_runs, sprite_singles;
+int sprite_runs, sprite_singles, sprite_models;
 int sprite_alone[NUM_SPRITEALONE];
 static const FMaterial *AloneImage;		// the most common one (if it's more than half of them)
 static int AloneImageCount;
@@ -157,11 +157,12 @@ void ResetProfilingData()
 	SpriteMake.Reset();
 	SpriteOrder.Reset();
 	SpriteSingle.Reset();
+	SpriteModel.Reset();
 	SpriteFlush.Reset();
 	SpriteSpace.Reset();
 	SpriteCopy.Reset();
 	SpriteCall.Reset();
-	sprite_runs = sprite_singles = 0;
+	sprite_runs = sprite_singles = sprite_models = 0;
 	memset(sprite_alone, 0, sizeof(sprite_alone));
 	AloneImage = NULL;
 	AloneImageCount = 0;
@@ -192,15 +193,15 @@ static void AppendRenderTimes(FString &str)
 	str.AppendFormat("W: Render=%2.3f, Split = %2.3f, Setup=%2.3f, Clip=%2.3f\n"
 		"F: Render=%2.3f, Setup=%2.3f\n"
 		"S: Render=%2.3f, Setup=%2.3f\n"
-		"S render parts: Lights=%2.3f, Make=%2.3f, Order=%2.3f, Single=%2.3f, Flush=%2.3f, Space=%2.3f, Copy=%2.3f, Call=%2.3f (Sort=%2.3f)\n"
-		"S: %d sprites, %d big draws, %d drawn alone, %d draw calls in all, %d image sheets of %d\n"
+		"S render parts: Lights=%2.3f, Make=%2.3f, Order=%2.3f, Single=%2.3f, Models=%2.3f, Flush=%2.3f, Space=%2.3f, Copy=%2.3f, Call=%2.3f (Sort=%2.3f)\n"
+		"S: %d sprites, %d big draws, %d drawn alone, %d models, %d draw calls in all, %d image sheets of %d\n"
 		"Alone: first of a draw: %d, new image: %d, special: %d, different: %d, whole list: %d (%s)\n"
 		"Map: %d walls, %d flats, areas out of view: %d, hidden: %d, in part: %d, tested: %d%s, missing textures=%2.3f\n"
 		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Moved lights=%2.3f, Finish=%2.3f\n",
 	RenderWall.TimeMS(), SplitWall.TimeMS(), setupwall, clipwall, RenderFlat.TimeMS(), SetupFlat.TimeMS(),
 	RenderSprite.TimeMS(), SetupSprite.TimeMS(),
-	SpriteLight.TimeMS(), SpriteMake.TimeMS(), SpriteOrder.TimeMS(), SpriteSingle.TimeMS(), SpriteFlush.TimeMS(), SpriteSpace.TimeMS(), SpriteCopy.TimeMS(), SpriteCall.TimeMS(), SpriteSort.TimeMS(),
-	rendered_sprites, sprite_runs, sprite_singles, batch_drawcalls, gl_SpriteAtlas.NumPages(), gl_SpriteAtlas.PageSize(),
+	SpriteLight.TimeMS(), SpriteMake.TimeMS(), SpriteOrder.TimeMS(), SpriteSingle.TimeMS(), SpriteModel.TimeMS(), SpriteFlush.TimeMS(), SpriteSpace.TimeMS(), SpriteCopy.TimeMS(), SpriteCall.TimeMS(), SpriteSort.TimeMS(),
+	rendered_sprites, sprite_runs, sprite_singles, sprite_models, batch_drawcalls, gl_SpriteAtlas.NumPages(), gl_SpriteAtlas.PageSize(),
 	sprite_singles - sprite_alone[SPRITEALONE_NEWIMAGE] - sprite_alone[SPRITEALONE_SPECIAL] - sprite_alone[SPRITEALONE_DIFFERENT] - sprite_alone[SPRITEALONE_LIST],
 	sprite_alone[SPRITEALONE_NEWIMAGE], sprite_alone[SPRITEALONE_SPECIAL], sprite_alone[SPRITEALONE_DIFFERENT], sprite_alone[SPRITEALONE_LIST],
 	AloneImageCount > 0 && AloneImage != NULL ? AloneImage->tex->Name : "-",

@@ -189,7 +189,7 @@ void FRenderBatch::RestartVertexBuffer()
 
 void FRenderBatch::AddIndices(unsigned int first, unsigned int count)
 {
-	const unsigned int needed = (count - 2) * 3;
+	const unsigned int needed = mPrimType == GL_TRIANGLES ? count : (count - 2) * 3;
 	if (mIndexCount + needed > mIndices.Size()) mIndices.Reserve(MAX(4096u, mIndices.Size() + needed));
 
 	unsigned int *index = &mIndices[mIndexCount];
@@ -202,6 +202,10 @@ void FRenderBatch::AddIndices(unsigned int first, unsigned int count)
 			*index++ = first + i - 1 - (i & 1);
 			*index++ = first + i;
 		}
+	}
+	else if (mPrimType == GL_TRIANGLES)
+	{
+		for (unsigned int i = 0; i < count; i++) *index++ = first + i;
 	}
 	else
 	{
