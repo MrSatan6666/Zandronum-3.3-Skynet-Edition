@@ -15,11 +15,12 @@ struct subsector_t;
 // FSpriteQuads
 //
 // Works out the vertices of many translucent sprites at once, on several
-// threads. This is only done for ordinary ones, whose image is in the sprite
-// atlas and that need no special drawing code. All others are left out and
+// threads. This is only done for ordinary ones, that need no special drawing code.
+// Those whose image isn't in the sprite atlas can only follow others with the
+// same image. All others are left out and
 // have to be drawn with GLSprite::Draw.
 //
-// The vertices are the same as Draw would make, bit for bit. To be sure, the
+// The vertices are the same as Draw would make. To be sure, the
 // first sprite of each run is drawn with Draw and compared.
 //
 //==========================================================================
@@ -30,11 +31,13 @@ struct FSpriteQuadInfo
 	int style;				// as GLSprite::PremultipliedTextureMode
 	bool found;				// the two above are valid
 	bool valid;				// there are vertices
+	BYTE why;				// if not: the reason, see ESpriteAlone
 
 	bool nofog;				// can be drawn with any fog
 	bool bright;
-	short page;
+	short page;				// -1: not in the atlas
 	int effect;
+	int translation;		// only if it's not in the atlas
 	int fogset;
 	PalEntry fogcolor;
 	float warptime;
@@ -46,7 +49,8 @@ struct FSpriteQuadInfo
 
 	bool SameState(const FSpriteQuadInfo &o) const
 	{
-		return page == o.page && bright == o.bright && style == o.style && effect == o.effect && warptime == o.warptime;
+		return page == o.page && bright == o.bright && style == o.style && effect == o.effect && warptime == o.warptime &&
+			(page >= 0 || (texture == o.texture && translation == o.translation));
 	}
 };
 
@@ -112,6 +116,9 @@ public:
 // the ones with the same texture come together, but it never swaps two of
 // them if they could overlap. Therefore the rendered image is the same.
 //
+// The exception is two additive sprites: they only add to what's there, so it
+// doesn't matter which one is first. What's between them can still matter.
+//
 //==========================================================================
 
 class FSpriteGrouper
@@ -154,13 +161,15 @@ class FSpriteGrouper
 	// The last group with a sprite in this cell, plus mCellBase. Anything below mCellBase
 	// is from an earlier call and means that the cell is empty. This avoids clearing 512 KB
 	// each time, which used to take longer than everything else in here.
-	int mCells[ROWS][COLUMNS];
+	// The second value is the last group with something that isn't additive.
+	int mCells[ROWS][COLUMNS][2];
 	int mCellBase;
 
 	static bool GetCells(const GLSprite *sprite, FCellRange &range);
 	static bool IsCompatible(const GLSprite *a, const void *atex, int astyle, const GLSprite *b, const void *btex, int bstyle);
 	static unsigned int GetHash(const GLSprite *sprite, const void *texture);
 	static const void *GetTexture(const GLSprite *sprite);
+	static bool IsAdditive(const GLSprite *sprite);
 
 public:
 	FSpriteGrouper() : mCellBase(0x40000000) {}

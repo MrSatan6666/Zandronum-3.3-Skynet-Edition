@@ -939,6 +939,7 @@ void GLDrawList::DrawPendingSprites()
 	{
 		SpriteSingle.Clock();
 		sprite_singles += PendingSprites.Size();
+		sprite_alone[SPRITEALONE_LIST] += PendingSprites.Size();
 		for (unsigned int i = 0; i < PendingSprites.Size(); i++)
 		{
 			sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);

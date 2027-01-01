@@ -224,6 +224,19 @@ const void *FSpriteGrouper::GetTexture(const GLSprite *sprite)
 
 //==========================================================================
 //
+// If the sprite's color is just added to the one behind it. The sum is the
+// same in any order, even where it's limited to the brightest color.
+//
+//==========================================================================
+
+bool FSpriteGrouper::IsAdditive(const GLSprite *sprite)
+{
+	const FRenderStyle &style = sprite->RenderStyle;
+	return style.BlendOp == STYLEOP_Add && style.DestAlpha == STYLEALPHA_One && (style.SrcAlpha == STYLEALPHA_Src || style.SrcAlpha == STYLEALPHA_One);
+}
+
+//==========================================================================
+//
 // Each sprite is added to the last group that's compatible with it, unless
 // a later group already contains something that it might overlap with. If
 // that's the case the sprite has to start a new group.
@@ -249,7 +262,7 @@ bool FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 			{
 				// The same as IsCompatible for two images in the atlas, without getting the sprites
 				const FSpriteQuadInfo &a = (*infos)[i - 1], &b = (*infos)[i];
-				if (a.texture != b.texture || a.style != b.style || a.overrideshader != b.overrideshader ||
+				if (a.texture != b.texture || a.translation != b.translation || a.style != b.style || a.overrideshader != b.overrideshader ||
 					a.colormap != b.colormap || a.fadecolor.d != b.fadecolor.d) breaks++;
 				continue;
 			}
@@ -273,19 +286,23 @@ bool FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 		mCellBase = 1;
 	}
 
-	int everywhere = -1;	// The last group with a sprite that covers everything
+	// The last group with a sprite that covers everything, and the last one with such a sprite
+	// that isn't additive. Here and in mCells, [1] is what an additive sprite has to stay behind.
+	int everywhere[2] = { -1, -1 };
+	int last[2] = { -1, -1 };	// the same for any sprite
 
 	for (unsigned int i = 0; i < items.Size(); i++)
 	{
 		const GLSprite *sprite = &sprites[items[i]];
 		FCellRange range;
 		const bool valid = GetCells(sprite, range);
+		const int additive = IsAdditive(sprite);
 
 		// Everything that's behind this sprite is in this group or in an earlier one.
-		int behind = everywhere;
+		int behind = everywhere[additive];
 		if (!valid)
 		{
-			behind = (int)mGroups.Size() - 1;
+			behind = last[additive];
 		}
 		else
 		{
@@ -293,7 +310,7 @@ bool FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 			{
 				for (int x = 0; x < range.numcolumns; x++)
 				{
-					const int group = mCells[y][(range.column + x) & (COLUMNS - 1)] - mCellBase;
+					const int group = mCells[y][(range.column + x) & (COLUMNS - 1)][additive] - mCellBase;
 					if (group > behind) behind = group;
 				}
 			}
@@ -320,18 +337,23 @@ bool FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 			group = mHash[hash] = mGroups.Push(newgroup);
 		}
 
+		last[0] = MAX(last[0], group);
+		if (!additive) last[1] = MAX(last[1], group);
 		if (!valid)
 		{
-			everywhere = MAX(everywhere, group);
+			everywhere[0] = MAX(everywhere[0], group);
+			if (!additive) everywhere[1] = MAX(everywhere[1], group);
 		}
 		else
 		{
-			// This group can't be earlier than any other one in here.
+			const int value = group + mCellBase;
 			for (int y = range.row; y < range.row + range.numrows; y++)
 			{
 				for (int x = 0; x < range.numcolumns; x++)
 				{
-					mCells[y][(range.column + x) & (COLUMNS - 1)] = group + mCellBase;
+					int *cell = mCells[y][(range.column + x) & (COLUMNS - 1)];
+					if (cell[0] < value) cell[0] = value;
+					if (!additive && cell[1] < value) cell[1] = value;
 				}
 			}
 		}
@@ -466,27 +488,49 @@ void FSpriteQuads::MakeQuads(unsigned from, unsigned to)
 void FSpriteQuads::MakeQuad(const GLSprite &sprite, FSpriteQuadInfo &info, FBatchVertex *vertices) const
 {
 	info.found = info.valid = false;
+	info.why = SPRITEALONE_SPECIAL;
 	if (sprite.modelframe != NULL || sprite.Colormap.colormap != CM_DEFAULT) return;
-	if (sprite.gltexture == NULL ? sprite.particle == NULL || sprite.actor != NULL : !sprite.gltexture->IsTransparencyKnown()) return;
+	if (sprite.gltexture == NULL)
+	{
+		if (sprite.particle == NULL || sprite.actor != NULL) return;
+	}
+	else if (!sprite.gltexture->IsTransparencyKnown())
+	{
+		info.why = SPRITEALONE_NEWIMAGE;
+		return;
+	}
 
 	// Brightmaps are not used with fog.
 	const bool blackfade = gl_isBlack(sprite.Colormap.FadeColor);
 	const bool brightmap = blackfade && !(level.flags & LEVEL_HASFADETABLE) && sprite.RenderStyle.BlendOp == STYLEOP_Add;
 
 	FSpriteAtlasEntry atlas;
+	bool owntexture = false;
 	if (sprite.gltexture == NULL)
 	{
 		if (sprite.RenderStyle.BlendOp != STYLEOP_Add || !mPremultiply[0] || !gl_SpriteAtlas.FindWhite(atlas)) return;
 		info.effect = 0;
 		info.warptime = 1.f;
 	}
-	else if (!sprite.gltexture->FindSpriteAtlas(sprite.translation, sprite.OverrideShader, brightmap, atlas, info.effect, info.warptime)) return;
+	else if (!sprite.gltexture->FindSpriteAtlas(sprite.translation, sprite.OverrideShader, brightmap, atlas, info.effect, info.warptime, owntexture))
+	{
+		if (!owntexture)
+		{
+			if (sprite.gltexture->SpriteAtlasUsable(CM_DEFAULT, sprite.OverrideShader)) info.why = SPRITEALONE_NEWIMAGE;
+			return;
+		}
+		// The coordinates in the image are those in its own texture.
+		atlas.page = -1;
+		atlas.u0 = atlas.v0 = 0;
+		atlas.su = atlas.sv = 1;
+	}
 
 	info.style = sprite.PremultipliedTextureMode();
 	// As in FMaterial::BindSpriteAtlas
-	const bool sharedbright = mShareBright && info.style >= 0 && info.effect == 0 && gl_SpriteAtlas.HasBright(atlas.page);
+	const bool sharedbright = !owntexture && mShareBright && info.style >= 0 && info.effect == 0 && gl_SpriteAtlas.HasBright(atlas.page);
 	if (sharedbright) info.effect = 3;
-	info.texture = (const void *)(size_t)(atlas.page * 2 + 1 + (info.effect == 3));
+	info.texture = owntexture ? sprite.gltexture : (const void *)(size_t)(atlas.page * 2 + 1 + (info.effect == 3));
+	info.translation = owntexture ? sprite.translation : 0;
 	info.overrideshader = sprite.OverrideShader;
 	info.colormap = sprite.Colormap.colormap;
 	info.fadecolor = sprite.Colormap.FadeColor;
@@ -585,17 +629,22 @@ void FSpriteQuads::Draw(const TArray<int> &items, const TArray<int> *order, TArr
 		sprites[items[i]].Draw(GLPASS_TRANSLUCENT);
 		SpriteSingle.Unclock();
 		sprite_singles++;
-		i++;
 
 		// Everything that has the same state can follow without having to set it again. The last
 		// sprite is always drawn the normal way, so that all settings are what they would be.
 		const FSpriteQuadInfo &first = mInfos[firstpos];
-		if (i + 1 >= count || !first.valid || gl_SpriteAtlas.Generation() != mGeneration) continue;
+		if (!first.valid) gl_CountSpriteAlone(first.why, sprites[items[i]].gltexture);
+		i++;
+		if (i + 1 >= count || !first.valid) continue;
 		bool only;
-		if (!gl_Batch.IsLastQuad(&mVertices[firstpos * 4], only)) continue;
 		int fogset;
 		PalEntry fogcolor;
-		if (!gl_RenderState.GetBatchFog(fogset, fogcolor)) continue;
+		if (gl_SpriteAtlas.Generation() != mGeneration || !gl_Batch.IsLastQuad(&mVertices[firstpos * 4], only) ||
+			!gl_RenderState.GetBatchFog(fogset, fogcolor))
+		{
+			gl_CountSpriteAlone(SPRITEALONE_DIFFERENT, sprites[items[i - 1]].gltexture);
+			continue;
+		}
 
 		unsigned start = i;
 		while (i + 1 < count)

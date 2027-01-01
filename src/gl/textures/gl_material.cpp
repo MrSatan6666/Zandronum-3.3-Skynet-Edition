@@ -1006,14 +1006,17 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	return true;
 }
 
-bool FMaterial::FindSpriteAtlas(int translation, int overrideshader, bool brightmap, FSpriteAtlasEntry &entry, int &shaderindex, float &warptime) const
+bool FMaterial::FindSpriteAtlas(int translation, int overrideshader, bool brightmap, FSpriteAtlasEntry &entry, int &shaderindex, float &warptime, bool &owntexture) const
 {
+	owntexture = false;
 	if (!SpriteAtlasUsable(CM_DEFAULT, overrideshader)) return false;
 	shaderindex = mShaderIndex == 3 && !brightmap ? 0 : mShaderIndex;
 	warptime = tex->gl_info.shaderspeed;
 	if (translation <= 0) translation = -translation;
 	else if (!GLTranslationPalette::FindInternalTranslation(translation, translation)) return false;
-	return gl_SpriteAtlas.Find(mBaseLayer, translation, shaderindex == 3, entry);
+	if (gl_SpriteAtlas.Find(mBaseLayer, translation, shaderindex == 3, entry)) return true;
+	owntexture = gl_SpriteAtlas.IsOut(mBaseLayer, translation, shaderindex == 3);
+	return false;
 }
 
 //===========================================================================

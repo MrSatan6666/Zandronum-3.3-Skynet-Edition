@@ -142,7 +142,6 @@ class FMaterial
 
 	void SetupShader(int shaderindex, int &cm);
 	FGLTexture * ValidateSysTexture(FTexture * tex, bool expand);
-	bool SpriteAtlasUsable(int cm, int overrideshader) const;
 	bool TrimBorders(int *rect);
 
 public:
@@ -170,7 +169,9 @@ public:
 	int GetSpriteAtlasPage(int cm, int translation);
 	// The place that BindSpriteAtlas would use, with the ordinary colormap. False if that
 	// can't be told without changing anything, so that any thread can use it.
-	bool FindSpriteAtlas(int translation, int overrideshader, bool brightmap, FSpriteAtlasEntry &entry, int &shaderindex, float &warptime) const;
+	bool SpriteAtlasUsable(int cm, int overrideshader) const;
+	// If it returns false, owntexture tells if BindSpriteAtlas will also fail, so that BindPatch has to be used.
+	bool FindSpriteAtlas(int translation, int overrideshader, bool brightmap, FSpriteAtlasEntry &entry, int &shaderindex, float &warptime, bool &owntexture) const;
 	bool IsTransparencyKnown() const { return mBaseLayer->bIsTransparent != -1; }
 
 	unsigned char * CreateTexBuffer(int cm, int translation, int & w, int & h, bool expand = false, bool allowhires=true) const

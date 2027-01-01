@@ -1,6 +1,7 @@
 #ifndef __GL_BATCH_H
 #define __GL_BATCH_H
 
+#include <math.h>
 #include <string.h>
 #include "tarray.h"
 
@@ -397,9 +398,19 @@ public:
 	// must be the same as for the last primitive (see FSpriteQuads).
 	void AddQuads(const FBatchVertex *vertices, unsigned int count);
 	// Whether the last primitive is this quad, and if so, whether it's the only one in the batch.
+	// The same value, worked out in two places. With /fp:fast the last bits can be different.
+	static bool SameQuad(const FBatchVertex *a, const FBatchVertex *b)
+	{
+		const float *fa = (const float *)a, *fb = (const float *)b;
+		for (unsigned i = 0; i < 4 * sizeof(FBatchVertex) / sizeof(float); i++)
+		{
+			if (fa[i] != fb[i] && !(fabsf(fa[i] - fb[i]) <= 0.00001f + 0.000002f * fabsf(fa[i]))) return false;
+		}
+		return true;
+	}
 	bool IsLastQuad(const FBatchVertex *vertices, bool &only) const
 	{
-		if (!mActive || mVertexCount < 4 || memcmp(&mVertices[mVertexCount - 4], vertices, 4 * sizeof(FBatchVertex)) != 0) return false;
+		if (!mActive || mVertexCount < 4 || !SameQuad(&mVertices[mVertexCount - 4], vertices)) return false;
 		only = mVertexCount == 4 && mIndexCount == 6;
 		return true;
 	}
