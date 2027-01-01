@@ -27,6 +27,7 @@
 #endif
 #include <fcntl.h>
 
+#include <algorithm>
 #include "i_system.h"
 #include "i_sound.h"
 #include "i_music.h"
@@ -144,6 +145,7 @@ FBoolCVar noisedebug ("noise", false, 0);	// [RH] Print sound debugging info?
 CVAR (Int, snd_channels, 32, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)	// number of channels available
 CVAR (Bool, snd_flipstereo, false, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 CVAR (Bool, snd_skipfar, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)	// don't start sounds that nobody can hear
+CVAR (Bool, snd_skipquiet, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)	// with very many sounds, play only the loudest
 
 // [AK] Prevents any music changes as if a playlist was playing, originally from ZCC.
 CVAR (Bool, snd_lockmusic, false, CVAR_ARCHIVE);
@@ -964,6 +966,117 @@ static void CalcPolyobjSoundOrg(const FPolyObj *poly, fixed_t *x, fixed_t *y, fi
 
 //==========================================================================
 //
+// Too many sounds
+//
+// The sound system mixes only the snd_channels loudest sounds (32 by default)
+// and can keep track of 256. When more than that were in earshot, each new one
+// cut off another one, and all of those were started again in the next tic and
+// cut off others. With thousands of monsters that were hundreds of sounds in
+// each tic, and nearly none of them could be heard.
+//
+// Now, if there are many times more than can be mixed, only the loudest stay.
+// Whatever is quieter than these isn't started either. Looping sounds wait
+// until they are loud enough or there are fewer.
+//
+//==========================================================================
+
+static float QuietLimit;		// Sounds with a lower volume are too quiet. 0: there aren't too many.
+static int NumUntilCull;		// So many can be started before the limit must be found again.
+
+enum { MAX_SYSTEM_SOUNDS = 256 };	// as in fmodsound.cpp
+
+static int S_MaxUsefulSounds()
+{
+	return clamp<int>(snd_channels * 4, 128, MAX_SYSTEM_SOUNDS - 64);
+}
+
+// How loud it is for the listener
+static float S_LoudnessAt(const FVector3 &pos, const SoundListener &listener, float volume, const FRolloffInfo *rolloff, float distscale)
+{
+	return volume * S_GetRolloff(const_cast<FRolloffInfo *>(rolloff), (pos - listener.position).Length() * distscale, true);
+}
+
+// If a sound sequence may be waiting for a sound of this actor to end. These use CHAN_BODY,
+// which COMPATF_MAGICSILENCE changes to CHAN_WEAPON.
+static bool S_IsForSequence(const AActor *actor, int channel)
+{
+	if (channel == CHAN_BODY || (i_compatflags & COMPATF_MAGICSILENCE))
+	{
+		for (DSeqNode *seq = DSeqNode::FirstSequence(); seq != NULL; seq = seq->NextSequence())
+		{
+			if (seq->Source() == actor)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// The player's own sounds, those of the interface and so on are never too quiet.
+static bool S_CanBeTooQuiet(const FSoundChan *chan)
+{
+	return (chan->ChanFlags & CHAN_IS3D) && !(chan->ChanFlags & (CHAN_UI | CHAN_NOPAUSE | CHAN_LISTENERZ)) &&
+		!(chan->SourceType == SOURCE_Actor && (chan->Actor == NULL || chan->Actor == players[consoleplayer].camera ||
+			S_IsForSequence(chan->Actor, chan->EntChannel)));
+}
+
+static void S_StopQuietSounds(const SoundListener &listener)
+{
+	struct FItem
+	{
+		float loudness;
+		FSoundChan *chan;
+		static bool Louder(const FItem &a, const FItem &b) { return a.loudness > b.loudness; }
+	};
+	static TArray<FItem> items;
+	const int useful = S_MaxUsefulSounds();
+	int playing = 0;
+
+	QuietLimit = 0;
+	NumUntilCull = MAX_SYSTEM_SOUNDS;
+	if (!snd_skipquiet || !listener.valid || NumChannels <= useful) return;
+
+	items.Clear();
+	for (FSoundChan *chan = Channels; chan != NULL; chan = chan->NextChan)
+	{
+		if (chan->ChanFlags & (CHAN_EVICTED | CHAN_FORGETTABLE)) continue;
+		playing++;
+		if (!S_CanBeTooQuiet(chan)) continue;
+		FItem item;
+		FVector3 pos;
+		CalcPosVel(chan, &pos, NULL);
+		item.loudness = S_LoudnessAt(pos, listener, chan->Volume, &chan->Rolloff, chan->DistanceScale);
+		item.chan = chan;
+		items.Push(item);
+	}
+	const int others = playing - (int)items.Size();
+	const int keep = MAX(useful - others, useful / 2);
+	if ((int)items.Size() > keep)
+	{
+		std::nth_element(&items[0], &items[keep], &items[0] + items.Size(), FItem::Louder);
+		QuietLimit = MAX(items[keep].loudness, 0.000001f);
+		for (unsigned i = keep; i < items.Size(); i++)
+		{
+			FSoundChan *chan = items[i].chan;
+			if (chan->ChanFlags & CHAN_LOOP) chan->ChanFlags |= CHAN_EVICTED;	// S_RestoreEvictedChannels starts it again
+			S_StopChannel(chan);
+		}
+		playing -= items.Size() - keep;
+	}
+	NumUntilCull = MAX_SYSTEM_SOUNDS - 16 - playing;
+}
+
+static bool S_IsTooQuiet(const FSoundChan *chan, const SoundListener &listener)
+{
+	if (QuietLimit <= 0 || !listener.valid || !S_CanBeTooQuiet(chan)) return false;
+	FVector3 pos;
+	CalcPosVel(const_cast<FSoundChan *>(chan), &pos, NULL);
+	return S_LoudnessAt(pos, listener, chan->Volume, &chan->Rolloff, chan->DistanceScale) <= QuietLimit;
+}
+
+//==========================================================================
+//
 // S_StaysSilent
 //
 // Returns true if a sound from this actor is out of earshot and doesn't need
@@ -977,16 +1090,28 @@ static void CalcPolyobjSoundOrg(const FPolyObj *poly, fixed_t *x, fixed_t *y, fi
 //==========================================================================
 
 static bool S_StaysSilent(AActor *actor, const sfxinfo_t *sfx, const FVector3 &pos, const SoundListener &listener,
-	const FRolloffInfo *rolloff, float attenuation, int channel, int chanflags)
+	const FRolloffInfo *rolloff, float attenuation, int channel, int chanflags, float volume)
 {
 	AActor *camera = players[consoleplayer].camera;
 
-	if (!snd_skipfar || !listener.valid || actor == NULL || actor == camera || actor->player != NULL)
+	if (!listener.valid || actor == NULL || actor == camera || actor->player != NULL)
 	{
 		return false;
 	}
 	// A looping sound is started only once, and something may ask if it's still playing.
 	if (chanflags & (CHAN_LOOP | CHAN_AREA | CHAN_UI | CHAN_NOPAUSE | CHAN_LISTENERZ))
+	{
+		return false;
+	}
+	if (NumChannels > MANY_SOUNDS && snd_skipquiet)
+	{
+		if (QuietLimit > 0 && S_LoudnessAt(pos, listener, volume, rolloff, attenuation) <= QuietLimit)
+		{
+			return !S_IsForSequence(actor, channel);
+		}
+		if (--NumUntilCull < 0) S_StopQuietSounds(listener);
+	}
+	if (!snd_skipfar)
 	{
 		return false;
 	}
@@ -1025,19 +1150,7 @@ static bool S_StaysSilent(AActor *actor, const sfxinfo_t *sfx, const FVector3 &p
 		}
 	}
 
-	// A sound sequence waits for its sounds to end. These use CHAN_BODY, which
-	// COMPATF_MAGICSILENCE changes to CHAN_WEAPON.
-	if (channel == CHAN_BODY || (i_compatflags & COMPATF_MAGICSILENCE))
-	{
-		for (DSeqNode *seq = DSeqNode::FirstSequence(); seq != NULL; seq = seq->NextSequence())
-		{
-			if (seq->Source() == actor)
-			{
-				return false;
-			}
-		}
-	}
-	return true;
+	return !S_IsForSequence(actor, channel);
 }
 
 //==========================================================================
@@ -1322,7 +1435,7 @@ static FSoundChan *S_StartSound(AActor *actor, const sector_t *sec, const FPolyO
 		{
 			SoundListener listener;
 			S_SetListener(listener, players[consoleplayer].camera);
-			if (S_StaysSilent(actor, sfx, pos, listener, rolloff, attenuation, channel, chanflags))
+			if (S_StaysSilent(actor, sfx, pos, listener, rolloff, attenuation, channel, chanflags, volume))
 			{
 				return NULL;
 			}
@@ -2263,9 +2376,17 @@ void S_RestoreEvictedChannels()
 	{
 		chans.Push(chan);
 	}
+	SoundListener listener;
+	S_SetListener(listener, players[consoleplayer].camera);
 	for (unsigned int i = chans.Size(); i-- != 0; )
 	{
-		S_RestoreEvictedChannel(chans[i]);
+		FSoundChan *const chan = chans[i];
+		if ((chan->ChanFlags & CHAN_EVICTED) && S_IsTooQuiet(chan, listener))
+		{
+			if (!(chan->ChanFlags & CHAN_LOOP)) S_ReturnChannel(chan);
+			continue;
+		}
+		S_RestoreEvictedChannel(chan);
 	}
 }
 
@@ -2348,6 +2469,7 @@ void S_UpdateSounds (AActor *listenactor)
 	if (level.time >= RestartEvictionsAt)
 	{
 		RestartEvictionsAt = 0;
+		S_StopQuietSounds(listener);
 		S_RestoreEvictedChannels();
 	}
 }

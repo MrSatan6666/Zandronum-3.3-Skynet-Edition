@@ -612,7 +612,7 @@ void GLSprite::SetSpriteColor(sector_t *sector, fixed_t center_y)
 // Process checks the remaining ones when it knows the exact size.
 bool GLSprite::IsThingOutOfView(const AActor *thing)
 {
-	if (thing->player != NULL || (thing->flags2 & MF2_FLOATBOB) || thing->sprite == 0 || gl_HasModels()) return false;
+	if (thing->player != NULL || (thing->flags2 & MF2_FLOATBOB) || thing->sprite == 0) return false;
 
 	const fixed_t ticFracToUse = C_ShouldForceInterpolation() ? FRACUNIT : r_TicFrac;
 	const fixed_t thingx = thing->PrevX + FixedMul (ticFracToUse, thing->x - thing->PrevX);
@@ -620,6 +620,12 @@ bool GLSprite::IsThingOutOfView(const AActor *thing)
 	const fixed_t thingz = thing->PrevZ + FixedMul (ticFracToUse, thing->z - thing->PrevZ);
 	const float dist = GLRenderer->DistanceOutOfView(FIXED2FLOAT(thingx), FIXED2FLOAT(thingy), FIXED2FLOAT(thingz - thing->floorclip));
 	if (dist <= 1.f) return false;
+
+	if (gl_HasModels())
+	{
+		const FSpriteModelFrame *model = gl_FindModelFrame(RUNTIME_TYPE(thing), thing->sprite, thing->frame, !!(thing->flags & MF_DROPPED));
+		if (model != NULL) return dist > gl_GetModelRadius(model, thing) * 1.01f + 1.f;
+	}
 
 	const FTextureID patch = gl_GetSpriteFrame(thing->sprite, thing->frame, -1, R_PointToAngle(thingx, thingy) - thing->angle, NULL);
 	if (!patch.isValid()) return false;

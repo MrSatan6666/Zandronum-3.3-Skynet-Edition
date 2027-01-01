@@ -1821,15 +1821,17 @@ static inline void PrefetchThing(const AActor *thing)
 	PREFETCH_MEMORY(&thing->x);
 	PREFETCH_MEMORY(&thing->PrevX);
 	PREFETCH_MEMORY(&thing->renderflags);
+	PREFETCH_MEMORY(thing);		// the class, to find out if it's a model
 }
 
 static inline void PrefetchVisibleThing(const AActor *thing)
 {
 	// what GLSprite::Process reads if it's not far out of the view
 	if (GLRenderer->DistanceOutOfView(FIXED2FLOAT(thing->x), FIXED2FLOAT(thing->y), FIXED2FLOAT(thing->z)) > 128.f) return;
+	PREFETCH_MEMORY(&thing->Sector);
 	PREFETCH_MEMORY(&thing->subsector);
 	PREFETCH_MEMORY(&thing->velx);
-	PREFETCH_MEMORY(&thing->flags);
+	PREFETCH_MEMORY(&thing->NetworkFlags);
 	PREFETCH_MEMORY(&thing->Translation);
 }
 
