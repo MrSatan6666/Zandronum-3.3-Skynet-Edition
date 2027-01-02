@@ -1021,6 +1021,7 @@ public:
 	inline void SetFriendPlayer(player_t *player);
 
 	bool IsVisibleToPlayer() const;
+	bool IsVisibleToPlayer(player_t *list) const;		// with these instead of players
 
 	// Calculate amount of missile damage
 	virtual int GetMissileDamage(int mask, int add);
@@ -1099,6 +1100,7 @@ public:
 	angle_t			roll;	// This was fixed_t before, which is probably wrong
 	FBlockNode		*BlockNode;			// links in blocks (if needed)
 	struct msecnode_t	*touching_sectorlist;	// phares 3/14/98: a linked list of sectors where this object appears
+	unsigned int	NoCarrySerial;	// touches no sector that carries things, if this is CarrySerial
 	line_t			*BlockingLine;	// Line that blocked the last move
 	subsector_t *		subsector;
 	FState *SpawnState;
@@ -1294,6 +1296,21 @@ public:
 	int					SavedHealth;
 	FStrifeDialogueNode *SavedConversation;
 	BYTE				SavedFloatBobPhase;
+
+	// The dynamic light on the actor's sprite (see gl_GetSpriteLight)
+	struct
+	{
+		unsigned frame;
+		fixed_t x, y, z;
+		int desaturation;
+		float color[3];
+		bool changed;
+	} SpriteLight;
+	struct
+	{
+		unsigned serial;
+		int index;
+	} SpriteRecord;
 
 	// ThingIDs
 	static void ClearTIDHashes ();

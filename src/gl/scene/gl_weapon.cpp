@@ -40,6 +40,7 @@
 #include "gl/system/gl_system.h"
 #include "sbar.h"
 #include "r_utility.h"
+#include "r_drawworld.h"
 #include "v_video.h"
 #include "doomstat.h"
 #include "d_player.h"
@@ -154,12 +155,12 @@ void FGLRenderer::DrawPSprite (player_t * player,pspdef_t *psp,fixed_t sx, fixed
 		gl_RenderState.EnableAlphaTest(false);
 	}
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(fU1, fV1); glVertex2f(x1,y1);
-	glTexCoord2f(fU1, fV2); glVertex2f(x1,y2);
-	glTexCoord2f(fU2, fV1); glVertex2f(x2,y1);
-	glTexCoord2f(fU2, fV2); glVertex2f(x2,y2);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(fU1, fV1); gl_Batch.Vertex(x1,y1);
+	gl_Batch.TexCoord(fU1, fV2); gl_Batch.Vertex(x1,y2);
+	gl_Batch.TexCoord(fU2, fV1); gl_Batch.Vertex(x2,y1);
+	gl_Batch.TexCoord(fU2, fV2); gl_Batch.Vertex(x2,y2);
+	gl_Batch.EndPrimitive();
 	if (tex->GetTransparent() || OverrideShader != 0)
 	{
 		gl_RenderState.EnableAlphaTest(true);
@@ -183,7 +184,7 @@ void FGLRenderer::DrawPlayerSprites(sector_t * viewsector, bool hudModelStep)
 	fixed_t ofsx, ofsy;
 	FColormap cm;
 	sector_t * fakesec, fs;
-	AActor * playermo=players[consoleplayer].camera;
+	AActor * playermo=rplayers[consoleplayer].camera;
 	player_t * player=playermo->player;
 	
 	// this is the same as the software renderer
@@ -192,7 +193,7 @@ void FGLRenderer::DrawPlayerSprites(sector_t * viewsector, bool hudModelStep)
 		!camera->player ||
 		// [EP] similarly to the change in the software renderer, weapon display
 		// for the chasecam case must be checked only for the console player.
-		(/*player->*/players[consoleplayer].cheats & CF_CHASECAM) || 
+		(/*player->*/rplayers[consoleplayer].cheats & CF_CHASECAM) || 
 		(r_deathcamera && camera->health <= 0))
 		return;
 
@@ -405,7 +406,7 @@ void FGLRenderer::DrawTargeterSprites()
 {
 	int i;
 	pspdef_t *psp;
-	AActor * playermo=players[consoleplayer].camera;
+	AActor * playermo=rplayers[consoleplayer].camera;
 	player_t * player=playermo->player;
 	
 	if(!player || playermo->renderflags&RF_INVISIBLE || !r_drawplayersprites ||
@@ -415,7 +416,7 @@ void FGLRenderer::DrawTargeterSprites()
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	gl_RenderState.AlphaFunc(GL_GEQUAL,gl_mask_sprite_threshold);
 	gl_RenderState.BlendEquation(GL_FUNC_ADD);
-	glColor3f(1.0f,1.0f,1.0f);
+	gl_Batch.Color(1.0f,1.0f,1.0f);
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 
 	// The Targeter's sprites are always drawn normally.

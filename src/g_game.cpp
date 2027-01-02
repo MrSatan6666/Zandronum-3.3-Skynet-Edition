@@ -58,7 +58,9 @@
 #include "c_dispatch.h"
 #include "v_video.h"
 #include "w_wad.h"
-#include "p_local.h" 
+#include "p_local.h"
+#include "r_drawworld.h"
+#include "d_logicthread.h"
 #include "s_sound.h"
 #include "gstrings.h"
 #include "r_main.h"
@@ -968,15 +970,15 @@ void G_AddViewPitch (int look, bool mouse)
 		return;
 	}
 	look <<= 16;
-	if (players[consoleplayer].playerstate != PST_DEAD &&		// No adjustment while dead.
-		players[consoleplayer].ReadyWeapon != NULL &&			// No adjustment if no weapon.
-		players[consoleplayer].ReadyWeapon->FOVScale > 0)		// No adjustment if it is non-positive.
+	if (rplayers[consoleplayer].playerstate != PST_DEAD &&		// No adjustment while dead.
+		rplayers[consoleplayer].ReadyWeapon != NULL &&			// No adjustment if no weapon.
+		rplayers[consoleplayer].ReadyWeapon->FOVScale > 0)		// No adjustment if it is non-positive.
 	{
-		look = int(look * players[consoleplayer].ReadyWeapon->FOVScale);
+		look = int(look * rplayers[consoleplayer].ReadyWeapon->FOVScale);
 	}
 	// [BB] Allow spectators to freelook no matter what. Note: This probably causes some
 	// sky rendering errors in software mode.
-	if (!level.IsFreelookAllowed() && ( players[consoleplayer].bSpectating == false ) && ( CLIENTDEMO_IsInFreeSpectateMode() == false ))
+	if (!level.IsFreelookAllowed() && ( rplayers[consoleplayer].bSpectating == false ) && ( CLIENTDEMO_IsInFreeSpectateMode() == false ))
 	{
 		LocalViewPitch = 0;
 	}
@@ -1017,11 +1019,11 @@ void G_AddViewAngle (int yaw, bool mouse)
 		return;
 	}
 	yaw <<= 16;
-	if (players[consoleplayer].playerstate != PST_DEAD &&	// No adjustment while dead.
-		players[consoleplayer].ReadyWeapon != NULL &&		// No adjustment if no weapon.
-		players[consoleplayer].ReadyWeapon->FOVScale > 0)	// No adjustment if it is non-positive.
+	if (rplayers[consoleplayer].playerstate != PST_DEAD &&	// No adjustment while dead.
+		rplayers[consoleplayer].ReadyWeapon != NULL &&		// No adjustment if no weapon.
+		rplayers[consoleplayer].ReadyWeapon->FOVScale > 0)	// No adjustment if it is non-positive.
 	{
-		yaw = int(yaw * players[consoleplayer].ReadyWeapon->FOVScale);
+		yaw = int(yaw * rplayers[consoleplayer].ReadyWeapon->FOVScale);
 	}
 	LocalViewAngle -= yaw;
 	if (yaw != 0)
@@ -1598,7 +1600,9 @@ void G_Ticker ()
 		// [RC] Refresh the Skulltag's G15 applet.
 		G15_Tick( );
 
-		CLIENT_GetPackets( );
+		// [Karto] They can start another level, so they have to wait for the end of a step on another thread.
+		if ( D_StepIsRunning( ) == false )
+			CLIENT_GetPackets( );
 
 		while (( lSize = NETWORK_GetLANPackets( )) > 0 )
 		{
@@ -2689,9 +2693,12 @@ FPlayerStart *G_PickPlayerStart(int playernum, int flags)
 	if (GetTranslationType(body->Translation) == TRANSLATION_Players ||
 		GetTranslationType(body->Translation) == TRANSLATION_PlayersExtra)
 	{
-		*translationtables[TRANSLATION_PlayerCorpses][modslot] = *TranslationToTable(body->Translation);
+		D_CallOnMainThread( [&]
+		{
+			*translationtables[TRANSLATION_PlayerCorpses][modslot] = *TranslationToTable(body->Translation);
+			translationtables[TRANSLATION_PlayerCorpses][modslot]->UpdateNative();
+		} );
 		body->Translation = TRANSLATION(TRANSLATION_PlayerCorpses,modslot);
-		translationtables[TRANSLATION_PlayerCorpses][modslot]->UpdateNative();
 	}
 
 	// [AK] Apply skin's scale to actor's scale, it will be lost otherwise.
@@ -3345,6 +3352,7 @@ void DECAL_ClearDecals( void );
 FPolyObj *GetPolyobjByIndex( ULONG ulPoly );
 void GAME_ResetMap( bool bRunEnterScripts )
 {
+	R_UseOriginalWorld ();
 	ULONG							ulIdx;
 	level_info_t					*pLevelInfo;
 	bool							bSendSkyUpdate;

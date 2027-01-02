@@ -162,6 +162,7 @@ FLightDefaults::FLightDefaults(FName name, ELightType type)
 	m_type = type;
 
 	m_X = m_Y = m_Z = 0;
+	m_Angle = 0;
 	memset(m_Args, 0, 5);
 
 	m_subtractive = false;

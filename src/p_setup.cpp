@@ -62,6 +62,7 @@
 #include "s_sndseq.h"
 #include "sbar.h"
 #include "p_setup.h"
+#include "r_drawworld.h"
 #include "r_data/r_translate.h"
 #include "r_data/r_interpolate.h"
 #include "r_sky.h"
@@ -3729,6 +3730,7 @@ extern polyblock_t **PolyBlockMap;
 
 void P_FreeLevelData ()
 {
+	R_UseOriginalWorld ();
 	R_ForgetPointInSubsector();
 	GameStartNodes.Free();
 	RenderStartNodes.Free();
@@ -3876,6 +3878,7 @@ void P_FreeLevelData ()
 		delete[] level.Scrolls;
 		level.Scrolls = NULL;
 	}
+	level.Has3DFloors = false;
 	P_ClearUDMFKeys();
 
 	// [BC] Clear the bots' nodes.
@@ -4477,7 +4480,10 @@ void P_SetupLevel (char *lumpname, int position)
 	// This must be done BEFORE the PolyObj Spawn!!!
 	// [BB] The server may not execute this
 	if ( NETWORK_GetState( ) != NETSTATE_SERVER )
+	{
 		Renderer->PreprocessLevel();
+		R_UseOriginalWorld ();
+	}
 	// [BB] but still needs to initialize some stuff.
 	else
 	{

@@ -45,6 +45,7 @@
 #include "c_console.h"
 #include "g_game.h"
 #include "doomstat.h"
+#include "r_drawworld.h"
 #include "g_level.h"
 #include "r_state.h"
 #include "d_player.h"
@@ -58,6 +59,7 @@
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_geometric.h"
 #include "gl/utility/gl_convert.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/renderer/gl_batch.h"
 
@@ -705,7 +707,7 @@ void gl_RenderFrameModels( const FSpriteModelFrame *smf,
 			// [BB] In case the tic counter is frozen we have to leave ticFraction at zero.
 			if ( ConsoleState == c_up && menuactive != MENU_On && !(level.flags2 & LEVEL2_FROZEN) )
 			{
-				ticFraction = FIXED2FLOAT(I_GetTimeFrac(NULL)); // [JM] Model Interp Fix
+				ticFraction = FIXED2FLOAT(R_DrawnTicFrac ()); // [JM] Model Interp Fix
 			}
 			inter = static_cast<double>(curState->Tics - curTics + ticFraction) / static_cast<double>(curState->Tics); // [JM] Model Interp Fix
 
@@ -815,7 +817,7 @@ void gl_ModelVertex(const float *v)
 {
 	if (gl_ModelMatrix == NULL)
 	{
-		glVertex3fv(v);
+		gl_Batch.Vertex(v[0], v[1], v[2]);
 		return;
 	}
 	const double (*m)[4] = gl_ModelMatrix->m;
@@ -833,17 +835,17 @@ struct FModelPlace
 	void Translate(double x, double y, double z)
 	{
 		if (batched) matrix.Translate(x, y, z);
-		else glTranslatef(float(x), float(y), float(z));
+		else gl_State.Translate(float(x), float(y), float(z));
 	}
 	void Rotate(double angle, double x, double y, double z)
 	{
 		if (batched) matrix.Rotate(angle, x, y, z);
-		else glRotatef(float(angle), float(x), float(y), float(z));
+		else gl_State.Rotate(float(angle), float(x), float(y), float(z));
 	}
 	void Scale(double x, double y, double z)
 	{
 		if (batched) matrix.Scale(x, y, z);
-		else glScalef(float(x), float(y), float(z));
+		else gl_State.Scale(float(x), float(y), float(z));
 	}
 };
 
@@ -860,8 +862,8 @@ void gl_EndModels()
 {
 	if (ModelState == MODELSTATE_NONE) return;
 	gl_Batch.Flush();
-	glDepthFunc(GL_LESS);
-	if (ModelState == MODELSTATE_CULL) glDisable(GL_CULL_FACE);
+	gl_State.DepthFunc(GL_LESS);
+	if (ModelState == MODELSTATE_CULL) gl_State.Disable(GL_CULL_FACE);
 	ModelState = MODELSTATE_NONE;
 }
 
@@ -871,11 +873,11 @@ static void StartModels(bool cull)
 	if (ModelState == state) return;
 	gl_EndModels();
 	gl_Batch.Flush();
-	glDepthFunc(GL_LEQUAL);
+	gl_State.DepthFunc(GL_LEQUAL);
 	if (cull)
 	{
-		glEnable(GL_CULL_FACE);
-		glFrontFace(GL_CW);
+		gl_State.Enable(GL_CULL_FACE);
+		gl_State.FrontFace(GL_CW);
 	}
 	ModelState = state;
 }
@@ -936,7 +938,7 @@ static void RenderModel(GLSprite * spr, int cm, bool batched)
 
 
 	// Setup transformation.
-	if (!batched) glDepthFunc(GL_LEQUAL);	// else see StartModels
+	if (!batched) gl_State.DepthFunc(GL_LEQUAL);	// else see StartModels
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.EnableTexture(true);
 	// [BB] In case the model should be rendered translucent, do back face culling.
@@ -944,8 +946,8 @@ static void RenderModel(GLSprite * spr, int cm, bool batched)
 	// TO-DO: Implement proper depth sorting.
 	if (!batched && !( spr->actor->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
 	{
-		glEnable(GL_CULL_FACE);
-		glFrontFace(GL_CW);
+		gl_State.Enable(GL_CULL_FACE);
+		gl_State.FrontFace(GL_CW);
 	}
 
 	int translation = 0;
@@ -998,14 +1000,14 @@ static void RenderModel(GLSprite * spr, int cm, bool batched)
 	}
 	else if (gl.shadermodel < 4)
 	{
-		glMatrixMode(GL_MODELVIEW);
-		glPushMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
+		gl_State.PushMatrix();
 	}
 	else
 	{
-		glActiveTexture(GL_TEXTURE7);	// Hijack the otherwise unused seventh texture matrix for the model to world transformation.
-		glMatrixMode(GL_TEXTURE);
-		glLoadIdentity();
+		gl_State.ActiveTexture(7);	// Hijack the otherwise unused seventh texture matrix for the model to world transformation.
+		gl_State.MatrixMode(GL_TEXTURE);
+		gl_State.LoadIdentity();
 	}
 
 	// Model space => World space
@@ -1057,7 +1059,7 @@ static void RenderModel(GLSprite * spr, int cm, bool batched)
 	place.Rotate(-smf->rolloffset, 1, 0, 0);
 		
 	if (batched) gl_ModelMatrix = &place.matrix;
-	else if (gl.shadermodel >= 4) glActiveTexture(GL_TEXTURE0);
+	else if (gl.shadermodel >= 4) gl_State.ActiveTexture(0);
 
 #if 0
 	if (gl_light_models)
@@ -1079,21 +1081,21 @@ static void RenderModel(GLSprite * spr, int cm, bool batched)
 
 	if (gl.shadermodel < 4)
 	{
-		glMatrixMode(GL_MODELVIEW);
-		glPopMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
+		gl_State.PopMatrix();
 	}
 	else
 	{
-		glActiveTexture(GL_TEXTURE7);
-		glMatrixMode(GL_TEXTURE);
-		glLoadIdentity();
-		glActiveTexture(GL_TEXTURE0);
-		glMatrixMode(GL_MODELVIEW);
+		gl_State.ActiveTexture(7);
+		gl_State.MatrixMode(GL_TEXTURE);
+		gl_State.LoadIdentity();
+		gl_State.ActiveTexture(0);
+		gl_State.MatrixMode(GL_MODELVIEW);
 	}
 
-	glDepthFunc(GL_LESS);
+	gl_State.DepthFunc(GL_LESS);
 	if (!( spr->actor->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
-		glDisable(GL_CULL_FACE);
+		gl_State.Disable(GL_CULL_FACE);
 }
 
 
@@ -1105,7 +1107,7 @@ static void RenderModel(GLSprite * spr, int cm, bool batched)
 
 void gl_RenderHUDModel(pspdef_t *psp, fixed_t ofsx, fixed_t ofsy, int cm)
 {
-	AActor * playermo=players[consoleplayer].camera;
+	AActor * playermo=rplayers[consoleplayer].camera;
 	FSpriteModelFrame *smf = gl_FindModelFrame(playermo->player->ReadyWeapon->GetClass(), psp->state->sprite, psp->state->GetFrame(), false);
 
 	// [BB] No model found for this sprite, so we can't render anything.
@@ -1114,45 +1116,45 @@ void gl_RenderHUDModel(pspdef_t *psp, fixed_t ofsx, fixed_t ofsy, int cm)
 
 	// [BB] The model has to be drawn independtly from the position of the player,
 	// so we have to reset the GL_MODELVIEW matrix.
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
-	glLoadIdentity();
-	glDepthFunc(GL_LEQUAL);
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.PushMatrix();
+	gl_State.LoadIdentity();
+	gl_State.DepthFunc(GL_LEQUAL);
 
 	// [BB] In case the model should be rendered translucent, do back face culling.
 	// This solves a few of the problems caused by the lack of depth sorting.
 	// TO-DO: Implement proper depth sorting.
 	if (!( playermo->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
 	{
-		glEnable(GL_CULL_FACE);
-		glFrontFace(GL_CCW);
+		gl_State.Enable(GL_CULL_FACE);
+		gl_State.FrontFace(GL_CCW);
 	}
 
 	// Scaling model (y scale for a sprite means height, i.e. z in the world!).
-	glScalef(smf->xscale, smf->zscale, smf->yscale);
+	gl_State.Scale(smf->xscale, smf->zscale, smf->yscale);
 	
 	// Aplying model offsets (model offsets do not depend on model scalings).
-	glTranslatef(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
+	gl_State.Translate(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
 
 	// [BB] Weapon bob, very similar to the normal Doom weapon bob.
-	glRotatef(FIXED2FLOAT(ofsx)/4, 0, 1, 0);
-	glRotatef(-FIXED2FLOAT(ofsy-WEAPONTOP)/4, 1, 0, 0);
+	gl_State.Rotate(FIXED2FLOAT(ofsx)/4, 0, 1, 0);
+	gl_State.Rotate(-FIXED2FLOAT(ofsy-WEAPONTOP)/4, 1, 0, 0);
 
 	// [BB] For some reason the jDoom models need to be rotated.
-	glRotatef(90., 0, 1, 0);
+	gl_State.Rotate(90., 0, 1, 0);
 
 	// Applying angleoffset, pitchoffset, rolloffset.
-	glRotatef(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
-	glRotatef(smf->pitchoffset, 0, 0, 1);
-	glRotatef(-smf->rolloffset, 1, 0, 0);
+	gl_State.Rotate(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
+	gl_State.Rotate(smf->pitchoffset, 0, 0, 1);
+	gl_State.Rotate(-smf->rolloffset, 1, 0, 0);
 
 	gl_RenderFrameModels( smf, psp->state, psp->tics, playermo->player->ReadyWeapon->GetClass(), cm, NULL, 0 );
 
-	glMatrixMode(GL_MODELVIEW);
-	glPopMatrix();
-	glDepthFunc(GL_LESS);
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.PopMatrix();
+	gl_State.DepthFunc(GL_LESS);
 	if (!( playermo->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
-		glDisable(GL_CULL_FACE);
+		gl_State.Disable(GL_CULL_FACE);
 }
 
 //===========================================================================

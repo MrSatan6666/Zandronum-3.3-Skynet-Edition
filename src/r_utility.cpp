@@ -50,6 +50,8 @@
 #include "v_palette.h"
 #include "po_man.h"
 #include "p_effect.h"
+#include "r_drawworld.h"
+#include "d_logicthread.h"
 #include "st_start.h"
 #include "v_font.h"
 #include "r_renderer.h"
@@ -717,7 +719,7 @@ void R_InterpolateView (player_t *player, fixed_t frac, InterpolationViewer *ivi
 	viewz = iview->oviewz + FixedMul (frac, iview->nviewz - iview->oviewz);
 	if (player != NULL &&
 		!(player->cheats & CF_INTERPVIEW) &&
-		player - players == consoleplayer &&
+		player - rplayers == consoleplayer &&
 		camera == player->mo &&
 		!demoplayback &&
 		iview->nviewx == camera->x &&
@@ -736,9 +738,13 @@ void R_InterpolateView (player_t *player, fixed_t frac, InterpolationViewer *ivi
 		( GAME_GetEndLevelDelay( ) == false ) &&
 		( ~level.flags2 & LEVEL2_FROZEN || player->timefreezer != 0 ))
 	{
-		viewangle = iview->nviewangle + (LocalViewAngle & 0xFFFF0000);
+		int localangle, localpitch;
+		D_GetQueuedTurn (localangle, localpitch);
+		localangle += LocalViewAngle;
+		localpitch += LocalViewPitch;
+		viewangle = iview->nviewangle + (localangle & 0xFFFF0000);
 
-		fixed_t delta = player->centering ? 0 : -(signed)(LocalViewPitch & 0xFFFF0000);
+		fixed_t delta = player->centering ? 0 : -(signed)(localpitch & 0xFFFF0000);
 
 		viewpitch = iview->nviewpitch;
 		if (delta > 0)
@@ -773,7 +779,7 @@ void R_InterpolateView (player_t *player, fixed_t frac, InterpolationViewer *ivi
 	}
 	
 	// Due to interpolation this is not necessarily the same as the sector the camera is in.
-	viewsector = R_PointInSubsector(viewx, viewy)->sector;
+	viewsector = R_PointInDrawnSubsector(viewx, viewy)->sector;
 }
 
 //==========================================================================
@@ -904,9 +910,9 @@ void R_SetupFrame (AActor *actor)
 		I_Error ("You lost your body. Bad dehacked work is likely to blame.");
 	}
 
-	iview = FindPastViewer (camera);
+	iview = FindPastViewer (R_OriginalOf (camera));
 
-	int nowtic = I_GetTime (false);
+	int nowtic = R_DrawnTic ();
 	if (iview->otic != -1 && nowtic > iview->otic)
 	{
 		iview->otic = nowtic;
@@ -921,11 +927,11 @@ void R_SetupFrame (AActor *actor)
 	// [AK] Don't use the chase cam if they're in free spectate mode.
 	if (player != NULL && gamestate != GS_TITLELEVEL &&
 		(CLIENTDEMO_IsInFreeSpectateMode() == false) && 
-		(camera->player - players != consoleplayer || players[consoleplayer].bSpectating == false) &&
-		((/*player->*/players[consoleplayer].cheats & CF_CHASECAM) || (r_deathcamera && camera->health <= 0)))
+		(camera->player - rplayers != consoleplayer || rplayers[consoleplayer].bSpectating == false) &&
+		((/*player->*/rplayers[consoleplayer].cheats & CF_CHASECAM) || (r_deathcamera && camera->health <= 0)))
 	{
 		// [RH] Use chasecam view
-		P_AimCamera (camera, iview->nviewx, iview->nviewy, iview->nviewz, viewsector);
+		P_AimCamera (R_OriginalOf (camera), iview->nviewx, iview->nviewy, iview->nviewz, viewsector);
 		r_showviewer = true;
 
 		// [AK] Check if we're supposed to be using the free chasecam.
@@ -967,14 +973,14 @@ void R_SetupFrame (AActor *actor)
 	// [AK] If we're using the free chasecam, use our own angle instead of the actor's who we're spying.
 	iview->nviewangle = usingFreeChasecam ? FreeChasecam::cameraAngle : camera->angle;
 
-	if (iview->otic == -1 || r_NoInterpolate)
+	if (iview->otic == -1 || !D_IsInterpolating ())
 	{
 		R_ResetViewInterpolation ();
 		iview->otic = nowtic;
 	}
 
-	r_TicFrac = I_GetTimeFrac (&r_FrameTime);
-	if (cl_capfps || r_NoInterpolate)
+	r_TicFrac = R_DrawnTicFrac ();
+	if (cl_capfps || !D_IsInterpolating ())
 	{
 		r_TicFrac = FRACUNIT;
 	}
@@ -990,11 +996,12 @@ void R_SetupFrame (AActor *actor)
 
 	R_SetViewAngle ();
 
-	interpolator.DoInterpolations (r_TicFrac);
+	if (R_WorldIsCopied ()) R_InterpolateCopiedWorld (r_TicFrac);
+	else interpolator.DoInterpolations (r_TicFrac);
 
 	// Keep the view within the sector's floor and ceiling
 	// [AK] Allow spectators without physical restrictions to pass through floors/ceilings.
-	if (P_IsSpectatorUnrestricted(camera) == false)
+	if (P_IsSpectatorUnrestricted(camera, &rplayers[consoleplayer]) == false)
 	{
 		fixed_t theZ = viewsector->ceilingplane.ZatPoint (viewx, viewy) - 4*FRACUNIT;
 		if (viewz > theZ)
@@ -1012,7 +1019,7 @@ void R_SetupFrame (AActor *actor)
 	// [AK] Don't apply earthquake effects to free-roaming spectators.
 	if (!paused && ((camera->player == nullptr) || (camera->player->bSpectating == false)))
 	{
-		int intensity = DEarthquake::StaticGetQuakeIntensity (camera);
+		int intensity = R_QuakeIntensity (camera);
 		if (intensity != 0)
 		{
 			fixed_t quakefactor = FLOAT2FIXED(r_quakeintensity);
@@ -1093,7 +1100,7 @@ void R_SetupFrame (AActor *actor)
 	Renderer->CopyStackedViewParameters();
 	Renderer->SetupFrame(player);
 
-	validcount++;
+	R_ValidCount ()++;
 
 	if (RenderTarget == screen && r_clearbuffer != 0)
 	{

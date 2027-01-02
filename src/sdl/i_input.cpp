@@ -492,6 +492,15 @@ void I_GetEvent ()
 	}
 }
 
+void I_GetMouseDuringStep ()
+{
+	if (use_mouse)
+	{
+		SDL_PumpEvents ();
+		MouseRead ();
+	}
+}
+
 void I_StartTic ()
 {
 	I_CheckGUICapture ();

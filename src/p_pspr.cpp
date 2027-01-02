@@ -20,6 +20,7 @@
 #include "m_random.h"
 #include "p_enemy.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "s_sound.h"
 #include "doomstat.h"
 #include "gi.h"
@@ -144,7 +145,7 @@ static FRandom pr_gunshot ("GunShot");
 
 TVector2<fixed_t> pspdef_t::HandleInterpolation (fixed_t bobSX, fixed_t bobSY)
 {
-	const int nowTick = I_GetTime(false);
+	const int nowTick = R_DrawnTic();
 	TVector2<fixed_t> result;
 
 	if (cl_interpolateweapons)
@@ -1192,7 +1193,7 @@ void P_BobWeapon (player_t *player, pspdef_t *psp, fixed_t *x, fixed_t *y)
 	}
 
 	// Bob the weapon based on movement speed.
-	int angle = (bobspeed*35/TICRATE*level.time)&FINEMASK;
+	int angle = (bobspeed*35/TICRATE*R_DrawnLevelTime ())&FINEMASK;
 
 	// [RH] Smooth transitions between bobbing and not-bobbing frames.
 	// This also fixes the bug where you can "stick" a weapon off-center by
@@ -1275,7 +1276,7 @@ void P_BobWeapon (player_t *player, pspdef_t *psp, fixed_t *x, fixed_t *y)
 	if (((player->WeaponState & WF_WEAPONBOBBING) || (cl_alwaysbob)) && (stillBobRange > 0))
 	{
 		const fixed_t stillBobSpeed = ((cl_usecustombob ? FLOAT2FIXED(cl_stillbobspeed) : weapon->StillBobSpeed) * 128) >> FRACBITS;
-		const fixed_t stillBobAngle = (stillBobSpeed * level.time) & FINEMASK;
+		const fixed_t stillBobAngle = (stillBobSpeed * R_DrawnLevelTime()) & FINEMASK;
 
 		*y += FixedMul(stillBobRange, finesine[stillBobAngle & (FINEANGLES / 2 - 1)]);
 	}
@@ -1306,7 +1307,7 @@ void P_BobWeapon (player_t *player, pspdef_t *psp, fixed_t *x, fixed_t *y)
 		const int swayStyle = cl_usecustomsway ? cl_swaystyle : weapon->SwayStyle;
 
 		// [AK] Don't reposition the sprite while the ticker is paused or while the server is lagging.
-		if ((lastSwayTime != level.time) && (paused == false) && (P_CheckTickerPaused() == false) && (CLIENT_GetServerLagging() == false))
+		if ((lastSwayTime != R_DrawnLevelTime()) && (paused == false) && (P_CheckTickerPaused() == false) && (CLIENT_GetServerLagging() == false))
 		{
 			fixed_t nswaypos[2] = {0, 0};
 
@@ -1344,7 +1345,7 @@ void P_BobWeapon (player_t *player, pspdef_t *psp, fixed_t *x, fixed_t *y)
 				}
 			}
 
-			lastSwayTime = level.time;
+			lastSwayTime = R_DrawnLevelTime();
 		}
 
 		*x += swaypos[0];

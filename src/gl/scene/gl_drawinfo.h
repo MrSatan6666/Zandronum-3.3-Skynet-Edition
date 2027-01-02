@@ -9,6 +9,8 @@ enum GLDrawItemType
 	GLDIT_FLAT,
 	GLDIT_SPRITE,
 	GLDIT_POLY,
+	GLDIT_PIECE,
+	GLDIT_LITPIECE,
 };
 
 enum DrawListType
@@ -105,6 +107,7 @@ struct GLDrawList
 	TArray<GLWall> walls;
 	TArray<GLFlat> flats;
 	TArray<GLSprite> sprites;
+	TArray<FSpritePick> picks;
 	TArray<GLDrawItem> drawitems;
 	int SortNodeStart;
 	SortNode * sorted;
@@ -141,11 +144,13 @@ public:
 	SortNode * SortSpriteList(SortNode * head);
 	SortNode * DoSort(SortNode * head);
 	
+	void PrefetchItem(const GLDrawItem &item);
 	void DoDraw(int pass, int index);
 	void DoDrawSorted(SortNode * node);
 	void DrawSortedItem(int index);
 	void DrawSortedSprite(int i);
 	void DrawPendingSprites();
+	bool DrawPicks();
 	bool SortOnlySprites(TArray<int> &order);
 	void DrawSorted();
 	void Draw(int pass);
@@ -286,6 +291,7 @@ public:
 
 extern FDrawInfo * gl_drawinfo;
 
+void gl_DrawStaticParts(int sectornum, int renderflags, unsigned int first, bool lights);
 bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * gltexture);
 void gl_SetRenderStyle(FRenderStyle style, bool drawopaque, bool allowcolorblending);
 

@@ -98,6 +98,7 @@
 #include "domination.h" // [TRSR]
 
 #include "g_shared/a_pickups.h"
+#include "d_logicthread.h"
 
 // [BB] A std::pair inside TArray inside TArray didn't seem to work.
 std::vector<TArray<std::pair<FString, FString> > > g_dbQueries;
@@ -9231,6 +9232,9 @@ static bool CharArrayParms(int &capacity, int &offset, int &a, FACSStackMemory& 
 	return true;
 }
 
+// [Karto] Drawing could use the real one while it isn't finished.
+static FRemapTable *EditedTranslation;
+
 int DLevelScript::RunScript ()
 {
 	FThinkProfile::FScope profile (FThinkProfile::SCRIPT, (const void *)(intptr_t)script);
@@ -11402,7 +11406,7 @@ scriptwait:
 
 			g_bCalledFromConsoleCommand = true;
 			if ( FBehavior::StaticLookupString( STACK( 3 )))
-				C_DoCommand( FBehavior::StaticLookupString( STACK( 3 )));
+				D_CallOnMainThread( [&] { C_DoCommand( FBehavior::StaticLookupString( STACK( 3 ))); } );
 			g_bCalledFromConsoleCommand = false;
 			sp -= 3;
 			break;
@@ -11410,7 +11414,7 @@ scriptwait:
 
 			g_bCalledFromConsoleCommand = true;
 			if ( FBehavior::StaticLookupString( pc[0] ))
-				C_DoCommand( FBehavior::StaticLookupString (pc[0]));
+				D_CallOnMainThread( [&] { C_DoCommand( FBehavior::StaticLookupString (pc[0])); } );
 			g_bCalledFromConsoleCommand = false;
 			pc += 3;
 			break;
@@ -12243,9 +12247,11 @@ scriptwait:
 					if (translation == NULL)
 					{
 						translation = new FRemapTable;
-						translationtables[TRANSLATION_LevelScripted].SetVal(i - 1, translation);
+						translation->MakeIdentity();
+						D_CallOnMainThread( [&] { translationtables[TRANSLATION_LevelScripted].SetVal(i - 1, translation); } );
 					}
-					translation->MakeIdentity();
+					if (EditedTranslation == NULL) EditedTranslation = new FRemapTable;
+					EditedTranslation->MakeIdentity();
 
 					if ( NETWORK_GetState( ) == NETSTATE_SERVER )
 					{
@@ -12265,7 +12271,7 @@ scriptwait:
 				sp -= 4;
 
 				if (translation != NULL)
-					translation->AddIndexRange(start, end, pal1, pal2);
+					EditedTranslation->AddIndexRange(start, end, pal1, pal2);
 
 				// [BC] If we're the server, send the new translation off to clients, and
 				// store it in our list so we can tell new clients who connect about the
@@ -12294,7 +12300,7 @@ scriptwait:
 				sp -= 8;
 
 				if (translation != NULL)
-					translation->AddColorRange(start, end, r1, g1, b1, r2, g2, b2);
+					EditedTranslation->AddColorRange(start, end, r1, g1, b1, r2, g2, b2);
 
 				// [BC] If we're the server, send the new translation off to clients, and
 				// store it in our list so we can tell new clients who connect about the
@@ -12322,7 +12328,7 @@ scriptwait:
 				sp -= 8;
 
 				if (translation != NULL)
-					translation->AddDesaturation(start, end,
+					EditedTranslation->AddDesaturation(start, end,
 						FIXED2DBL(r1), FIXED2DBL(g1), FIXED2DBL(b1),
 						FIXED2DBL(r2), FIXED2DBL(g2), FIXED2DBL(b2));
 
@@ -12349,7 +12355,11 @@ scriptwait:
 		case PCD_ENDTRANSLATION:
 			if (translation != NULL)
 			{
-				translation->UpdateNative();
+				D_CallOnMainThread( [&]
+				{
+					*translation = *EditedTranslation;
+					translation->UpdateNative();
+				} );
 				translation = NULL;
 			}
 			break;

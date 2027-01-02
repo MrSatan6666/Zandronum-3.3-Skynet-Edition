@@ -40,6 +40,7 @@
 
 #include "gl/system/gl_system.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "p_lnspec.h"
 #include "a_sharedglobal.h"
 #include "g_level.h"
@@ -61,6 +62,7 @@
 #include "gl/utility/gl_geometric.h"
 #include "gl/utility/gl_templates.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/scene/gl_levelcache.h"
 
 
 //==========================================================================
@@ -101,6 +103,14 @@ thread_local FSetupSink *gl_setupsink;
 
 static inline void AddToDrawList(GLWall *wall, int list)
 {
+	const int piece = gl_LevelCache.WallMade(wall, list);
+	if (piece >= 0)
+	{
+		const bool lights = wall->seg->sidedef->lighthead[0] != NULL || wall->seg->sidedef->lighthead[1] != NULL;
+		if (gl_setupsink != NULL) gl_setupsink->AddPiece(piece, lights, list);
+		else gl_drawinfo->drawlists[list].drawitems.Push(GLDrawItem(lights ? GLDIT_LITPIECE : GLDIT_PIECE, piece));
+		return;
+	}
 	if (gl_setupsink != NULL) gl_setupsink->Add(wall, list);
 	else gl_drawinfo->drawlists[list].AddWall(wall);
 }
@@ -333,7 +343,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 	if (!gl_insetuphelper) ::SplitWall.Clock();
 
 #ifdef _DEBUG
-	if (seg->linedef-lines==1)
+	if (seg->linedef-rlines==1)
 	{
 		int a = 0;
 	}
@@ -1479,7 +1489,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	sector_t * realback;
 
 #ifdef _DEBUG
-	if (seg->linedef-lines==4)
+	if (seg->linedef-rlines==4)
 	{
 		int a = 0;
 	}
@@ -1498,8 +1508,8 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	else
 	{
 		// Need these for aligning the textures
-		realfront = &sectors[frontsector->sectornum];
-		realback = backsector? &sectors[backsector->sectornum] : NULL;
+		realfront = &rsectors[frontsector->sectornum];
+		realback = backsector? &rsectors[backsector->sectornum] : NULL;
 	}
 
 	if (seg->sidedef == seg->linedef->sidedef[0])
@@ -1604,6 +1614,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	if (seg->linedef->special==Line_Horizon)
 	{
 		SkyNormal(frontsector,v1,v2);
+		if (gl_setupretry) return;
 		DoHorizon(seg,frontsector, v1,v2);
 		return;
 	}
@@ -1614,6 +1625,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	{
 		// sector's sky
 		SkyNormal(frontsector,v1,v2);
+		if (gl_setupretry) return;
 		
 		// normal texture
 		gltexture=FMaterial::ValidateTexture(seg->sidedef->GetTexture(side_t::mid), true);
@@ -1654,6 +1666,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 
 		SkyTop(seg,frontsector,backsector,v1,v2);
 		SkyBottom(seg,frontsector,backsector,v1,v2);
+		if (gl_setupretry) return;
 		
 		// upper texture
 		if (frontsector->GetTexture(sector_t::ceiling)!=skyflatnum || backsector->GetTexture(sector_t::ceiling)!=skyflatnum)

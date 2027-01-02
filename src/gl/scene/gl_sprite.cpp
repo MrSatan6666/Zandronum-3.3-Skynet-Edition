@@ -39,6 +39,7 @@
 */
 #include "gl/system/gl_system.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "p_effect.h"
 #include "g_level.h"
 #include "doomstat.h"
@@ -56,6 +57,8 @@
 #include "gl/dynlights/gl_glow.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_portal.h"
+#include "gl/scene/gl_spritecache.h"
+#include "r_data/r_interpolate.h"
 #include "gl/models/gl_models.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
@@ -63,6 +66,7 @@
 #include "gl/utility/gl_clock.h"
 // [BB] New #includes.
 #include "gamemode.h"
+#include "prefetch.h"
 #include "c_console.h"
 
 CVAR(Bool, gl_usecolorblending, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
@@ -193,6 +197,198 @@ void GLSprite::GetCorners(bool xybillboard, float (*corners)[3]) const
 		corners[i][1] = v[i][1];
 		corners[i][2] = v[i][2];
 	}
+}
+
+//==========================================================================
+//
+// Runs of sprites
+//
+// [Karto] In a crowd nearly every sprite needs the render state that is
+// already set, but finding that out takes longer than all the rest. So what
+// Draw came up with is remembered for as long as the current batch lasts,
+// and a sprite that goes into Draw with the same values only needs its
+// corners and its color.
+//
+//==========================================================================
+
+struct FSpriteRun
+{
+	unsigned int serial;	// 0 is never valid
+	unsigned int lastused;
+	FRenderStyle style;
+	FColormap colormap;
+	float trans;
+	int overrideshader;
+	BYTE styleflags;
+	bool fullbright, colorblending;
+	float threshold, mode;
+
+	// [Karto] What was drawn with this one, without and with a brightmap. Other images on the same page look the same to the card.
+	struct FLook
+	{
+		bool known, nobright;
+		signed char bright;
+		int page;
+	} looks[2];
+};
+
+struct FSpriteRunTexture
+{
+	unsigned int serial;	// the run it belongs to
+	const FMaterial *texture;
+	int translation;
+	float u0, v0, su, sv;
+	bool nobright;
+	int renderclass;
+};
+
+struct FSpriteRunFog
+{
+	unsigned int serial;	// the run it belongs to
+	float params[3];
+};
+
+enum
+{
+	SPRITERUNS = 8,
+	SPRITERUN_TEXTURES = 1024
+};
+
+static FSpriteRun SpriteRuns[SPRITERUNS];
+static FSpriteRunTexture SpriteRunTextures[SPRITERUN_TEXTURES];
+static FSpriteRunFog SpriteRunFog[SPRITERUNS][256];
+static unsigned int SpriteRunSerial, SpriteRunFlushCount, SpriteRunUse;
+
+void GLSprite::BeginRuns()
+{
+	for (int i = 0; i < SPRITERUNS; i++) SpriteRuns[i].serial = SpriteRuns[i].lastused = 0;
+	SpriteRunUse = 0;
+}
+
+static inline FSpriteRunTexture &GetSpriteRunTexture(unsigned int serial, const FMaterial *texture, int translation)
+{
+	const size_t hash = ((size_t)texture >> 4) * 0x9E3779B1u + translation * 31 + serial;
+	return SpriteRunTextures[(hash ^ (hash >> 13)) & (SPRITERUN_TEXTURES - 1)];
+}
+
+static inline int FindSpriteRun(const GLSprite *sprite)
+{
+	for (int i = 0; i < SPRITERUNS; i++)
+	{
+		FSpriteRun &run = SpriteRuns[i];
+		if (run.serial != 0 && run.style.AsDWORD == sprite->RenderStyle.AsDWORD && run.trans == sprite->trans &&
+			run.fullbright == sprite->fullbright && run.styleflags == sprite->hw_styleflags &&
+			run.overrideshader == sprite->OverrideShader && run.colormap.LightColor == sprite->Colormap.LightColor &&
+			run.colormap.FadeColor == sprite->Colormap.FadeColor && run.colormap.colormap == sprite->Colormap.colormap &&
+			run.colormap.blendfactor == sprite->Colormap.blendfactor && run.colorblending == sprite->AllowColorBlending())
+		{
+			run.lastused = ++SpriteRunUse;
+			return i;
+		}
+	}
+	return -1;
+}
+
+// Draw calls this between BeginPrimitive and EndPrimitive, when nothing can change the render state anymore.
+void GLSprite::AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float mode, bool nobright) const
+{
+	// Everything that makes Draw change the sprite or that's kept in the render state per sprite
+	if (actor == NULL || glset.lightmode == 8 || RenderStyle.BlendOp != STYLEOP_Add || (gl_spritebrightfog && fullbright) ||
+		(RenderStyle.Flags & (STYLEF_RedIsAlpha | STYLEF_ColorIsFixed | STYLEF_InvertSource | STYLEF_InvertOverlay | STYLEF_FadeToBlack)))
+	{
+		return;
+	}
+
+	gl_SpriteCache.UpdateState();
+	if (SpriteRunFlushCount != gl_SpriteCache.State())
+	{
+		SpriteRunFlushCount = gl_SpriteCache.State();
+		BeginRuns();
+	}
+	int i = FindSpriteRun(this);
+	if (i < 0)
+	{
+		i = 0;
+		for (int j = 1; j < SPRITERUNS; j++)
+		{
+			if (SpriteRuns[j].lastused < SpriteRuns[i].lastused) i = j;
+		}
+		if (++SpriteRunSerial == 0) SpriteRunSerial = 1;
+		const FSpriteRun run = { SpriteRunSerial, ++SpriteRunUse, RenderStyle, Colormap, trans, OverrideShader, hw_styleflags, fullbright, AllowColorBlending(), threshold, mode };
+		SpriteRuns[i] = run;
+	}
+	const unsigned int serial = SpriteRuns[i].serial;
+	const int renderclass = gl_SpriteCache.IsActive() ? gl_SpriteCache.GetClass(this, PremultipliedTextureMode()) : -1;
+	if (renderclass >= 0) gl_SpriteCache.ClassIsSet(renderclass);
+	const FSpriteRun::FLook look = { true, nobright, atlas.bright, atlas.page };
+	SpriteRuns[i].looks[gltexture->HasBrightmapShader()] = look;
+	const FSpriteRunTexture texture = { serial, gltexture, translation, atlas.u0, atlas.v0, atlas.su, atlas.sv, nobright, renderclass };
+	GetSpriteRunTexture(serial, gltexture, translation) = texture;
+	SpriteRunFog[i][foglevel].serial = serial;
+	memcpy(SpriteRunFog[i][foglevel].params, gl_Batch.CurrentFogParams(), sizeof(SpriteRunFog[i][foglevel].params));
+}
+
+//==========================================================================
+//
+// Does the same as Draw in the translucent pass if a sprite like this is
+// in the current batch. Otherwise nothing is drawn and it returns false.
+//
+//==========================================================================
+
+bool GLSprite::DrawInRun()
+{
+	if (actor == NULL || modelframe != NULL || gltexture == NULL) return false;
+	if (SpriteRunFlushCount != gl_SpriteCache.State() || (gl_SpriteCache.OnCard() && UsesXYBillboard())) return false;
+	const int i = FindSpriteRun(this);
+	if (i < 0) return false;
+	const FSpriteRun &run = SpriteRuns[i];
+	FSpriteRunTexture &texture = GetSpriteRunTexture(run.serial, gltexture, translation);
+	if (texture.serial != run.serial || texture.texture != gltexture || texture.translation != translation)
+	{
+		const FSpriteRun::FLook &look = run.looks[gltexture->HasBrightmapShader()];
+		FSpriteAtlasEntry atlas;
+		if (!look.known || !gltexture->FindInSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas) || atlas.page != look.page || atlas.bright != look.bright) return false;
+		const int renderclass = gl_SpriteCache.IsActive() ? gl_SpriteCache.GetClass(this, PremultipliedTextureMode()) : -1;
+		const FSpriteRunTexture newtexture = { run.serial, gltexture, translation, atlas.u0, atlas.v0, atlas.su, atlas.sv, look.nobright, renderclass };
+		texture = newtexture;
+	}
+
+	const int rel = getExtraLight();
+	BYTE light = lightlevel;
+	if (gl_light_sprites && gl_lights && GLRenderer->mLightCount && !fullbright && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP)
+	{
+		light = gl_SetSpriteLight(actor, lightlevel, rel, &Colormap, trans, ThingColor, false);
+	}
+	else
+	{
+		gl_SetColor(lightlevel, rel, &Colormap, trans, ThingColor, false);
+	}
+	const FSpriteRunFog &fog = SpriteRunFog[i][gl_isBlack(Colormap.FadeColor) ? light : foglevel];
+	if (fog.serial != run.serial) return false;
+
+	float corners[4][3];
+	GetCorners(UsesXYBillboard(), corners);
+	gl_Batch.FogParams(fog.params[0], fog.params[1], fog.params[2]);
+	gl_Batch.SaveBlend();
+	gl_Batch.GlowDistance(run.threshold, texture.nobright ? run.mode + 4.f : run.mode);
+	const float aul = texture.u0 + ul * texture.su, aur = texture.u0 + ur * texture.su, avt = texture.v0 + vt * texture.sv, avb = texture.v0 + vb * texture.sv;
+	if (cacheable) gl_SpriteCache.Store(this, texture.renderclass, aul, aur, avt, avb);
+	if (!gl_SpriteCache.DrawOnCard(this, aul, aur, avt, avb)) gl_Batch.AddQuad(corners, aul, aur, avt, avb, gl_Batch.CurrentAttributes());
+	gl_Batch.RestoreBlend();
+	return true;
+}
+
+void GLSprite::Prefetch() const
+{
+	for (size_t line = 0; line < sizeof(GLSprite); line += 64) PREFETCH_MEMORY((const char *)this + line);
+}
+
+void GLSprite::PrefetchActor() const
+{
+	if (actor == NULL) return;
+	PREFETCH_MEMORY(&actor->x);
+	PREFETCH_MEMORY(&actor->renderflags);
+	PREFETCH_MEMORY(&actor->SpriteLight.color);
 }
 
 //==========================================================================
@@ -334,13 +530,14 @@ void GLSprite::Draw(int pass)
 	// With the sprite atlas only the texture coordinates change from sprite to sprite.
 	float aul = ul, aur = ur, avt = vt, avb = vb;
 	float premulthreshold = 0, premulmode = 0;
-	bool white = false;
+	bool white = false, inatlas = false;
+	FSpriteAtlasEntry atlas;
 	bool sharedbright = pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
 		gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanShareBrightmapShader();
 	if (gltexture)
 	{
-		FSpriteAtlasEntry atlas;
-		if (!modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas, sharedbright))
+		inatlas = !modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas, sharedbright);
+		if (inatlas)
 		{
 			aul = atlas.u0 + ul * atlas.su;
 			aur = atlas.u0 + ur * atlas.su;
@@ -352,7 +549,6 @@ void GLSprite::Draw(int pass)
 	else if (!modelframe)
 	{
 		// A particle. Untextured, it would need its own draw call.
-		FSpriteAtlasEntry atlas;
 		if (pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply && RenderStyle.BlendOp == STYLEOP_Add &&
 			Colormap.colormap == CM_DEFAULT && gl_fixedcolormap == CM_DEFAULT &&
 			gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanPremultiplyShader(0) &&
@@ -391,6 +587,7 @@ void GLSprite::Draw(int pass)
 		const float *v1 = corners[0], *v2 = corners[1], *v3 = corners[2], *v4 = corners[3];
 
 		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+		if (premultiply && inatlas) AddToRuns(atlas, premulthreshold, premulmode, sharedbright);
 		if (gltexture || white)
 		{
 			gl_Batch.TexCoord(aul, avt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
@@ -607,6 +804,20 @@ void GLSprite::SetSpriteColor(sector_t *sector, fixed_t center_y)
 //
 //==========================================================================
 
+// [Karto] Only if nothing but the interpolated x and y and the view can change until the next tic
+bool GLSprite::IsCacheable(sector_t *sector, sector_t *rendersector) const
+{
+	if (!gl_SpriteCache.IsActive() || GLRenderer->mCurrentPortal != NULL || rendersector != sector || sector != &rsectors[sector->sectornum] || sector != actor->Sector) return false;
+	if (actor->z != actor->PrevZ || (actor->flags2 & MF2_FLOATBOB) || (actor->flags & MF_MISSILE) || RenderStyle.BlendOp != STYLEOP_Add) return false;
+	if (sector->heightsec != NULL || sector->e->XFloor.ffloors.Size() > 0 || (sector->floorplane.a | sector->floorplane.b | sector->ceilingplane.a | sector->ceilingplane.b) != 0) return false;
+	for (int i = 0; i < 4; i++)
+	{
+		if ((DInterpolation *)sector->interpolations[i] != NULL) return false;
+	}
+	FTexture *floor = TexMan[sector->GetTexture(sector_t::floor)];
+	return floor == NULL || !floor->isGlowing();
+}
+
 // In a big open sector most things can be outside of the view. This finds out about nearly all of
 // them with only a part of what Process does, and without reading as much of the thing's memory.
 // Process checks the remaining ones when it knows the exact size.
@@ -651,7 +862,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (thing==GLRenderer->mViewActor) return;
 
 	// Don't waste time projecting sprites that are definitely not visible.
-	if (thing == NULL || thing->sprite == 0 || IsThingOutOfView(thing) || !thing->IsVisibleToPlayer())
+	if (thing == NULL || thing->sprite == 0 || IsThingOutOfView(thing) || !thing->IsVisibleToPlayer(rplayers))
 	{
 		return;
 	}
@@ -678,9 +889,9 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	// TODO: Use the ONLYVISIBLEINMIRRORS actor flag from GZDoom when we support it.
 	if ((GLRenderer->mCurrentPortal == nullptr) || ((GLRenderer->mCurrentPortal->MirrorFlag == 0) && (GLRenderer->mCurrentPortal->PlaneMirrorFlag == 0)))
 	{
-		if (((players[consoleplayer].cheats & CF_CHASECAM) == false) && (players[consoleplayer].camera != nullptr))
+		if (((rplayers[consoleplayer].cheats & CF_CHASECAM) == false) && (rplayers[consoleplayer].camera != nullptr))
 		{
-			if ((players[consoleplayer].camera->player != nullptr) && (thing == players[consoleplayer].camera->player->pIcon))
+			if ((rplayers[consoleplayer].camera->player != nullptr) && (thing == rplayers[consoleplayer].camera->player->pIcon))
 				return;
 		}
 	}
@@ -688,6 +899,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	// [RH] Interpolate the sprite's position to make it look smooth
 	// [AK] Don't do this if the game is supposed to be paused but the console
 	// is still interpolated. Otherwise, any moving sprites will appear jittery.
+	cacheable = false;
 	const fixed_t ticFracToUse = C_ShouldForceInterpolation() ? FRACUNIT : r_TicFrac;
 	fixed_t thingx = thing->PrevX + FixedMul (ticFracToUse, thing->x - thing->PrevX);
 	fixed_t thingy = thing->PrevY + FixedMul (ticFracToUse, thing->y - thing->PrevY);
@@ -718,7 +930,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 		if (clipres == GLPortal::PClip_InFront) return;
 	}
 
-	player_t *player=&players[consoleplayer];
+	player_t *player=&rplayers[consoleplayer];
 	FloatRect r;
 
 	if (sector->sectornum!=thing->Sector->sectornum)
@@ -746,6 +958,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (!modelframe)
 	{
 		angle_t ang = R_PointToAngle(thingx, thingy);
+		viewangle = ang;
 
 		bool mirror;
 		FTextureID patch = gl_GetSpriteFrame(spritenum, thing->frame, -1, ang - thing->angle, &mirror);
@@ -790,8 +1003,8 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 
 		r.Scale(FIXED2FLOAT(spritescaleX),FIXED2FLOAT(spritescaleY));
 
-		float rightfac=-r.left;
-		float leftfac=rightfac-r.width;
+		rightfac=-r.left;
+		leftfac=rightfac-r.width;
 
 		z1=z-r.top;
 		z2=z1-r.height;
@@ -956,7 +1169,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 		Colormap=rendersector->ColorMap;
 		if (fullbright)
 		{
-			if (rendersector == &sectors[rendersector->sectornum] || in_area != area_below)	
+			if (rendersector == &rsectors[rendersector->sectornum] || in_area != area_below)	
 				// under water areas keep their color for fullbright objects
 			{
 				// Only make the light white but keep everything else (fog, desaturation and Boom colormap.)
@@ -1086,7 +1299,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	particle=NULL;
 	
 	const bool drawWithXYBillboard = ( !(actor->renderflags & RF_FORCEYBILLBOARD)
-									   && players[consoleplayer].camera
+									   && rplayers[consoleplayer].camera
 									   && (gl_billboard_mode == 1 || actor->renderflags & RF_FORCEXYBILLBOARD ) );
 
 
@@ -1097,6 +1310,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	}
 	else if (thing->Sector->e->XFloor.lightlist.Size()==0 || gl_fixedcolormap || fullbright) 
 	{
+		cacheable = IsCacheable(sector, rendersector);
 		PutSprite(hw_styleflags != STYLEHW_Solid);
 	}
 	else
@@ -1121,7 +1335,7 @@ void GLSprite::ProcessParticle (particle_t *particle, sector_t *sector)//, int s
 		if (clipres == GLPortal::PClip_InFront) return;
 	}
 
-	player_t *player=&players[consoleplayer];
+	player_t *player=&rplayers[consoleplayer];
 	
 	if (particle->trans==0) return;
 
@@ -1169,6 +1383,7 @@ void GLSprite::ProcessParticle (particle_t *particle, sector_t *sector)//, int s
 
 	modelframe=NULL;
 	gltexture=NULL;
+	cacheable=false;
 
 	// [BB] Load the texture for round or smooth particles
 	if (gl_particles_style)

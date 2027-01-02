@@ -1289,17 +1289,22 @@ bool AActor::CheckLocalView (int playernum) const
 
 bool AActor::IsVisibleToPlayer() const
 {
+	return IsVisibleToPlayer(players);
+}
+
+bool AActor::IsVisibleToPlayer(player_t *list) const
+{
 	// [BB] Safety check. This should never be NULL. Nevertheless, we return true to leave the default ZDoom behavior unaltered.
-	if ( players[consoleplayer].camera == NULL )
+	if ( list[consoleplayer].camera == NULL )
 		return true;
  
 	// [BB] We continue to use our old team visibility check.
 	//if (VisibleToTeam != 0 && teamplay &&
 	//	(signed)(VisibleToTeam-1) != players[consoleplayer].userinfo.GetTeam())
-	if ( TEAM_IsActorVisibleToPlayer( this, players[consoleplayer].camera->player ) == false )
+	if ( TEAM_IsActorVisibleToPlayer( this, list[consoleplayer].camera->player ) == false )
 		return false;
 
-	const player_t* pPlayer = players[consoleplayer].camera->player;
+	const player_t* pPlayer = list[consoleplayer].camera->player;
 
 	if(pPlayer && pPlayer->mo && GetClass()->ActorInfo->VisibleToPlayerClass.Size() > 0)
 	{
@@ -4557,7 +4562,7 @@ void AActor::Tick ()
 
 		// [RH] Consider carrying sectors here
 		fixed_t cummx = 0, cummy = 0;
-		if ((level.Scrolls != NULL || player != NULL) && !(flags & MF_NOCLIP) && !(flags & MF_NOSECTOR))
+		if (((level.Scrolls != NULL && NoCarrySerial != CarrySerial) || player != NULL) && !(flags & MF_NOCLIP) && !(flags & MF_NOSECTOR))
 		{
 			fixed_t height, waterheight;	// killough 4/4/98: add waterheight
 			const msecnode_t *node;
@@ -4572,11 +4577,13 @@ void AActor::Tick ()
 			// non-floating, and clipped.
 
 			countx = county = 0;
+			bool carries = false;
 
 			for (node = touching_sectorlist; node; node = node->m_tnext)
 			{
 				const sector_t *sec = node->m_sector;
 				fixed_t scrollx, scrolly;
+				carries |= sec->Carries;
 
 				if (level.Scrolls != NULL)
 				{
@@ -4678,6 +4685,11 @@ void AActor::Tick ()
 				if (scrolly) county++;
 			}
 
+			if (!carries)
+			{
+				NoCarrySerial = CarrySerial;
+			}
+
 			// Some levels designed with Boom in mind actually want things to accelerate
 			// at neighboring scrolling sector boundaries. But it is only important for
 			// non-player objects.
@@ -4704,7 +4716,8 @@ void AActor::Tick ()
 
 #ifdef _3DFLOORS
 			// Check 3D floors as well
-			floorplane = P_FindFloorPlane(floorsector, x, y, floorz);
+			if (level.Has3DFloors)
+				floorplane = P_FindFloorPlane(floorsector, x, y, floorz);
 #endif
 
 			if (floorplane.c < STEEPSLOPE &&
@@ -5073,7 +5086,7 @@ bool AActor::UpdateWaterLevel (fixed_t oldz, bool dosplash)
 			}
 		}
 #ifdef _3DFLOORS
-		else
+		else if (level.Has3DFloors)
 		{
 			// Check 3D floors as well!
 			for(unsigned int i=0;i<Sector->e->XFloor.ffloors.Size();i++)

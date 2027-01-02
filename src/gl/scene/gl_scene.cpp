@@ -45,6 +45,8 @@
 #include "st_stuff.h"
 #include "dobject.h"
 #include "doomstat.h"
+#include "r_drawworld.h"
+#include "d_logicthread.h"
 #include "g_level.h"
 #include "r_data/r_interpolate.h"
 #include "r_utility.h"
@@ -61,6 +63,7 @@
 #include "gl/system/gl_framebuffer.h"
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/data/gl_data.h"
 #include "gl/data/gl_vertexbuffer.h"
@@ -69,6 +72,8 @@
 #include "gl/models/gl_models.h"
 #include "gl/scene/gl_clipper.h"
 #include "gl/scene/gl_drawinfo.h"
+#include "gl/scene/gl_spritecache.h"
+#include "gl/scene/gl_levelcache.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
@@ -126,7 +131,7 @@ angle_t FGLRenderer::FrustumAngle()
 	// when looking up or down, and all around from 46 degrees on.
 	{
 		float pr[16];
-		glGetFloatv(GL_PROJECTION_MATRIX, pr);
+		gl_State.GetMatrix(GL_PROJECTION, pr);
 		if (pr[0] != 0 && pr[5] != 0 && pr[11] != 0)
 		{
 			double tx = (1 + fabs(pr[8])) / fabs(pr[0]);	// pr[8]: off center with stereo 3D
@@ -165,11 +170,11 @@ angle_t FGLRenderer::FrustumAngle()
 void FGLRenderer::SetViewArea()
 {
 	// The render_sector is better suited to represent the current position in GL
-	viewsector = R_PointInSubsector(viewx, viewy)->render_sector;
+	viewsector = R_PointInDrawnSubsector(viewx, viewy)->render_sector;
 
 	// keep the view within the render sector's floor and ceiling
 	// [AK] Allow spectators without physical restrictions to pass through floors/ceilings.
-	if (P_IsSpectatorUnrestricted(mViewActor) == false)
+	if (P_IsSpectatorUnrestricted(mViewActor, &rplayers[consoleplayer]) == false)
 	{
 		fixed_t theZ = viewsector->ceilingplane.ZatPoint (viewx, viewy) - 4*FRACUNIT;
 		if (viewz > theZ)
@@ -206,7 +211,7 @@ void FGLRenderer::SetViewArea()
 void FGLRenderer::ResetViewport()
 {
 	int trueheight = static_cast<OpenGLFrameBuffer*>(screen)->GetTrueHeight();	// ugh...
-	glViewport(0, (trueheight-screen->GetHeight())/2, screen->GetWidth(), screen->GetHeight()); 
+	gl_State.Viewport(0, (trueheight-screen->GetHeight())/2, screen->GetWidth(), screen->GetHeight()); 
 }
 
 //-----------------------------------------------------------------------------
@@ -239,28 +244,28 @@ void FGLRenderer::SetViewport(GL_IRECT *bounds)
 
 		int vw = viewwidth;
 		int vh = viewheight;
-		glViewport(viewwindowx, trueheight-bars-(height+viewwindowy-((height-vh)/2)), vw, height);
-		glScissor(viewwindowx, trueheight-bars-(vh+viewwindowy), vw, vh);
+		gl_State.Viewport(viewwindowx, trueheight-bars-(height+viewwindowy-((height-vh)/2)), vw, height);
+		gl_State.Scissor(viewwindowx, trueheight-bars-(vh+viewwindowy), vw, vh);
 	}
 	else
 	{
-		glViewport(bounds->left, bounds->top, bounds->width, bounds->height);
-		glScissor(bounds->left, bounds->top, bounds->width, bounds->height);
+		gl_State.Viewport(bounds->left, bounds->top, bounds->width, bounds->height);
+		gl_State.Scissor(bounds->left, bounds->top, bounds->width, bounds->height);
 	}
-	glEnable(GL_SCISSOR_TEST);
+	gl_State.Enable(GL_SCISSOR_TEST);
 	
 	#ifdef _DEBUG
-		glClearColor(0.0f, 0.0f, 0.0f, 0.0f); 
-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+		gl_State.ClearColor(0.0f, 0.0f, 0.0f, 0.0f); 
+		gl_State.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 	#else
-		glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+		gl_State.Clear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 	#endif
 
-	glEnable(GL_MULTISAMPLE);
-	glEnable(GL_DEPTH_TEST);
-	glEnable(GL_STENCIL_TEST);
-	glStencilFunc(GL_ALWAYS,0,~0);	// default stencil
-	glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
+	gl_State.Enable(GL_MULTISAMPLE);
+	gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.Enable(GL_STENCIL_TEST);
+	gl_State.StencilFunc(GL_ALWAYS, 0);	// default stencil
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
 }
 
 //-----------------------------------------------------------------------------
@@ -290,8 +295,8 @@ void FGLRenderer::SetCameraPos(fixed_t viewx, fixed_t viewy, fixed_t viewz, angl
 
 void FGLRenderer::SetProjection(float fov, float ratio, float fovratio, float eyeShift) // [BB] Added eyeShift from GZ3Doom.
 {
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
+	gl_State.MatrixMode(GL_PROJECTION);
+	gl_State.LoadIdentity();
 
 	float fovy = 2 * RAD2DEG(atan(tan(DEG2RAD(fov) / 2) / fovratio));
 
@@ -302,7 +307,7 @@ void FGLRenderer::SetProjection(float fov, float ratio, float fovratio, float ey
 
 	// [BB] Added eyeShift from GZ3Doom.
 	if ( eyeShift == 0 )
-		gluPerspective(fovy, ratio, 5.f, 65536.f);
+		gl_State.Perspective(fovy, ratio, 5.f, 65536.f);
 	else
 	{
 		const float zNear = 5.0f;
@@ -314,10 +319,10 @@ void FGLRenderer::SetProjection(float fov, float ratio, float fovratio, float ey
 		float screenZ = 25.0;
 		float frustumShift = eyeShift * zNear / screenZ;
 
-		glFrustum( -fW - frustumShift, fW - frustumShift, 
+		gl_State.Frustum( -fW - frustumShift, fW - frustumShift, 
 			-fH, fH, 
 			zNear, zFar);
-		glTranslatef(-eyeShift, 0, 0);
+		gl_State.Translate(-eyeShift, 0, 0);
 	}
 
 	gl_RenderState.Set2DMode(false);
@@ -333,25 +338,25 @@ void FGLRenderer::SetViewMatrix(bool mirror, bool planemirror)
 {
 	if (gl.shadermodel >= 4)
 	{
-		glActiveTexture(GL_TEXTURE7);
-		glMatrixMode(GL_TEXTURE);
-		glLoadIdentity();
+		gl_State.ActiveTexture(7);
+		gl_State.MatrixMode(GL_TEXTURE);
+		gl_State.LoadIdentity();
 	}
-	glActiveTexture(GL_TEXTURE0);
-	glMatrixMode(GL_TEXTURE);
-	glLoadIdentity();
+	gl_State.ActiveTexture(0);
+	gl_State.MatrixMode(GL_TEXTURE);
+	gl_State.LoadIdentity();
 
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.LoadIdentity();
 
 	float mult = mirror? -1:1;
 	float planemult = planemirror? -1:1;
 
-	glRotatef(GLRenderer->mAngles.Roll,  0.0f, 0.0f, 1.0f);
-	glRotatef(GLRenderer->mAngles.Pitch, 1.0f, 0.0f, 0.0f);
-	glRotatef(GLRenderer->mAngles.Yaw,   0.0f, mult, 0.0f);
-	glTranslatef( GLRenderer->mCameraPos.X * mult, -GLRenderer->mCameraPos.Z*planemult, -GLRenderer->mCameraPos.Y);
-	glScalef(-mult, planemult, 1);
+	gl_State.Rotate(GLRenderer->mAngles.Roll,  0.0f, 0.0f, 1.0f);
+	gl_State.Rotate(GLRenderer->mAngles.Pitch, 1.0f, 0.0f, 0.0f);
+	gl_State.Rotate(GLRenderer->mAngles.Yaw,   0.0f, mult, 0.0f);
+	gl_State.Translate( GLRenderer->mCameraPos.X * mult, -GLRenderer->mCameraPos.Z*planemult, -GLRenderer->mCameraPos.Y);
+	gl_State.Scale(-mult, planemult, 1);
 
 	// The same for the sides of the view. A point is inside of a side if its distance is positive.
 	mHasViewSides = mViewTanX > 0.f && mViewTanY > 0.f;
@@ -420,7 +425,7 @@ void FGLRenderer::CreateScene()
 	for(unsigned i=0;i<portals.Size(); i++) portals[i]->glportal = NULL;
 	gl_spriteindex=0;
 	Bsp.Clock();
-	gl_RenderBSPNode (nodes + numnodes - 1);
+	gl_RenderBSPNode (rnodes + numnodes - 1);
 	Bsp.Unclock();
 
 	// And now the crappy hacks that have to be done to avoid rendering anomalies:
@@ -446,7 +451,7 @@ void FGLRenderer::RenderScene(int recursion)
 {
 	RenderAll.Clock();
 
-	glDepthMask(true);
+	gl_State.DepthMask(true);
 	if (!gl_no_skyclear) GLPortal::RenderFirstSkyPortal(recursion);
 
 	gl_RenderState.SetCameraPos(FIXED2FLOAT(viewx), FIXED2FLOAT(viewy), FIXED2FLOAT(viewz));
@@ -457,12 +462,12 @@ void FGLRenderer::RenderScene(int recursion)
 	// First draw all single-pass stuff
 
 	// Part 1: solid geometry. This is set up so that there are no transparent parts
-	glDepthFunc(GL_LESS);
+	gl_State.DepthFunc(GL_LESS);
 
 
 	gl_RenderState.EnableAlphaTest(false);
 
-	glDisable(GL_POLYGON_OFFSET_FILL);	// just in case
+	gl_State.Disable(GL_POLYGON_OFFSET_FILL);	// just in case
 
 	int pass;
 
@@ -539,13 +544,13 @@ void FGLRenderer::RenderScene(int recursion)
 
 
 		// second pass: draw lights (on fogged surfaces they are added to the textures!)
-		glDepthMask(false);
+		gl_State.DepthMask(false);
 		if (mLightCount && !gl_fixedcolormap)
 		{
 			if (gl_SetupLightTexture())
 			{
 				gl_RenderState.BlendFunc(GL_ONE, GL_ONE);
-				glDepthFunc(GL_EQUAL);
+				gl_State.DepthFunc(GL_EQUAL);
 				if (glset.lightmode == 8) gl_Batch.LightLevel(1.0f); // Korshun.
 				for(int i=GLDL_FIRSTLIGHT; i<=GLDL_LASTLIGHT; i++)
 				{
@@ -560,7 +565,7 @@ void FGLRenderer::RenderScene(int recursion)
 		gl_Batch.Color(1.0f, 1.0f, 1.0f);
 		gl_RenderState.BlendFunc(GL_DST_COLOR, GL_ZERO);
 		gl_RenderState.EnableFog(false);
-		glDepthFunc(GL_LEQUAL);
+		gl_State.DepthFunc(GL_LEQUAL);
 		if (gl_texture) 
 		{
 			gl_RenderState.EnableAlphaTest(false);
@@ -577,7 +582,7 @@ void FGLRenderer::RenderScene(int recursion)
 		if (gl_lights && mLightCount && !gl_fixedcolormap)
 		{
 			gl_RenderState.BlendFunc(GL_ONE, GL_ONE);
-			glDepthFunc(GL_EQUAL);
+			gl_State.DepthFunc(GL_EQUAL);
 			if (gl_SetupLightTexture())
 			{
 				for(int i=0; i<GLDL_TRANSLUCENT; i++)
@@ -593,10 +598,10 @@ void FGLRenderer::RenderScene(int recursion)
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
 	// Draw decals (not a real pass)
-	glDepthFunc(GL_LEQUAL);
-	glEnable(GL_POLYGON_OFFSET_FILL);
-	glPolygonOffset(-1.0f, -128.0f);
-	glDepthMask(false);
+	gl_State.DepthFunc(GL_LEQUAL);
+	gl_State.Enable(GL_POLYGON_OFFSET_FILL);
+	gl_State.PolygonOffset(-1.0f, -128.0f);
+	gl_State.DepthMask(false);
 
 	for(int i=0; i<GLDL_TRANSLUCENT; i++)
 	{
@@ -605,12 +610,12 @@ void FGLRenderer::RenderScene(int recursion)
 
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 
-	glDepthMask(true);
+	gl_State.DepthMask(true);
 
 
 	// Push bleeding floor/ceiling textures back a little in the z-buffer
 	// so they don't interfere with overlapping mid textures.
-	glPolygonOffset(1.0f, 128.0f);
+	gl_State.PolygonOffset(1.0f, 128.0f);
 
 	// flood all the gaps with the back sector's flat texture
 	// This will always be drawn like GLDL_PLAIN or GLDL_FOG, depending on the fog settings
@@ -618,17 +623,17 @@ void FGLRenderer::RenderScene(int recursion)
 	// [BB] We may only do this when drawing the final eye.
 	if ( !mLeftEye )
 	{
-		glDepthMask(false);							// don't write to Z-buffer!
+		gl_State.DepthMask(false);							// don't write to Z-buffer!
 		gl_RenderState.EnableFog(true);
 		gl_RenderState.EnableAlphaTest(false);
 		gl_RenderState.BlendFunc(GL_ONE,GL_ZERO);
 		gl_drawinfo->DrawUnhandledMissingTextures();
 		gl_RenderState.EnableAlphaTest(true);
 	}
-	glDepthMask(true);
+	gl_State.DepthMask(true);
 
-	glPolygonOffset(0.0f, 0.0f);
-	glDisable(GL_POLYGON_OFFSET_FILL);
+	gl_State.PolygonOffset(0.0f, 0.0f);
+	gl_State.Disable(GL_POLYGON_OFFSET_FILL);
 
 	RenderAll.Unclock();
 }
@@ -645,7 +650,7 @@ void FGLRenderer::RenderTranslucent()
 {
 	RenderAll.Clock();
 
-	glDepthMask(false);
+	gl_State.DepthMask(false);
 	gl_RenderState.SetCameraPos(FIXED2FLOAT(viewx), FIXED2FLOAT(viewy), FIXED2FLOAT(viewz));
 
 	// final pass: translucent stuff
@@ -658,7 +663,7 @@ void FGLRenderer::RenderTranslucent()
 	gl_drawinfo->drawlists[GLDL_TRANSLUCENT].DrawSorted();
 	gl_RenderState.EnableBrightmap(false);
 
-	glDepthMask(true);
+	gl_State.DepthMask(true);
 
 	gl_RenderState.AlphaFunc(GL_GEQUAL,0.5f);
 	RenderAll.Unclock();
@@ -718,9 +723,9 @@ void FGLRenderer::DrawBlend(sector_t * viewsector)
 	float extra_blue;
 	player_t *player = NULL;
 
-	if (players[consoleplayer].camera != NULL)
+	if (rplayers[consoleplayer].camera != NULL)
 	{
-		player=players[consoleplayer].camera->player;
+		player=rplayers[consoleplayer].camera->player;
 	}
 
 	// don't draw sector based blends when an invulnerability colormap is active
@@ -794,14 +799,14 @@ void FGLRenderer::DrawBlend(sector_t * viewsector)
 			gl_RenderState.EnableAlphaTest(false);
 			gl_RenderState.EnableTexture(false);
 			gl_RenderState.BlendFunc(GL_DST_COLOR,GL_ZERO);
-			glColor4f(extra_red, extra_green, extra_blue, 1.0f);
+			gl_Batch.Color(extra_red, extra_green, extra_blue, 1.0f);
 			gl_RenderState.Apply(true);
-			glBegin(GL_TRIANGLE_STRIP);
-			glVertex2f( 0.0f, 0.0f);
-			glVertex2f( 0.0f, (float)SCREENHEIGHT);
-			glVertex2f( (float)SCREENWIDTH, 0.0f);
-			glVertex2f( (float)SCREENWIDTH, (float)SCREENHEIGHT);
-			glEnd();
+			gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+			gl_Batch.Vertex( 0.0f, 0.0f);
+			gl_Batch.Vertex( 0.0f, (float)SCREENHEIGHT);
+			gl_Batch.Vertex( (float)SCREENWIDTH, 0.0f);
+			gl_Batch.Vertex( (float)SCREENWIDTH, (float)SCREENHEIGHT);
+			gl_Batch.EndPrimitive();
 		}
 	}
 	else if (blendv.a)
@@ -819,10 +824,10 @@ void FGLRenderer::DrawBlend(sector_t * viewsector)
 		V_AddPlayerBlend(player, blend, 0.5, 175);
 	}
 	
-	if (players[consoleplayer].camera != NULL)
+	if (rplayers[consoleplayer].camera != NULL)
 	{
 		// except for fadeto effects
-		player_t *player = (players[consoleplayer].camera->player != NULL) ? players[consoleplayer].camera->player : &players[consoleplayer];
+		player_t *player = (rplayers[consoleplayer].camera->player != NULL) ? rplayers[consoleplayer].camera->player : &rplayers[consoleplayer];
 		V_AddBlend (player->BlendR, player->BlendG, player->BlendB, player->BlendA, blend);
 	}
 
@@ -831,14 +836,14 @@ void FGLRenderer::DrawBlend(sector_t * viewsector)
 		gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		gl_RenderState.EnableAlphaTest(false);
 		gl_RenderState.EnableTexture(false);
-		glColor4fv(blend);
+		gl_Batch.Color(blend[0], blend[1], blend[2], blend[3]);
 		gl_RenderState.Apply(true);
-		glBegin(GL_TRIANGLE_STRIP);
-		glVertex2f( 0.0f, 0.0f);
-		glVertex2f( 0.0f, (float)SCREENHEIGHT);
-		glVertex2f( (float)SCREENWIDTH, 0.0f);
-		glVertex2f( (float)SCREENWIDTH, (float)SCREENHEIGHT);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+		gl_Batch.Vertex( 0.0f, 0.0f);
+		gl_Batch.Vertex( 0.0f, (float)SCREENHEIGHT);
+		gl_Batch.Vertex( (float)SCREENWIDTH, 0.0f);
+		gl_Batch.Vertex( (float)SCREENWIDTH, (float)SCREENHEIGHT);
+		gl_Batch.EndPrimitive();
 	}
 }
 
@@ -855,16 +860,16 @@ void FGLRenderer::EndDrawScene(sector_t * viewsector)
 	// [BB] HUD models need to be rendered here. Make sure that
 	// DrawPlayerSprites is only called once. Either to draw
 	// HUD models or to draw the weapon sprites.
-	const bool renderHUDModel = gl_IsHUDModelForPlayerAvailable( players[consoleplayer].camera->player );
+	const bool renderHUDModel = gl_IsHUDModelForPlayerAvailable( rplayers[consoleplayer].camera->player );
 	if ( renderHUDModel )
 	{
 		// [BB] The HUD model should be drawn over everything else already drawn.
-		glClear(GL_DEPTH_BUFFER_BIT);
+		gl_State.Clear(GL_DEPTH_BUFFER_BIT);
 		DrawPlayerSprites (viewsector, true);
 	}
 
-	glDisable(GL_STENCIL_TEST);
-	glDisable(GL_POLYGON_SMOOTH);
+	gl_State.Disable(GL_STENCIL_TEST);
+	if (!gl.vulkan) glDisable(GL_POLYGON_SMOOTH);
 
 	gl_RenderState.EnableFog(false);
 	framebuffer->Begin2D(false);
@@ -880,10 +885,10 @@ void FGLRenderer::EndDrawScene(sector_t * viewsector)
 
 	// Restore standard rendering state
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	glColor3f(1.0f,1.0f,1.0f);
+	gl_Batch.Color(1.0f,1.0f,1.0f);
 	gl_RenderState.EnableTexture(true);
 	gl_RenderState.EnableAlphaTest(true);
-	glDisable(GL_SCISSOR_TEST);
+	gl_State.Disable(GL_SCISSOR_TEST);
 }
 
 
@@ -899,7 +904,7 @@ void FGLRenderer::ProcessScene(bool toscreen)
 	iter_dlightf = iter_dlight = draw_dlight = draw_dlightf = 0;
 	GLPortal::BeginScene();
 
-	int mapsection = R_PointInSubsector(viewx, viewy)->mapsection;
+	int mapsection = R_PointInDrawnSubsector(viewx, viewy)->mapsection;
 	memset(&currentmapsection[0], 0, currentmapsection.Size());
 	currentmapsection[mapsection>>3] |= 1 << (mapsection & 7);
 	DrawScene(toscreen);
@@ -967,10 +972,21 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 	gl_OcclusionMainView = mainview && toscreen && !renderStereo;
 
 	sector_t * retval;
-	gl_LinkQueuedLights();
-	extern unsigned gl_spritelightframe;
-	gl_spritelightframe++;	// the lights may have changed: sprite light lists are made again
+	gl_UpdateSpriteLights(gl_LinkQueuedLights());
 	R_SetupFrame (camera);
+	// [BB] consoleplayer should be able to toggle the chase cam.
+	// [AK] Don't use the chase cam if they're in free spectate mode.
+	if (camera->player && /*camera->player-rplayers==consoleplayer &&*/
+		(CLIENTDEMO_IsInFreeSpectateMode() == false) &&
+		(camera->player - rplayers != consoleplayer || rplayers[consoleplayer].bSpectating == false) &&
+		((/*camera->player->*/rplayers[consoleplayer].cheats & CF_CHASECAM) || (r_deathcamera && camera->health <= 0)) && camera==camera->player->mo)
+	{
+		mViewActor=NULL;
+	}
+	else
+	{
+		mViewActor=camera;
+	}
 	SetViewArea();
 	if (mLightBuffer != NULL) mLightBuffer->Begin();
 	mAngles.Pitch = clamp<float>((float)((double)(int)(viewpitch))/ANGLE_1, -90, 90);
@@ -981,19 +997,8 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 
 
 
-	// [BB] consoleplayer should be able to toggle the chase cam.
-	// [AK] Don't use the chase cam if they're in free spectate mode.
-	if (camera->player && /*camera->player-players==consoleplayer &&*/
-		(CLIENTDEMO_IsInFreeSpectateMode() == false) &&
-		(camera->player - players != consoleplayer || players[consoleplayer].bSpectating == false) &&
-		((/*camera->player->*/players[consoleplayer].cheats & CF_CHASECAM) || (r_deathcamera && camera->health <= 0)) && camera==camera->player->mo)
-	{
-		mViewActor=NULL;
-	}
-	else
-	{
-		mViewActor=camera;
-	}
+	gl_SpriteCache.BeginView(gl_OcclusionMainView);
+	gl_LevelCache.BeginView(gl_OcclusionMainView);
 
 	retval = viewsector;
 
@@ -1045,7 +1050,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 
 	gl_OcclusionMainView = false;
 	gl_frameCount++;	// This counter must be increased right before the interpolations are restored.
-	interpolator.RestoreInterpolations ();
+	if (!R_WorldIsCopied()) interpolator.RestoreInterpolations ();
 	return retval;
 }
 
@@ -1066,6 +1071,7 @@ void FGLRenderer::RenderView (player_t* player)
 #ifdef _WIN32 // [BB] Detect some kinds of glBegin hooking.
 	// [BB] Continuously make this check, otherwise a hack could bypass the check by activating
 	// and deactivating itself at the right time interval.
+	if (!gl.vulkan)
 	{
 		if ( strncmp(reinterpret_cast<char *>(glBegin), myGlBeginCharArray, 4) )
 		{
@@ -1106,12 +1112,13 @@ void FGLRenderer::RenderView (player_t* player)
 
 	GLTarget->RestoreBackground();
 
-	if (player->camera != LastCamera)
+	AActor *const camera = R_OriginalOf(player->camera);
+	if (camera != LastCamera)
 	{
 		// If the camera changed don't interpolate
 		// Otherwise there will be some not so nice effects.
 		R_ResetViewInterpolation();
-		LastCamera=player->camera;
+		LastCamera=camera;
 	}
 
 	mVBO->BindVBO();
@@ -1120,14 +1127,15 @@ void FGLRenderer::RenderView (player_t* player)
 	ResetProfilingData();
 
 	// Get this before everything else
-	if (cl_capfps || r_NoInterpolate) r_TicFrac = FRACUNIT;
-	else r_TicFrac = I_GetTimeFrac (&r_FrameTime);
+	if (cl_capfps || !D_IsInterpolating ()) r_TicFrac = FRACUNIT;
+	else r_TicFrac = R_DrawnTicFrac ();
 	gl_frameMS = I_MSTime();
 
 	P_FindParticleSubsectors ();
 
 	// prepare all camera textures that have been used in the last frame
-	FCanvasTextureInfo::UpdateAll();
+	// [Karto] A step can add the first one, and the world isn't copied anymore after it.
+	if (!R_WorldIsCopied ()) FCanvasTextureInfo::UpdateAll();
 
 
 	// I stopped using BaseRatioSizes here because the information there wasn't well presented.
@@ -1150,8 +1158,7 @@ void FGLRenderer::RenderView (player_t* player)
 	SetFixedColormap (player);
 
 	// Check if there's some lights. If not some code can be skipped.
-	TThinkerIterator<ADynamicLight> it(STAT_DLIGHT);
-	GLRenderer->mLightCount = ((it.Next()) != NULL);
+	GLRenderer->mLightCount = R_AreLightsDrawn();
 
 	sector_t * viewsector = RenderViewpoint(player->camera, NULL, FieldOfView * 360.0f / FINEANGLES, ratio, fovratio, true, true);
 	EndDrawScene(viewsector);
@@ -1173,27 +1180,26 @@ void FGLRenderer::WriteSavePic (player_t *player, FILE *file, int width, int hei
 	bounds.top=0;
 	bounds.width=width;
 	bounds.height=height;
-	glFlush();
+	gl_State.Flush();
 	SetFixedColormap(player);
 
 	// Check if there's some lights. If not some code can be skipped.
-	TThinkerIterator<ADynamicLight> it(STAT_DLIGHT);
-	GLRenderer->mLightCount = ((it.Next()) != NULL);
+	GLRenderer->mLightCount = R_AreLightsDrawn();
 
 	// The particle lists are from the last drawn frame. Particles that were
 	// freed and reused since then can make them loop forever (a hang that
 	// eats all memory when saving with many particles flying).
 	P_FindParticleSubsectors ();
 
-	sector_t *viewsector = RenderViewpoint(players[consoleplayer].camera, &bounds, 
+	sector_t *viewsector = RenderViewpoint(rplayers[consoleplayer].camera, &bounds, 
 								FieldOfView * 360.0f / FINEANGLES, 1.6f, 1.6f, true, false);
-	glDisable(GL_STENCIL_TEST);
+	gl_State.Disable(GL_STENCIL_TEST);
 	screen->Begin2D(false);
 	DrawBlend(viewsector);
-	glFlush();
+	gl_State.Flush();
 
 	byte * scr = (byte *)M_Malloc(width * height * 3);
-	glReadPixels(0,0,width, height,GL_RGB,GL_UNSIGNED_BYTE,scr);
+	gl_State.ReadPixels(0, 0, width, height, scr);
 	M_CreatePNG (file, scr + ((height-1) * width * 3), NULL, SS_RGB, width, height, -width*3);
 	M_Free(scr);
 
@@ -1320,8 +1326,8 @@ int FGLInterface::GetMaxViewPitch(bool down)
 void FGLInterface::ClearBuffer(int color)
 {
 	PalEntry pe = GPalette.BaseColors[color];
-	glClearColor(pe.r/255.f, pe.g/255.f, pe.b/255.f, 1.f);
-	glClear(GL_COLOR_BUFFER_BIT);
+	gl_State.ClearColor(pe.r/255.f, pe.g/255.f, pe.b/255.f, 1.f);
+	gl_State.Clear(GL_COLOR_BUFFER_BIT);
 }
 
 //===========================================================================
@@ -1386,7 +1392,7 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 
 	if (!usefb)
 	{
-		glFlush();
+		gl_State.Flush();
 	}
 	else
 	{
@@ -1403,7 +1409,7 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 			usefb = false;
 			gl_usefb = false;
 			GLRenderer->EndOffscreen();
-			glFlush();
+			gl_State.Flush();
 		}
 #endif
 	}
@@ -1417,9 +1423,9 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 
 	if (!usefb)
 	{
-		glFlush();
+		gl_State.Flush();
 		gltex->Bind(CM_DEFAULT, 0, 0);
-		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, bounds.width, bounds.height);
+		gl_State.CopyScreen(bounds.width, bounds.height);
 	}
 	else
 	{
@@ -1427,7 +1433,7 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 	}
 
 	gltex->Bind(CM_DEFAULT, 0, 0);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].magfilter);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].magfilter);
 	tex->SetUpdated();
 }
 

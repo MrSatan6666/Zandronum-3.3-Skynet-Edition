@@ -460,6 +460,7 @@ struct FLevelLocals
 	TObjPtr<class ASkyViewpoint> DefaultSkybox;
 
 	FSectorScrollValues	*Scrolls;		// NULL if no DScrollers in this level
+	bool		Has3DFloors;
 
 	SBYTE		WallVertLight;			// Light diffs for vert/horiz walls
 	SBYTE		WallHorizLight;

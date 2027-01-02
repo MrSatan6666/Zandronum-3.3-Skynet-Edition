@@ -120,7 +120,7 @@ public:
 	FBaseCVar (const char *name, uint32 flags, void (*callback)(FBaseCVar &));
 	virtual ~FBaseCVar ();
 
-	inline void Callback () { if (m_Callback) m_Callback (*this); }
+	void Callback ();
 
 	inline const char *GetName () const { return Name; }
 	inline uint32 GetFlags () const { return Flags; }
@@ -183,6 +183,11 @@ private:
 	FBaseCVar *m_HashNext;		// The next one in the same bucket of CVarHash
 
 	static bool m_UseCallback;
+
+public:
+	static unsigned int ChangeCount;
+
+private:
 	static bool m_DoNoSet;
 
 	friend FString C_GetMassCVarString (uint32 filter, bool compact);

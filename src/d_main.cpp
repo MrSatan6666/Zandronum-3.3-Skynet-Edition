@@ -81,8 +81,10 @@
 #include "am_map.h"
 #include "p_setup.h"
 #include "r_utility.h"
+#include "r_drawworld.h"
 #include "r_sky.h"
 #include "d_main.h"
+#include "d_logicthread.h"
 #include "d_dehacked.h"
 #include "cmdlib.h"
 #include "s_sound.h"
@@ -895,6 +897,7 @@ void D_Display ()
 	if (setmodeneeded)
 	{
 		// Change screen mode.
+		R_UseOriginalWorld ();
 		if (Video->SetResolution (NewWidth, NewHeight, NewBits))
 		{
 			// Recalculate various view parameters.
@@ -1021,12 +1024,13 @@ drawfullconsole:
 				//P_PredictPlayer(&players[consoleplayer]);
 				// [BB] This check shouldn't be necessary, but should completely prevent
 				// the "tried to render NULL actor" errors.
-				if ( (players[consoleplayer].mo != NULL) && (players[consoleplayer].camera != NULL) )
-					Renderer->RenderView(&players[consoleplayer]);
+				if ( (rplayers[consoleplayer].mo != NULL) && (rplayers[consoleplayer].camera != NULL) )
+					Renderer->RenderView(&rplayers[consoleplayer]);
 				// [BB] Zandronum handles prediction differently.
 				//P_UnPredictPlayer();
 			}
 
+			if (D_WorldIsCopiedEachStep ()) screen->StartRecording2D ();
 			if ((hw2d = screen->Begin2D(viewactive)))
 			{
 				// Redraw everything every frame when using 2D accel
@@ -1170,10 +1174,12 @@ drawfullconsole:
 		C_DrawConsole (hw2d);	// draw console
 		M_Drawer ();			// menu is drawn even on top of everything
 		FStat::PrintStat ();
+		screen->StopRecording2D ();
 		screen->Update ();		// page flip or blit buffer
 	}
 	else
 	{
+		screen->StopRecording2D ();
 		// wipe update
 		unsigned int wipestart, nowtime, diff;
 		bool done;
@@ -1204,6 +1210,38 @@ drawfullconsole:
 		I_FreezeTime(false);
 		GSnd->SetSfxPaused(false, 1);
 	}
+
+	cycles.Unclock();
+	FrameCycles = cycles;
+}
+
+//==========================================================================
+//
+// D_DisplayDuringStep
+//
+// [Karto] The game runs on another thread meanwhile, so nothing in here may use what it changes.
+//
+//==========================================================================
+
+void D_DisplayDuringStep ()
+{
+	if (nodrawers || screen == NULL) return;
+
+	cycle_t cycles;
+	cycles.Reset();
+	cycles.Clock();
+
+	I_GetMouseDuringStep ();
+	RenderTarget = screen;
+	screen->Lock (false);
+
+	const unsigned int nowtime = I_FPSTime();
+	TexMan.UpdateAnimations(nowtime);
+	R_UpdateSky(nowtime);
+	if (viewactive) Renderer->RenderView(&rplayers[consoleplayer]);
+	screen->Begin2D(viewactive);
+	screen->DrawRecorded2D ();
+	screen->Update ();
 
 	cycles.Unclock();
 	FrameCycles = cycles;
@@ -1282,10 +1320,14 @@ void D_DoomLoop ()
 
 	vid_cursor.Callback();
 
+	int oldtic;
+	unsigned int packetsParsed;
+
 	for (;;)
 	{
 		try
 		{
+			D_CountFrame( );
 			switch ( NETWORK_GetState( ))
 			{
 			case NETSTATE_CLIENT:
@@ -1294,7 +1336,8 @@ void D_DoomLoop ()
 				// for an accurate ping measurement.
 				// [BB] Possibly it's bad when we parse packets before we spawned in the map
 				// or the first tic was completed, so wait until then.
-				if ( ( CLIENT_GetConnectionState( ) == CTS_ACTIVE ) && level.maptime != 0 )
+				packetsParsed = CLIENT_PacketsParsed;
+				if ( ( CLIENT_GetConnectionState( ) == CTS_ACTIVE ) && level.maptime != 0 && ( D_StepIsRunning( ) == false ))
 					CLIENT_GetPackets( );
 
 				// frame syncronous IO operations
@@ -1305,7 +1348,17 @@ void D_DoomLoop ()
 				}
 
 				// Run at least 1 tick.
+				oldtic = gametic;
 				TryRunTics( );
+
+				if (( packetsParsed != CLIENT_PacketsParsed ) && ( oldtic == gametic ) && ( D_StepIsRunning( ) == false ))
+					D_CopyChangedWorld( );
+
+				if ( D_StepIsRunning( ))
+				{
+					D_DisplayDuringStep( );
+					break;
+				}
 
 				// Move positional sounds.
 				// NOTE: .camera can be NULL if player has loaded the level but
@@ -1356,6 +1409,11 @@ void D_DoomLoop ()
 				else
 				{
 					TryRunTics (); // will run at least one tic
+				}
+				if (D_StepIsRunning ())
+				{
+					D_DisplayDuringStep ();
+					break;
 				}
 				// Update display, next frame, with current state.
 				I_StartTic ();

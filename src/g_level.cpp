@@ -49,6 +49,7 @@
 #include "i_system.h"
 #include "p_setup.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "r_sky.h"
 #include "c_console.h"
 #include "intermission/intermission.h"
@@ -2211,6 +2212,7 @@ void G_AirControlChanged ()
 
 void G_SerializeLevel (FArchive &arc, bool hubLoad)
 {
+	if (arc.IsLoading ()) R_UseOriginalWorld ();
 	int i = level.totaltime;
 	
 	// [BC] In client mode, we just want to save the lines we've seen.

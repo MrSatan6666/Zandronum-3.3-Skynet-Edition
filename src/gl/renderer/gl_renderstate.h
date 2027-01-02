@@ -144,6 +144,7 @@ class FRenderState
 
 	bool ApplyShader();
 	bool ApplyBatched();
+	void ApplyVulkanParams(int fogset);
 
 public:
 	FRenderState()

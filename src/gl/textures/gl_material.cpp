@@ -60,6 +60,7 @@
 #include "gl/textures/gl_material.h"
 #include "gl/textures/gl_spriteatlas.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/renderer/gl_pipelinestate.h"
 
 EXTERN_CVAR(Bool, gl_render_precise)
 EXTERN_CVAR(Int, gl_lightmode)
@@ -407,8 +408,8 @@ const FHardwareTexture *FGLTexture::Bind(int texunit, int cm, int clampmode, int
 
 		if (hwtex->Bind(texunit, cm, translation))
 		{
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
 		}
 	}
 	else
@@ -452,8 +453,8 @@ const FHardwareTexture *FGLTexture::Bind(int texunit, int cm, int clampmode, int
 				delete[] buffer;
 				return NULL;
 			}
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_S, (clampmode & GLT_CLAMPX)? GL_CLAMP_TO_EDGE : GL_REPEAT);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_T, (clampmode & GLT_CLAMPY)? GL_CLAMP_TO_EDGE : GL_REPEAT);
 			delete[] buffer;
 		}
 
@@ -508,8 +509,8 @@ const FHardwareTexture * FGLTexture::BindPatch(int texunit, int cm, int translat
 				return NULL;
 			}
 			delete[] buffer;
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 		}
 		return glpatch; 	
 	}
@@ -1025,6 +1026,13 @@ bool FMaterial::FindSpriteAtlas(int translation, int overrideshader, bool bright
 // so it doesn't matter if it's sometimes wrong.
 //
 //===========================================================================
+
+bool FMaterial::FindInSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry) const
+{
+	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
+	translation = translation <= 0 ? -translation : GLTranslationPalette::GetInternalTranslation(translation);
+	return gl_SpriteAtlas.Find(mBaseLayer, translation, entry);
+}
 
 int FMaterial::GetSpriteAtlasPage(int cm, int translation)
 {

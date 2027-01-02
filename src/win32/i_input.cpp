@@ -838,6 +838,17 @@ void I_StartTic ()
 	I_GetEvent ();
 }
 
+// Only raw input, because everything else could do something with the game.
+void I_GetMouseDuringStep ()
+{
+	MSG mess;
+
+	while (PeekMessage (&mess, NULL, WM_INPUT, WM_INPUT, PM_REMOVE | (QS_RAWINPUT << 16)))
+	{
+		DispatchMessage (&mess);
+	}
+}
+
 //
 // I_StartFrame
 //

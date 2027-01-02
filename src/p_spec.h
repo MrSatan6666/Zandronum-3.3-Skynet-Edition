@@ -43,6 +43,8 @@ typedef enum
 
 // killough 3/7/98: Add generalized scroll effects
 
+extern unsigned int CarrySerial;	// changes when another sector starts to carry things
+
 class DScroller : public DThinker
 {
 	DECLARE_CLASS (DScroller, DThinker)

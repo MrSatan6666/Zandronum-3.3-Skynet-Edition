@@ -383,6 +383,8 @@ public:
 	FTextureManager ();
 	~FTextureManager ();
 
+	unsigned int AnimationCount = 0;
+
 	// Get texture without translation
 	FTexture *operator[] (FTextureID texnum)
 	{
@@ -453,6 +455,7 @@ public:
 
 	FTextureID CreateTexture (int lumpnum, int usetype=FTexture::TEX_Any);	// Also calls AddTexture
 	FTextureID AddTexture (FTexture *texture);
+	void Reserve () { Textures.Grow (1024); Translation.Grow (1024); }
 	FTextureID GetDefaultTexture() const { return DefaultTexture; }
 
 	void LoadTextureX(int wadnum);

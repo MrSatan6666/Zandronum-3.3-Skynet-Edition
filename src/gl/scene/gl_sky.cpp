@@ -43,6 +43,7 @@
 #include "g_level.h"
 #include "r_sky.h"
 #include "r_state.h"
+#include "r_drawworld.h"
 #include "r_utility.h"
 #include "doomdata.h"
 #include "gl/gl_functions.h"
@@ -96,7 +97,7 @@ void GLWall::SkyPlane(sector_t *sector, int plane, bool allowreflect)
 			memset(&skyinfo, 0, sizeof(skyinfo));
 			if ((sky1 & PL_SKYFLAT) && (sky1 & (PL_SKYFLAT-1)))
 			{
-				const line_t *l = &lines[(sky1&(PL_SKYFLAT-1))-1];
+				const line_t *l = &rlines[(sky1&(PL_SKYFLAT-1))-1];
 				const side_t *s = l->sidedef[0];
 				int pos;
 				
@@ -150,7 +151,11 @@ void GLWall::SkyPlane(sector_t *sector, int plane, bool allowreflect)
 			else skyinfo.fadecolor=0;
 
 			type=RENDERWALL_SKY;
-			gl_SetupHelperCheck();
+			if (gl_insetuphelper)
+			{
+				gl_setupretry = true;
+				return;
+			}
 			sky=UniqueSkies.Get(&skyinfo);
 		}
 	}

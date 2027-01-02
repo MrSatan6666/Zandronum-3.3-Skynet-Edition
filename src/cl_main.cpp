@@ -1412,6 +1412,13 @@ void CLIENT_GetPackets( void )
 }
 
 //*****************************************************************************
+// The server only backs up PACKET_BUFFER_SIZE of our packets.
+bool CLIENT_CanRecoverPackets( void )
+{
+	return (( g_lHighestReceivedSequence - g_lLastParsedSequence ) < PACKET_BUFFER_SIZE );
+}
+
+//*****************************************************************************
 //
 void CLIENT_CheckForMissingPackets( void )
 {
@@ -1430,7 +1437,7 @@ void CLIENT_CheckForMissingPackets( void )
 	{
 		// If we've missed more than PACKET_BUFFER_SIZE packets, there's no hope that we can recover from this
 		// since the server only backs up PACKET_BUFFER_SIZE of our packets. We have to end the game.
-		if (( g_lHighestReceivedSequence - g_lLastParsedSequence ) >= PACKET_BUFFER_SIZE )
+		if ( CLIENT_CanRecoverPackets( ) == false )
 		{
 			FString quitMessage;
 			quitMessage.Format ( "CLIENT_CheckForMissingPackets: Missing more than %d packets. Unable to recover.", PACKET_BUFFER_SIZE );
@@ -1553,8 +1560,12 @@ bool CLIENT_ReadPacketHeader( BYTESTREAM_s *pByteStream )
 
 //*****************************************************************************
 //
+unsigned CLIENT_PacketsParsed;
+
 void CLIENT_ParsePacket( BYTESTREAM_s *pByteStream, bool bSequencedPacket )
 {
+	++CLIENT_PacketsParsed;
+
 	LONG	lCommand;
 
 	// We're currently parsing a packet.

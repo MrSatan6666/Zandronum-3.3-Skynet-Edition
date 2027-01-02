@@ -24,6 +24,7 @@ struct FPlaneTextureMatrix;
 struct FBatchKey;
 class Plane;
 struct FLightNode;
+struct FSpriteAtlasEntry;
 
 
 enum WallTypes
@@ -153,6 +154,12 @@ public:
 	seg_t * seg;			// this gives the easiest access to all other structs involved
 	subsector_t * sub;		// For polyobjects
 	FLightNode * dlightlist[2];	// for the light passes, set when the wall is put into a light list
+
+	short cachenumber;		// [Karto] -1 if it can't go into the level cache
+	BYTE cachelist;
+
+	GLWall() : cachenumber(-1) {}
+	void PrefetchSlot() const;
 private:
 
 	void CheckGlowing();
@@ -275,8 +282,13 @@ public:
 
 	int dynlightindex;
 
+	bool cacheable, put;
+	BYTE cachelist;
+
+	GLFlat() : cacheable(false) {}
 	bool SetupSubsectorLights(bool lightsapplied, subsector_t * sub);
 	void DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix = NULL, const FBatchKey *flatkey = NULL, int slotkind = 0);
+	bool DrawStaticSector(int pass, const FPlaneTextureMatrix *matrix, const FBatchKey &flatkey, int slotkind);
 	bool DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *matrix, const FBatchKey *flatkey);
 	void DrawSubsectorLights(subsector_t * sub, int pass);
 	void DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix = NULL);
@@ -329,6 +341,10 @@ public:
 	AActor * actor;
 	particle_t * particle;
 
+	bool cacheable;
+	angle_t viewangle;
+	float leftfac, rightfac;
+
 	// What drawing needs from the actor. With many sprites, getting it from the
 	// actors again took longer than everything that was done with it.
 	DWORD actorflags;		// renderflags
@@ -342,11 +358,17 @@ public:
 
 	void Draw(int pass);
 	bool UsesXYBillboard() const;
+	bool IsCacheable(sector_t *sector, sector_t *rendersector) const;
 	void GetCorners(bool xybillboard, float (*corners)[3]) const;
 	bool AllowColorBlending() const;
 	int PremultipliedTextureMode() const;
 	void PutSprite(bool translucent);
 	static bool IsThingOutOfView(const AActor *thing);
+	void AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float mode, bool nobright) const;
+	static void BeginRuns();
+	bool DrawInRun();
+	void Prefetch() const;
+	void PrefetchActor() const;
 	void Process(AActor* thing,sector_t * sector);
 	void ProcessParticle (particle_t *particle, sector_t *sector);//, int shade, int fakeside)
 	void SetThingColor(PalEntry);
@@ -354,6 +376,14 @@ public:
 
 	// Lines start-end and fdiv must intersect.
 	double CalcIntersectionVertex(GLWall * w2);
+};
+
+struct FSpritePick
+{
+	int depth;
+	int index;
+	int record;
+	float x, y;
 };
 
 inline float Dist2(float x1,float y1,float x2,float y2)
@@ -364,6 +394,8 @@ inline float Dist2(float x1,float y1,float x2,float y2)
 // Light + color
 
 bool gl_GetSpriteLight(AActor *Self, fixed_t x, fixed_t y, fixed_t z, subsector_t * subsec, int desaturation, float * out, line_t *line = NULL, int side = 0);
+void gl_ListSpriteLights(subsector_t *subsec);
+void gl_PrepareSpriteLight(AActor *thing, int desaturation);
 int gl_SetSpriteLight(AActor * thing, int lightlevel, int rellight, FColormap * cm, float alpha, PalEntry ThingColor = 0xffffff, bool weapon=false);
 
 void gl_GetSpriteLight(AActor * thing, int lightlevel, int rellight, FColormap * cm,
@@ -389,6 +421,7 @@ void gl_GetLightForThing(AActor * thing, float upper, float lower, float & r, fl
 struct FSetupSink
 {
 	virtual void Add(GLWall *wall, int list) = 0;
+	virtual void AddPiece(int piece, bool lights, int list) = 0;
 	virtual void AddSprite(GLSprite *sprite, int list) = 0;
 	virtual int NextSpriteIndex() = 0;
 };

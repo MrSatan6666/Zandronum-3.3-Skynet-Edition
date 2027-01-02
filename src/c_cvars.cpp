@@ -70,6 +70,7 @@
 #include "gi.h"
 #include "gameconfigfile.h"
 #include "scoreboard.h"
+#include "d_logicthread.h"
 
 struct FLatchedValue
 {
@@ -195,9 +196,17 @@ FBaseCVar::~FBaseCVar ()
 	}
 }
 
+unsigned int FBaseCVar::ChangeCount;
+
+void FBaseCVar::Callback ()
+{
+	if (m_Callback) D_CallOnMainThread ([this] { m_Callback (*this); });
+}
+
 void FBaseCVar::ForceSet (UCVarValue value, ECVarType type, bool nouserinfosend)
 {
 	DoSet (value, type);
+	ChangeCount++;
 	if ((Flags & CVAR_USERINFO) && !nouserinfosend && !(Flags & CVAR_IGNORE))
 		D_UserInfoChanged (this);
 	if (m_UseCallback)

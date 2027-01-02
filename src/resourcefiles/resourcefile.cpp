@@ -34,6 +34,8 @@
 **
 */
 
+#include <mutex>
+
 #include "resourcefile.h"
 #include "cmdlib.h"
 #include "w_wad.h"
@@ -207,8 +209,12 @@ FileReader *FResourceLump::NewReader()
 //
 //==========================================================================
 
+// [Karto] The game and drawing can load something at the same time.
+static std::mutex CacheLock;
+
 void *FResourceLump::CacheLump()
 {
+	std::lock_guard<std::mutex> lock(CacheLock);
 	if (Cache != NULL)
 	{
 		if (RefCount > 0) RefCount++;
@@ -228,6 +234,7 @@ void *FResourceLump::CacheLump()
 
 int FResourceLump::ReleaseCache()
 {
+	std::lock_guard<std::mutex> lock(CacheLock);
 	if (LumpSize > 0 && RefCount > 0)
 	{
 		if (--RefCount == 0)

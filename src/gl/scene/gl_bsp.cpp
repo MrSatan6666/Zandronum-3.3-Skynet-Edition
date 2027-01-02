@@ -42,6 +42,7 @@
 #include "gl/system/gl_system.h"
 #include "p_lnspec.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "a_sharedglobal.h"
 #include "r_sky.h"
 #include "r_data/r_interpolate.h"
@@ -54,10 +55,14 @@
 #include "gl/data/gl_vertexbuffer.h"
 #include "gl/scene/gl_clipper.h"
 #include "gl/scene/gl_portal.h"
+#include "gl/scene/gl_spritecache.h"
+#include "gl/scene/gl_levelcache.h"
 #include "gl/scene/gl_wall.h"
+#include "gl/system/gl_cvars.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/system/gl_interface.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/renderer/gl_batch.h"
 #include "c_dispatch.h"
@@ -226,9 +231,9 @@ static FWalker MainWalker;
 
 static inline angle_t WalkClipAngle(FWalker &w, vertex_t *v)
 {
-	if (v >= vertexes && v < vertexes + numvertexes)
+	if (v >= rvertexes && v < rvertexes + numvertexes)
 	{
-		FWalkClipAngle &c = w.angles[unsigned(v - vertexes)];
+		FWalkClipAngle &c = w.angles[unsigned(v - rvertexes)];
 		if (c.time != Clipper::anglecache)
 		{
 			c.time = Clipper::anglecache;
@@ -243,7 +248,7 @@ static inline angle_t WalkClipAngle(FWalker &w, vertex_t *v)
 
 static inline int &LineValid(FWalker &w, line_t *line)
 {
-	return w.linevalid[unsigned(line - lines)];
+	return w.linevalid[unsigned(line - rlines)];
 }
 
 static void UnclipSubsector(FWalker &w, subsector_t *sub)
@@ -358,8 +363,25 @@ enum
 };
 
 thread_local bool gl_insetuphelper;	// this thread is a helper thread
+thread_local bool gl_madeshared;	// see FLevelCache
+thread_local bool gl_setupretry;
 
-static void MakeManyThings(sector_t *sec, sector_t *front);
+static void MakeWall(subsector_t *sub, seg_t *seg, sector_t *front, sector_t *back, bool cacheable)
+{
+	GLWall wall;
+	wall.sub = sub;
+	const bool recording = gl_LevelCache.BeginWall(cacheable ? seg : NULL);
+	wall.Process(seg, front, back);
+	if (recording && !gl_setupretry) gl_LevelCache.EndWall();
+}
+
+// [Karto] Only if the wall is made with the real sectors.
+static inline bool CanCacheWall(const seg_t *seg, const sector_t *front, const sector_t *back)
+{
+	return !(seg->sidedef->Flags & WALLF_POLYOBJ) && front == seg->frontsector && (back == NULL || back == seg->backsector);
+}
+
+static void MakeManyThings(sector_t *sec, sector_t *front, bool lights = true);
 
 static int WalkCores();
 static int WalkThreadCount();
@@ -374,6 +396,12 @@ static int HelperCount()
 	n = MIN<int>(n, cores - 2);
 	n = MIN<int>(n, HELPER_MAX);
 	return MAX(n, 0);
+}
+
+// [Karto] With this many helpers, making the sprites again is faster than taking them from the cache on one thread.
+bool gl_ManySpriteHelpers()
+{
+	return gl_setupthread && HelperCount() >= HELPER_AUTOMAX;
 }
 
 struct FSetupJob
@@ -406,6 +434,7 @@ struct FSetupJob
 	sector_t *front;
 	sector_t *back;
 	void *data;			// seg_t or FPortal
+	int side;			// [Karto] for the level cache, -1 if it can't be in there
 };
 
 static inline void SetupPause()
@@ -576,6 +605,8 @@ class FSetupThread
 	{
 		GLWall wall;
 		int list;
+		int piece;			// [Karto] in the level cache, instead of the wall
+		bool lights;
 	};
 
 	struct FSpriteRecord
@@ -677,6 +708,7 @@ class FSetupThread
 		unsigned numchunks;
 		FChunkResult *chunks;
 		std::atomic<unsigned> next;		// the next chunk for the helpers
+		bool lights;			// [Karto] the helpers also work out the dynamic light on its sprites
 	};
 
 	struct FHelper : public FSetupSink
@@ -705,6 +737,15 @@ class FSetupThread
 			FWallRecord &r = mWalls.Add();
 			r.wall = *wall;
 			r.list = list;
+			r.piece = -1;
+		}
+
+		virtual void AddPiece(int piece, bool lights, int list)
+		{
+			FWallRecord &r = mWalls.Add();
+			r.list = list;
+			r.piece = piece;
+			r.lights = lights;
 		}
 
 		virtual void AddSprite(GLSprite *sprite, int list)
@@ -729,6 +770,8 @@ class FSetupThread
 	std::atomic<bool> mHelperStop;
 	std::atomic<int> mHelpersActive;
 	std::atomic<FSpriteSplit *> mActiveSplit;	// the newest split sprite job
+	std::atomic<bool> mLightsListed;	// [Karto] only one split job per scene can list lights, the others would move the lists
+	bool mCrowdLights;			// the setup thread is the one that lists them
 	char mPad6[64];
 	std::mutex mHelperMutex;
 	std::condition_variable mHelperWake;
@@ -736,8 +779,11 @@ class FSetupThread
 
 	static bool HelperCanDo(const FSetupJob &job)
 	{
-		if (job.type == FSetupJob::Sprites) return true;
-		return job.type == FSetupJob::Wall && !(((seg_t *)job.data)->sidedef->Flags & WALLF_POLYOBJ);
+		if (job.type == FSetupJob::Sprites) return job.frontfake || !gl_SpriteCache.HasSector(job.sub->sector);
+		if (job.type != FSetupJob::Wall) return false;
+		seg_t *seg = (seg_t *)job.data;
+		if (job.side >= 0) return !gl_LevelCache.HasWall(seg, job.side);
+		return !(seg->sidedef->Flags & WALLF_POLYOBJ);
 	}
 
 	// The front sector of a job, made with the given buffers
@@ -753,6 +799,7 @@ class FSetupThread
 	{
 		r.helper = (unsigned short)h->mIndex;
 		r.start = h->mWalls.mCount;
+		gl_setupretry = false;
 		try
 		{
 			sector_t *front = JobFront(job, h->mContext);
@@ -765,11 +812,10 @@ class FSetupThread
 			case FSetupJob::BackDirect:	back = job.back; break;
 			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &h->mContext.backbuf, (area_t)job.backarea, true); break;
 			}
-			GLWall wall;
-			wall.sub = job.sub;
-			wall.Process((seg_t *)job.data, front, back);
+			MakeWall(job.sub, (seg_t *)job.data, front, back, job.side >= 0);
+			if (gl_setupretry) h->mWalls.mCount = r.start;
 			r.count = h->mWalls.mCount - r.start;
-			r.state.store(RESULT_KEPT, std::memory_order_release);
+			r.state.store(gl_setupretry ? RESULT_RETRY : RESULT_KEPT, std::memory_order_release);
 		}
 		catch (...)
 		{
@@ -815,6 +861,14 @@ class FSetupThread
 		const unsigned first = c * SPRITECHUNK;
 		const unsigned last = MIN(first + SPRITECHUNK, sp->numthings);
 		const bool kept = HelperSprites(h, *sp->job, sp->things, first, last, cr.start, cr.count);
+		if (kept && sp->lights)
+		{
+			for (unsigned i = 0; i < cr.count; i++)
+			{
+				const GLSprite &sprite = h->mSprites.Get(cr.start + i).sprite;
+				if (sprite.actor != NULL && !sprite.fullbright) gl_PrepareSpriteLight(sprite.actor, sprite.Colormap.colormap);
+			}
+		}
 		cr.state.store(kept ? RESULT_KEPT : RESULT_RETRY, std::memory_order_release);
 		return true;
 	}
@@ -848,6 +902,11 @@ class FSetupThread
 		{
 			new (&sp->chunks[c]) FChunkResult;
 			sp->chunks[c].state.store(RESULT_FREE, std::memory_order_relaxed);
+		}
+		sp->lights = gl_light_sprites && gl_lights && GLRenderer->mLightCount && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP && !mLightsListed.exchange(true);
+		if (sp->lights)
+		{
+			for (unsigned k = 0; k < n; k++) gl_ListSpriteLights(sp->things[k]->subsector);
 		}
 		sp->next.store(0, std::memory_order_relaxed);
 		r.split = sp;
@@ -978,7 +1037,8 @@ class FSetupThread
 		for (unsigned i = 0; i < count; i++)
 		{
 			FWallRecord &rec = h->mWalls.Get(start + i);
-			gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+			if (rec.piece < 0) gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+			else gl_drawinfo->drawlists[rec.list].drawitems.Push(GLDrawItem(rec.lights ? GLDIT_LITPIECE : GLDIT_PIECE, rec.piece));
 		}
 	}
 
@@ -1006,6 +1066,8 @@ class FSetupThread
 	bool TakeHelperJob(const FSetupJob &job, FContext &ctx, FJobResult &r)
 	{
 		if (!HelperCanDo(job)) return false;
+		// [Karto] Lets the next frame take them from the cache; this one still has to make them.
+		if (job.type == FSetupJob::Sprites && !job.frontfake) gl_SpriteCache.AddSector(job.front, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks);
 		unsigned s = r.state.load(std::memory_order_acquire);
 		if (s == RESULT_FREE && r.state.compare_exchange_strong(s, RESULT_BUSY, std::memory_order_acq_rel)) return false;
 		if (s == RESULT_BUSY) s = WaitResult(r.state);
@@ -1020,6 +1082,7 @@ class FSetupThread
 		// RESULT_SPLIT: the chunks go in in order. One that no helper has
 		// started yet is made here.
 		FSpriteSplit *sp = r.split;
+		if (!job.frontfake) gl_SpriteCache.ListThings(job.front, sp->things, sp->numthings);
 		sector_t *front = NULL;
 		for (unsigned c = 0; c < sp->numchunks; c++)
 		{
@@ -1051,6 +1114,8 @@ class FSetupThread
 		mHelperCount = MIN(n, mNumHelpers);
 		for (int s = 0; s < mNumStreams; s++) mStreams[s].mHelperCursor.store(0, std::memory_order_relaxed);
 		mActiveSplit.store(NULL, std::memory_order_relaxed);
+		mLightsListed.store(false, std::memory_order_relaxed);
+		mCrowdLights = false;
 		mHelperStop.store(false);
 		mHelpersOn = true;
 		mHelperScene.fetch_add(1, std::memory_order_acq_rel);
@@ -1086,14 +1151,14 @@ class FSetupThread
 		{
 			seg_t *seg = (seg_t *)job.data;
 			if (seg->sidedef->Flags & WALLF_POLYOBJ) return mPolySegsDone.insert(seg).second;
-			mark = &mLineDone[unsigned(seg->linedef - lines)];
+			mark = &mLineDone[unsigned(seg->linedef - rlines)];
 			break;
 		}
-		case FSetupJob::Flats:			mark = &mFlatsDone[unsigned(job.front - sectors)]; break;
+		case FSetupJob::Flats:			mark = &mFlatsDone[unsigned(job.front - rsectors)]; break;
 		case FSetupJob::Sprites:
-		case FSetupJob::Crowd:			mark = &mThingsDone[unsigned(job.sub->sector - sectors)]; break;
-		case FSetupJob::Particles:		mark = &mParticlesDone[unsigned(job.sub - subsectors)]; break;
-		case FSetupJob::StackPortal:	mark = &mPortalDone[unsigned(job.sub - subsectors) * 2 + job.which]; break;
+		case FSetupJob::Crowd:			mark = &mThingsDone[unsigned(job.sub->sector - rsectors)]; break;
+		case FSetupJob::Particles:		mark = &mParticlesDone[unsigned(job.sub - rsubsectors)]; break;
+		case FSetupJob::StackPortal:	mark = &mPortalDone[unsigned(job.sub - rsubsectors) * 2 + job.which]; break;
 		default:						return true;
 		}
 		if (*mark == mStamp) return false;
@@ -1133,17 +1198,18 @@ class FSetupThread
 			case FSetupJob::BackDirect:	back = job.back; break;
 			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &ctx.backbuf, (area_t)job.backarea, true); break;
 			}
-			GLWall wall;
-			wall.sub = job.sub;
-			wall.Process((seg_t *)job.data, front, back);
+			seg_t *seg = (seg_t *)job.data;
+			if (job.side >= 0 && gl_LevelCache.AddWall(seg, job.side)) break;
+			MakeWall(job.sub, seg, front, back, job.side >= 0);
 			break;
 		}
 
 		case FSetupJob::Flats:
-			GLRenderer->ProcessSector(front);
+			if (!gl_LevelCache.AddFlats(front)) GLRenderer->ProcessSector(front);
 			break;
 
 		case FSetupJob::Sprites:
+			if (gl_SpriteCache.AddSector(front, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks)) break;
 			for (AActor * thing = job.sub->sector->thinglist; thing; thing = thing->snext)
 			{
 				GLRenderer->ProcessSprite(thing, front);
@@ -1153,13 +1219,15 @@ class FSetupThread
 		case FSetupJob::Crowd:
 			// The threads that share this work are not the helpers of the setup thread, so it doesn't
 			// matter on which thread this is. Nobody else uses them until the scene is done.
-			MakeManyThings(job.sub->sector, front);
+			if (gl_SpriteCache.AddSector(front, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks)) break;
+			if (mHelpersOn && !mCrowdLights) mCrowdLights = !mLightsListed.exchange(true);
+			MakeManyThings(job.sub->sector, front, !mHelpersOn || mCrowdLights);
 			break;
 
 		case FSetupJob::Particles:
-			for (WORD i = ParticlesInSubsec[DWORD(job.sub-subsectors)]; i != NO_PARTICLE; i = Particles[i].snext)
+			for (WORD i = ParticlesInSubsec[DWORD(job.sub-rsubsectors)]; i != NO_PARTICLE; i = rparticles[i].snext)
 			{
-				GLRenderer->ProcessParticle(&Particles[i], front);
+				GLRenderer->ProcessParticle(&rparticles[i], front);
 			}
 			break;
 
@@ -1183,6 +1251,11 @@ class FSetupThread
 				{
 					do
 					{
+						if (done + 8 < count)
+						{
+							const FSetupJob &next = st.Job(done + 8);
+							if (next.type == FSetupJob::Wall && next.side >= 0) gl_LevelCache.Prefetch(next.side);
+						}
 						Run(st.Job(done), ctx, st, done);
 						done++;
 					}
@@ -1441,6 +1514,7 @@ static FSetupThread *SetupThread;
 static bool setupthreaded;	// the jobs of the current scene go to the setup thread
 static bool setupcandidate;	// the current scene can switch to the setup thread
 static int inlinewalls;		// walls made by the walk itself in the current scene
+static int inlinethings;	// the same for things, up to SETUP_STARTTHINGS
 
 // Small scenes (most portal scenes, small rooms) are faster without the
 // thread, so every scene starts without it. When a scene has had this many
@@ -1449,8 +1523,15 @@ static int inlinewalls;		// walls made by the walk itself in the current scene
 enum
 {
 	SETUP_WAKEWALLS = 64,
-	SETUP_STARTWALLS = 192
+	SETUP_STARTWALLS = 192,
+	SETUP_STARTTHINGS = 256
 };
+
+static inline void StartSetupThread()
+{
+	SetupThread->BeginScene();
+	setupthreaded = true;
+}
 
 static inline void CheckSetupThread()
 {
@@ -1458,11 +1539,17 @@ static inline void CheckSetupThread()
 	{
 		++inlinewalls;
 		if (inlinewalls == SETUP_WAKEWALLS) SetupThread->PreWake();
-		else if (inlinewalls == SETUP_STARTWALLS)
-		{
-			SetupThread->BeginScene();
-			setupthreaded = true;
-		}
+		else if (inlinewalls == SETUP_STARTWALLS) StartSetupThread();
+	}
+}
+
+// [Karto] An open map can have few walls but thousands of monsters.
+static inline void CheckSetupThread(sector_t *sector)
+{
+	if (setupcandidate && !setupthreaded && !gl_SpriteCache.HasSector(sector))
+	{
+		for (AActor *thing = sector->thinglist; thing && inlinethings < SETUP_STARTTHINGS; thing = thing->snext) ++inlinethings;
+		if (inlinethings >= SETUP_STARTTHINGS) StartSetupThread();
 	}
 }
 
@@ -1554,7 +1641,7 @@ static void AddLine (FWalker &w, seg_t *seg)
 			if (!tex || tex->UseType==FTexture::TEX_Null)
 			{
 				// nothing to do here!
-				LineValid(w, seg->linedef)=validcount;
+				LineValid(w, seg->linedef)=R_ValidCount();
 				return;
 			}
 			backsector=w.sector;
@@ -1581,9 +1668,9 @@ static void AddLine (FWalker &w, seg_t *seg)
 
 	if (!(seg->linedef->flags & ML_MAPPED)) WalkMarkMapped(w, seg->linedef);
 
-	if ((seg->sidedef->Flags & WALLF_POLYOBJ) || LineValid(w, seg->linedef)!=validcount)
+	if ((seg->sidedef->Flags & WALLF_POLYOBJ) || LineValid(w, seg->linedef)!=R_ValidCount())
 	{
-		if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) LineValid(w, seg->linedef)=validcount;
+		if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) LineValid(w, seg->linedef)=R_ValidCount();
 
 		// [AK] Don't let clients not render walls in online games. There's very little
 		// reason to do this in an online setting, and at worst, it can be used as a cheat.
@@ -1604,13 +1691,13 @@ static void AddLine (FWalker &w, seg_t *seg)
 					job.backtype = backsector == seg->backsector ? FSetupJob::BackDirect : FSetupJob::BackFake;
 					job.backarea = (BYTE)in_area;
 				}
+				job.side = CanCacheWall(seg, w.sector, backsector) ? FLevelCache::SideIndex(seg) : -1;
 				SetupThread->Publish(w.stream);
 			}
 			else
 			{
-				GLWall wall;
-				wall.sub = w.sub;
-				wall.Process(seg, w.sector, backsector);
+				const bool cacheable = CanCacheWall(seg, w.sector, backsector);
+				if (!cacheable || !gl_LevelCache.AddWall(seg, FLevelCache::SideIndex(seg))) MakeWall(w.sub, seg, w.sector, backsector, cacheable);
 			}
 			if (w.parallel) w.lines++;
 			else rendered_lines++;
@@ -1780,6 +1867,11 @@ struct FThingSink : public FSetupSink
 		throw FSetupHelperAbort();
 	}
 
+	virtual void AddPiece(int, bool, int)
+	{
+		throw FSetupHelperAbort();
+	}
+
 	virtual void AddSprite(GLSprite *sprite, int list)
 	{
 		mSprites.Push(*sprite);
@@ -1810,6 +1902,7 @@ struct FThingJob
 	AActor **things;
 	unsigned numthings;
 	FThingChunk *chunks;
+	bool lights;				// the lists of these things' subsectors are there
 	GLSprite *dest;				// the first one in the draw list
 	GLDrawItem *destitems;
 	int destindex;
@@ -1878,6 +1971,8 @@ static void MakeThingChunk(const FThingJob &job, unsigned c)
 			const int list = sink->mLists[chunk.start + i];
 			if (i == 0) chunk.list = list;
 			else if (chunk.list != list) chunk.list = -2;
+			const GLSprite &sprite = sink->mSprites[chunk.start + i];
+			if (job.lights && sprite.actor != NULL && !sprite.fullbright) gl_PrepareSpriteLight(sprite.actor, sprite.Colormap.colormap);
 		}
 		chunk.sink = sink;
 	}
@@ -1923,24 +2018,24 @@ static TArray<AActor *> &ListThings(sector_t *sec)
 	{
 		sector_t *sec;
 		int current;
-		unsigned int changes;		// P_ThingListChanges when this was made
+		unsigned int changes;		// R_ThingListSerial when this was made
 		TArray<AActor *> things[2];
 	};
 	enum { NUMLISTS = 8, AHEAD = 32 };
 	static FThingList lists[NUMLISTS];
 
-	FThingList &list = lists[(sec - sectors) & (NUMLISTS - 1)];
+	FThingList &list = lists[(sec - rsectors) & (NUMLISTS - 1)];
 	if (list.sec != sec)
 	{
 		list.sec = sec;
 		list.things[list.current].Clear();
 	}
 	// Without a tic since the last time, it's still the same.
-	else if (list.changes == P_ThingListChanges && list.things[list.current].Size() > 0)
+	else if (list.changes == R_ThingListSerial() && list.things[list.current].Size() > 0)
 	{
 		return list.things[list.current];
 	}
-	list.changes = P_ThingListChanges;
+	list.changes = R_ThingListSerial();
 	const TArray<AActor *> &last = list.things[list.current];
 	list.current ^= 1;
 	TArray<AActor *> &things = list.things[list.current];
@@ -1980,7 +2075,7 @@ static TArray<AActor *> &ListThings(sector_t *sec)
 	return things;
 }
 
-static void MakeManyThings(sector_t *sec, sector_t *front)
+static void MakeManyThings(sector_t *sec, sector_t *front, bool lights)
 {
 	static unsigned jobs;
 	static TArray<FThingChunk> chunks;
@@ -1997,6 +2092,19 @@ static void MakeManyThings(sector_t *sec, sector_t *front)
 	job.things = &things[0];
 	job.numthings = things.Size();
 	job.chunks = &chunks[0];
+	gl_SpriteCache.ListThings(front, &things[0], things.Size());
+	// [Karto] Without the cache, FSpriteQuads does this.
+	job.lights = lights && gl_SpriteCache.IsActive() && gl_light_sprites && gl_lights && GLRenderer->mLightCount && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP;
+	if (job.lights)
+	{
+		static TArray<subsector_t *> subs;
+		subs.Clear();
+		for (unsigned i = 0; i < things.Size(); i++)
+		{
+			if (subs.Size() == 0 || subs[subs.Size() - 1] != things[i]->subsector) subs.Push(things[i]->subsector);
+		}
+		gl_PrepareSpriteLights(subs);
+	}
 	job.dest = NULL;
 	job.destitems = NULL;
 	job.destindex = 0;
@@ -2079,11 +2187,15 @@ static inline void RenderThings(FWalker &w, subsector_t * sub, sector_t * sector
 	sector_t * sec=sub->sector;
 	if (sec->thinglist != NULL)
 	{
-		const bool crowd = gl_CanRunParallel() && HasManyThings(sec);
+		if (!w.parallel) CheckSetupThread(sec);
+		const bool crowd = gl_CanRunParallel() && (sector != sec || !gl_SpriteCache.HasSector(sec)) && HasManyThings(sec);
 		if (WalkThreaded(w))
 		{
 			SetupThread->NewJob(w.stream, crowd ? FSetupJob::Crowd : FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
 			SetupThread->Publish(w.stream);
+		}
+		else if (gl_SpriteCache.AddSector(sector, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks))
+		{
 		}
 		else if (crowd)
 		{
@@ -2140,7 +2252,7 @@ static void MakeParticles(FWalker &w, subsector_t *sub, sector_t *sector, sector
 
 		if (WalkThreaded(w))
 		{
-			if (ParticlesInSubsec[DWORD(sub-subsectors)] != NO_PARTICLE)
+			if (ParticlesInSubsec[DWORD(sub-rsubsectors)] != NO_PARTICLE)
 			{
 				SetupThread->NewJob(w.stream, FSetupJob::Particles, sub, sector, fakesector, fakearea, NULL);
 				SetupThread->Publish(w.stream);
@@ -2148,9 +2260,9 @@ static void MakeParticles(FWalker &w, subsector_t *sub, sector_t *sector, sector
 		}
 		else
 		{
-			for (unsigned int i = ParticlesInSubsec[DWORD(sub-subsectors)]; i != NO_PARTICLE; i = Particles[i].snext)
+			for (unsigned int i = ParticlesInSubsec[DWORD(sub-rsubsectors)]; i != NO_PARTICLE; i = rparticles[i].snext)
 			{
-				GLRenderer->ProcessParticle(&Particles[i], fakesector);
+				GLRenderer->ProcessParticle(&rparticles[i], fakesector);
 			}
 		}
 		WALKUNCLOCK(w, SetupSprite);
@@ -2166,8 +2278,8 @@ static void MakeThings(FWalker &w, subsector_t *sub, sector_t *sector, sector_t 
 	bool firstvisit;
 	if (w.sectorseen == NULL)
 	{
-		firstvisit = sector->validcount != validcount;
-		if (firstvisit) sector->validcount = validcount;
+		firstvisit = sector->validcount != R_ValidCount();
+		if (firstvisit) sector->validcount = R_ValidCount();
 	}
 	else
 	{
@@ -2188,7 +2300,7 @@ static void MakeThings(FWalker &w, subsector_t *sub, sector_t *sector, sector_t 
 			RenderThings(w, sub, fakesector, fakearea);
 		}
 		// a split walk sets this afterwards, too
-		if (w.sectorseen == NULL && !(sector->MoreFlags & SECF_DRAWN)) sector->MoreFlags |= SECF_DRAWN;
+		if (w.sectorseen == NULL && !(sector->MoreFlags & SECF_DRAWN)) R_MarkSectorDrawn(sector);
 	}
 }
 
@@ -2221,7 +2333,7 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 	w.work += sub->numlines;
 	if (w.parallel) WalkBin(w, sub);
 
-	if (gl_drawinfo->ss_renderflags[sub-subsectors] & SSRF_SEEN)
+	if (gl_drawinfo->ss_renderflags[sub-rsubsectors] & SSRF_SEEN)
 	{
 		// This means that we have reached a subsector in a portal that has been marked 'seen'
 		// from the other side of the portal. This means we must clear the clipper for the
@@ -2281,14 +2393,14 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 					}
 					else
 					{
-						GLRenderer->ProcessSector(fakesector);
+						if (!gl_LevelCache.AddFlats(fakesector)) GLRenderer->ProcessSector(fakesector);
 					}
 					WALKUNCLOCK(w, SetupFlat);
 				}
 				// mark subsector as processed - but mark for rendering only if it has an actual area.
 				// (A split walk does it afterwards: the walkers read these flags.)
 				if (w.parallel) w.processed.Push(sub);
-				else gl_drawinfo->ss_renderflags[sub-subsectors] =
+				else gl_drawinfo->ss_renderflags[sub-rsubsectors] =
 					(sub->numlines > 2) ? SSRF_PROCESSED|SSRF_RENDERALL : SSRF_PROCESSED;
 				if (sub->hacked & 1)
 				{
@@ -2345,8 +2457,7 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 //   the view that cut the box has moved further out over the box since then.
 //   If the near plane cut the box, only its back was tested, so the result
 //   is not used at all.
-// - Results are read when the card has them. The renderer waits at most
-//   OCC_WAIT_US for the last frame's results.
+// - Results are read when the card has them.
 // - Regions with polyobjects, 3D floors or sector portals are never skipped.
 // - Outdoors, the sky is above everything, so a box that reaches up to it can
 //   nearly always be seen. These regions have a second, lower box (see
@@ -2378,7 +2489,6 @@ namespace
 		OCC_RETEST = 4,				// frames
 		OCC_POOLS = 4,				// frames whose queries can be on the way at the same time
 		OCC_MIN_SUBSECTORS = 256,	// smaller maps don't need it
-		OCC_WAIT_US = 500,			// longest wait for the last frame's results
 	};
 	const double OCC_MOVE = 64;		// units
 	const double OCC_JUMP = 32;		// a move of more than this in one frame is a jump
@@ -2512,8 +2622,8 @@ namespace
 		unsigned long long polykey;	// of the polyobjects' positions
 		bool changed;				// view or level moved since the last walk
 		int lastchange;				// frame when that last happened
-		int latestreak;				// frames in a row in which the last frame's results were late
 		unsigned int readyframes, resultframes;	// for gl_occlusion_info
+		bool late;					// the last frame's results weren't there in time
 		int scantic;				// gametic when the sectors were last looked at
 		bool planesmoved;			// result of that
 	};
@@ -2532,7 +2642,7 @@ static int Occ_CountSubsectors(void *child, TArray<int> &counts)
 	if ((size_t)child & 1) return 1;
 	node_t *node = (node_t *)child;
 	int n = Occ_CountSubsectors(node->children[0], counts) + Occ_CountSubsectors(node->children[1], counts);
-	counts[node - nodes] = n;
+	counts[node - rnodes] = n;
 	return n;
 }
 
@@ -2578,8 +2688,8 @@ static float Occ_SectorLowTop(sector_t *sec)
 static void Occ_AddSubsector(int r, subsector_t *sub)
 {
 	FOccRegion &reg = Occ.regions[r];
-	Occ.subinregion[sub - subsectors] = r;
-	FOccSub &os = Occ.subs[sub - subsectors];
+	Occ.subinregion[sub - rsubsectors] = r;
+	FOccSub &os = Occ.subs[sub - rsubsectors];
 	os.start = Occ.segs.Size();
 	os.count = sub->numlines;
 	os.sector = sub->sector != NULL ? sub->sector->sectornum : -1;
@@ -2588,8 +2698,8 @@ static void Occ_AddSubsector(int r, subsector_t *sub)
 	for (DWORD j = 0; j < sub->numlines; j++)
 	{
 		const seg_t *seg = &sub->firstline[j];
-		FOccSeg q = { seg->v1->x, seg->v1->y, seg->v2->x, seg->v2->y, int(seg - segs), 0, 0 };
-		Occ.segindex[seg - segs] = Occ.segs.Push(q);
+		FOccSeg q = { seg->v1->x, seg->v1->y, seg->v2->x, seg->v2->y, int(seg - rsegs), 0, 0 };
+		Occ.segindex[seg - rsegs] = Occ.segs.Push(q);
 	}
 	for (DWORD j = 0; j < sub->numlines; j++)
 	{
@@ -2604,7 +2714,7 @@ static void Occ_AddSubsector(int r, subsector_t *sub)
 	{
 		sector_t *sec = secs[i];
 		if (sec == NULL) continue;
-		const int s = int(sec - sectors);
+		const int s = int(sec - rsectors);
 		if (Occ.seclo[s] < reg.zmin) reg.zmin = Occ.seclo[s];
 		if (Occ.sechi[s] > reg.zmax) reg.zmax = Occ.sechi[s];
 		if (sec->GetTexture(sector_t::ceiling) == skyflatnum) reg.skyup = true;
@@ -2641,15 +2751,15 @@ static bool Occ_LowTop(void *child, float &low)
 	}
 	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
 	if (sub->sector == NULL || sub->sector->heightsec != NULL || sub->render_sector->heightsec != NULL) return false;
-	low = MAX(low, Occ.seclow[sub->sector - sectors]);
-	low = MAX(low, Occ.seclow[sub->render_sector - sectors]);
+	low = MAX(low, Occ.seclow[sub->sector - rsectors]);
+	low = MAX(low, Occ.seclow[sub->render_sector - rsectors]);
 	for (DWORD i = 0; i < sub->numlines; i++)
 	{
 		// lower textures
 		const sector_t *back = sub->firstline[i].backsector;
 		if (back == NULL) continue;
 		if (back->heightsec != NULL) return false;
-		low = MAX(low, Occ.seclow[back - sectors]);
+		low = MAX(low, Occ.seclow[back - rsectors]);
 	}
 	return true;
 }
@@ -2689,13 +2799,13 @@ static void Occ_MakeRegions(void *child, const TArray<int> &counts)
 	if ((size_t)child & 1)
 	{
 		subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
-		Occ.subregion[sub - subsectors] = Occ_NewRegion(child);
+		Occ.subregion[sub - rsubsectors] = Occ_NewRegion(child);
 		return;
 	}
 	node_t *node = (node_t *)child;
-	if (counts[node - nodes] <= OCC_REGION_SIZE)
+	if (counts[node - rnodes] <= OCC_REGION_SIZE)
 	{
-		Occ.noderegion[node - nodes] = Occ_NewRegion(child);
+		Occ.noderegion[node - rnodes] = Occ_NewRegion(child);
 		return;
 	}
 	Occ_MakeRegions(node->children[0], counts);
@@ -2704,7 +2814,7 @@ static void Occ_MakeRegions(void *child, const TArray<int> &counts)
 
 static void Occ_CopyPlanes(int i)
 {
-	sector_t *sec = &sectors[i];
+	sector_t *sec = &rsectors[i];
 	FOccPlanes &c = Occ.planes[i];
 	c.f[0] = sec->floorplane.a; c.f[1] = sec->floorplane.b; c.f[2] = sec->floorplane.c; c.f[3] = sec->floorplane.d;
 	c.sky = sec->GetTexture(sector_t::ceiling) == skyflatnum;
@@ -2722,7 +2832,7 @@ static BYTE Occ_SegFlags(const seg_t *seg);
 
 static void Occ_NewLevel()
 {
-	Occ.levelkey = sectors;
+	Occ.levelkey = rsectors;
 	Occ.levelsize = numsectors + numsubsectors * 7 + numnodes * 13;
 	Occ.regions.Clear();
 	Occ.queue.Clear();
@@ -2742,7 +2852,7 @@ static void Occ_NewLevel()
 	}
 	for (int i = 0; i < numsectors; i++)
 	{
-		if (sectors[i].heightsec != NULL) Occ.isheightsec[sectors[i].heightsec - sectors] = true;
+		if (rsectors[i].heightsec != NULL) Occ.isheightsec[rsectors[i].heightsec - rsectors] = true;
 	}
 	Occ.keep.Resize(numsubsectors);
 	for (int i = 0; i < numsubsectors; i++) Occ.keep[i] = 0;
@@ -2752,14 +2862,14 @@ static void Occ_NewLevel()
 	memset(&Occ.subs[0], 0, numsubsectors * sizeof(FOccSub));
 	Occ.segindex.Resize(numsegs);
 	for (int i = 0; i < numsegs; i++) Occ.segindex[i] = -1;
-	Occ.sidesread = r_NumChangedSides;
+	Occ.sidesread = R_NumChangedSides();
 	Occ.automapresets = r_NumAutomapResets;
 	Occ.serial++;
 	Occ.moving = true;
 	if (numnodes == 0 || numsubsectors < OCC_MIN_SUBSECTORS) return;
 	TArray<int> counts;
 	counts.Resize(numnodes);
-	Occ_CountSubsectors(&nodes[numnodes - 1], counts);
+	Occ_CountSubsectors(&rnodes[numnodes - 1], counts);
 	Occ.seclo.Resize(numsectors);
 	Occ.sechi.Resize(numsectors);
 	Occ.seclow.Resize(numsectors);
@@ -2767,16 +2877,16 @@ static void Occ_NewLevel()
 	{
 		Occ.seclo[i] = 1e30f;
 		Occ.sechi[i] = -1e30f;
-		Occ_SectorRange(&sectors[i], Occ.seclo[i], Occ.sechi[i]);
-		Occ.seclow[i] = Occ_SectorLowTop(&sectors[i]);
+		Occ_SectorRange(&rsectors[i], Occ.seclo[i], Occ.sechi[i]);
+		Occ.seclow[i] = Occ_SectorLowTop(&rsectors[i]);
 	}
-	Occ_MakeRegions(&nodes[numnodes - 1], counts);
+	Occ_MakeRegions(&rnodes[numnodes - 1], counts);
 	for (int i = 0; i < numlines; i++)
 	{
-		Occ_CheckLine(&lines[i]);
-		Occ_UpdateLine(&lines[i]);
+		Occ_CheckLine(&rlines[i]);
+		Occ_UpdateLine(&rlines[i]);
 	}
-	for (unsigned i = 0; i < Occ.segs.Size(); i++) Occ.segs[i].flags = Occ_SegFlags(&segs[Occ.segs[i].seg]);
+	for (unsigned i = 0; i < Occ.segs.Size(); i++) Occ.segs[i].flags = Occ_SegFlags(&rsegs[Occ.segs[i].seg]);
 	Occ.seclo.Clear();
 	Occ.sechi.Clear();
 	Occ.seclow.Clear();
@@ -2796,11 +2906,11 @@ static void Occ_GrowRegions(sector_t *sec, float lo, float hi)
 {
 	for (int j = 0; j < sec->subsectorcount; j++)
 	{
-		const int r = Occ.subinregion[sec->subsectors[j] - subsectors];
+		const int r = Occ.subinregion[sec->subsectors[j] - rsubsectors];
 		if (r < 0) continue;
 		FOccRegion &reg = Occ.regions[r];
-		if (Occ.planes[sec - sectors].sky) reg.skyup = true;
-		if (Occ.planes[sec - sectors].floorsky) reg.skydown = true;
+		if (Occ.planes[sec - rsectors].sky) reg.skyup = true;
+		if (Occ.planes[sec - rsectors].floorsky) reg.skydown = true;
 		if (lo < reg.zmin || hi > reg.zmax)
 		{
 			reg.zmin = MIN(reg.zmin, lo);
@@ -2826,7 +2936,7 @@ static void Occ_GrowLowRegions(sector_t *sec, float hi)
 		if (s == NULL || (i >= 0 && s == sec)) continue;
 		for (int j = 0; j < s->subsectorcount; j++)
 		{
-			const int r = Occ.subinregion[s->subsectors[j] - subsectors];
+			const int r = Occ.subinregion[s->subsectors[j] - rsubsectors];
 			if (r < 0 || Occ.regions[r].low < 0) continue;
 			FOccRegion &reg = Occ.regions[Occ.regions[r].low];
 			if (hi > reg.zmax)
@@ -2841,7 +2951,7 @@ static void Occ_GrowLowRegions(sector_t *sec, float hi)
 static void Occ_Keep(const subsector_t *sub)
 {
 	if (sub == NULL) return;
-	const int s = int(sub - subsectors);
+	const int s = int(sub - rsubsectors);
 	Occ.keep[s] = 1;
 	if (Occ.subinregion[s] >= 0) Occ.regions[Occ.subinregion[s]].keep = true;
 }
@@ -2934,7 +3044,7 @@ static void Occ_UpdateLine(line_t *line)
 		if (side == NULL) continue;
 		for (int k = 0; k < side->numsegs; k++)
 		{
-			const int q = Occ.segindex[side->segs[k] - segs];
+			const int q = Occ.segindex[side->segs[k] - rsegs];
 			if (q < 0) continue;
 			Occ.segs[q].flags = Occ_SegFlags(side->segs[k]);
 			Occ.segs[q].mapped = !!(line->flags & ML_MAPPED);
@@ -2946,15 +3056,15 @@ static void Occ_UpdateLine(line_t *line)
 // while several threads walk.
 static void MarkMapped(line_t *line)
 {
-	line->flags |= ML_MAPPED;
-	if (Occ.levelkey != (void *)sectors || Occ.segs.Size() == 0) return;
+	R_MarkLineMapped(line);
+	if (Occ.levelkey != (void *)rsectors || Occ.segs.Size() == 0) return;
 	for (int i = 0; i < 2; i++)
 	{
 		const side_t *side = line->sidedef[i];
 		if (side == NULL) continue;
 		for (int k = 0; k < side->numsegs; k++)
 		{
-			const int q = Occ.segindex[side->segs[k] - segs];
+			const int q = Occ.segindex[side->segs[k] - rsegs];
 			if (q >= 0) Occ.segs[q].mapped = 1;
 		}
 	}
@@ -2962,39 +3072,39 @@ static void MarkMapped(line_t *line)
 
 static void MarkDrawn(subsector_t *sub)
 {
-	sub->flags |= SSECF_DRAWN;
-	if (Occ.levelkey == (void *)sectors && Occ.segs.Size() > 0) Occ.subs[sub - subsectors].drawn = 1;
+	R_MarkSubsectorDrawn(sub);
+	if (Occ.levelkey == (void *)rsectors && Occ.segs.Size() > 0) Occ.subs[sub - rsubsectors].drawn = 1;
 }
 
 static void Occ_ReadChanges()
 {
-	const unsigned n = r_NumChangedSides - Occ.sidesread;
+	const unsigned n = R_NumChangedSides() - Occ.sidesread;
 	if (n > 0)
 	{
 		Occ.serial++;
 		if (n > MAX_CHANGED_SIDES)
 		{
-			for (int i = 0; i < numlines; i++) { Occ_CheckLine(&lines[i]); Occ_UpdateLine(&lines[i]); }
+			for (int i = 0; i < numlines; i++) { Occ_CheckLine(&rlines[i]); Occ_UpdateLine(&rlines[i]); }
 		}
-		else for (; Occ.sidesread != r_NumChangedSides; Occ.sidesread++)
+		else for (; Occ.sidesread != R_NumChangedSides(); Occ.sidesread++)
 		{
-			line_t *line = r_ChangedSides[Occ.sidesread % MAX_CHANGED_SIDES]->linedef;
+			line_t *line = R_ChangedSide(Occ.sidesread)->linedef;
 			if (line != NULL) { Occ_CheckLine(line); Occ_UpdateLine(line); }
 		}
-		Occ.sidesread = r_NumChangedSides;
+		Occ.sidesread = R_NumChangedSides();
 	}
 	if (Occ.automapresets != r_NumAutomapResets)
 	{
 		Occ.automapresets = r_NumAutomapResets;
-		for (int i = 0; i < numlines; i++) Occ_UpdateLine(&lines[i]);
+		for (int i = 0; i < numlines; i++) Occ_UpdateLine(&rlines[i]);
 	}
 }
 
 // Not 0 if nothing that's part of the map moved or got another texture as long as the number is the same.
 unsigned gl_StaticMapSerial()
 {
-	if (Occ.levelkey != (void *)sectors || Occ.segs.Size() == 0 || Occ.scantic != gametic || Occ.moving ||
-		Occ.sidesread != r_NumChangedSides) return 0;
+	if (Occ.levelkey != (void *)rsectors || Occ.segs.Size() == 0 || Occ.scantic != R_WorldNumber() || Occ.moving ||
+		Occ.sidesread != R_NumChangedSides()) return 0;
 	return Occ.serial;
 }
 
@@ -3005,8 +3115,8 @@ static void Occ_CheckSomeLines()
 	for (int n = numlines / 70 + 1; n > 0; n--)
 	{
 		if (Occ.nextline >= numlines) Occ.nextline = 0;
-		Occ_CheckLine(&lines[Occ.nextline]);
-		Occ_UpdateLine(&lines[Occ.nextline++]);
+		Occ_CheckLine(&rlines[Occ.nextline]);
+		Occ_UpdateLine(&rlines[Occ.nextline++]);
 	}
 }
 
@@ -3017,7 +3127,7 @@ static bool Occ_UpdatePlanes()
 	bool changed = false;
 	for (int i = 0; i < numsectors; i++)
 	{
-		sector_t *sec = &sectors[i];
+		sector_t *sec = &rsectors[i];
 		FOccPlanes &c = Occ.planes[i];
 		// While a sector moves, its planes can be different in each frame.
 		bool moves = sec->floordata != NULL || sec->ceilingdata != NULL || sec->interpolations[0] != NULL || sec->interpolations[1] != NULL;
@@ -3070,7 +3180,7 @@ static bool Occ_UpdatePlanes()
 			// Its planes can be shown in the sectors that use it.
 			for (int k = 0; k < numsectors; k++)
 			{
-				if (sectors[k].heightsec == sec) Occ_GrowRegions(&sectors[k], lo, hi);
+				if (rsectors[k].heightsec == sec) Occ_GrowRegions(&rsectors[k], lo, hi);
 			}
 		}
 	}
@@ -3099,9 +3209,7 @@ static unsigned long long Occ_PolyKey()
 static bool Occ_PoolReady(FOccPool &pool)
 {
 	// The card works through them in order, so if the last one is done, all are.
-	GLuint avail = 0;
-	glGetQueryObjectuiv(pool.queries[pool.issued.Size() - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
-	return avail != 0;
+	return gl_State.QueryReady(pool.queries[pool.issued.Size() - 1]);
 }
 
 static void Occ_ApplyPool(FOccPool &pool, bool wait)
@@ -3112,8 +3220,7 @@ static void Occ_ApplyPool(FOccPool &pool, bool wait)
 	for (unsigned int i = 0; i < n; i++)
 	{
 		const FOccQuery &q = pool.issued[i];
-		GLuint samples = 1;
-		glGetQueryObjectuiv(pool.queries[i], GL_QUERY_RESULT, &samples);
+		const unsigned int samples = gl_State.GetQuery(pool.queries[i]);
 		if (q.region >= (int)Occ.regions.Size()) continue;
 		FOccRegion &reg = Occ.regions[q.region];
 		if (pool.frame < reg.resultframe) continue;
@@ -3136,21 +3243,13 @@ static void Occ_ReadResults()
 {
 	// While the view moves, only the last frame's results are used. They
 	// were sent to the card in the middle of that frame, so they are normally
-	// done by now. If the card is that far behind, wait for them a little.
-	// If they keep being late, don't wait anymore, but try again now and then.
+	// done by now.
+	// [Karto] Late results are not waited for: the wait took longer than what they saved.
 	FOccPool &last = Occ.pools[(Occ.frame + OCC_POOLS - 1) % OCC_POOLS];
 	if (last.issued.Size() > 0)
 	{
-		bool ready = Occ_PoolReady(last);
-		if (!ready && (Occ.latestreak < 8 || (Occ.frame & 63) == 0))
-		{
-			const auto start = std::chrono::steady_clock::now();
-			while (!(ready = Occ_PoolReady(last)) && std::chrono::steady_clock::now() - start < std::chrono::microseconds(OCC_WAIT_US))
-			{
-			}
-		}
-		Occ.latestreak = ready ? 0 : Occ.latestreak + 1;
-		Occ.readyframes += ready;
+		Occ.late = !Occ_PoolReady(last);
+		Occ.readyframes += !Occ.late;
 		Occ.resultframes++;
 	}
 	for (int k = 1; k <= OCC_POOLS; k++)
@@ -3176,8 +3275,8 @@ static void Occ_ReadResults()
 static void Occ_GetViewMatrix(float *m)
 {
 	float mv[16], pr[16];
-	glGetFloatv(GL_MODELVIEW_MATRIX, mv);
-	glGetFloatv(GL_PROJECTION_MATRIX, pr);
+	gl_State.GetMatrix(GL_MODELVIEW, mv);
+	gl_State.GetMatrix(GL_PROJECTION, pr);
 	for (int c = 0; c < 4; c++)
 	{
 		for (int r = 0; r < 4; r++)
@@ -3258,7 +3357,7 @@ static void Occ_BeginWalk()
 {
 	Occ.active = false;
 	if (!gl_occlusion || !gl_OcclusionMainView || walkportal != NULL || GLPortal::GetRecursion() != 0 || !(gl.flags & RFL_OCCLUSION_QUERY)) return;
-	if (Occ.levelkey != (void *)sectors || Occ.levelsize != numsectors + numsubsectors * 7 + numnodes * 13) Occ_NewLevel();
+	if (Occ.levelkey != (void *)rsectors || Occ.levelsize != numsectors + numsubsectors * 7 + numnodes * 13) Occ_NewLevel();
 	if (Occ.regions.Size() == 0) return;
 	Occ.skipped = Occ.part = Occ.out = 0;
 	if (occ_forget)
@@ -3273,9 +3372,9 @@ static void Occ_BeginWalk()
 	{
 		Occ.frame++;
 		Occ_ReadResults();
-		if (Occ.scantic != gametic)
+		if (Occ.scantic != R_WorldNumber())
 		{
-			Occ.scantic = gametic;
+			Occ.scantic = R_WorldNumber();
 			Occ.planesmoved = Occ_UpdatePlanes();
 			Occ_CheckSomeLines();
 		}
@@ -3294,7 +3393,7 @@ static void Occ_BeginWalk()
 		Occ_GetEdges(m, Occ.edges);
 
 		// Through a wall: nothing that was hidden is known to be hidden now.
-		sector_t *viewsector = R_PointInSubsector(viewx, viewy)->sector;
+		sector_t *viewsector = R_PointInDrawnSubsector(viewx, viewy)->sector;
 		// The same if the viewer is or was inside the floor or ceiling, or
 		// jumped further than anything walks or falls in one frame (teleports).
 		const bool insolid = viewz <= viewsector->floorplane.ZatPoint(viewx, viewy) || viewz >= viewsector->ceilingplane.ZatPoint(viewx, viewy);
@@ -3438,7 +3537,7 @@ static void Occ_HiddenLines(FWalker &w, subsector_t *sub, const FOccSub &os, boo
 			WalkMarkDrawn(w, sub);
 		}
 		if (q->flags & OSF_MINISEG) continue;
-		seg_t *seg = &segs[q->seg];
+		seg_t *seg = &rsegs[q->seg];
 		if ((q->flags & highflag) && Occ_SegIsHigh(seg, low))
 		{
 			AddLine(w, seg);
@@ -3508,7 +3607,7 @@ static void Occ_ClipOnly(FWalker &w, void *child)
 		child = bsp->children[side];
 	}
 	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
-	const FOccSub &os = Occ.subs[sub - subsectors];
+	const FOccSub &os = Occ.subs[sub - rsubsectors];
 	w.work += os.count;
 	if (w.parallel) WalkBin(w, sub);
 	Occ_HiddenLines(w, sub, os, false, 0);
@@ -3572,7 +3671,7 @@ static void Occ_WalkLow(FWalker &w, void *child, float low, bool out)
 		child = bsp->children[side];
 	}
 	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
-	const int subnum = int(sub - subsectors);
+	const int subnum = int(sub - rsubsectors);
 	const FOccSub &os = Occ.subs[subnum];
 	if (!(currentmapsection[os.mapsection>>3] & (1 << (os.mapsection & 7)))) return;
 	if ((gl_drawinfo->ss_renderflags[subnum] & SSRF_SEEN) || Occ.keep[subnum] || os.sector < 0)
@@ -3596,7 +3695,7 @@ static void Occ_WalkLow(FWalker &w, void *child, float low, bool out)
 
 	if (!out)
 	{
-		w.sector = w.realsector = &sectors[os.sector];
+		w.sector = w.realsector = &rsectors[os.sector];
 		w.sub = sub;
 		w.area = area;
 	}
@@ -3618,7 +3717,7 @@ static void Occ_WalkLow(FWalker &w, void *child, float low, bool out)
 static inline bool Occ_SkipChild(FWalker &w, void *child)
 {
 	if (!Occ.active) return false;
-	const int r = ((size_t)child & 1) ? Occ.subregion[(subsector_t *)((BYTE *)child - 1) - subsectors] : Occ.noderegion[(node_t *)child - nodes];
+	const int r = ((size_t)child & 1) ? Occ.subregion[(subsector_t *)((BYTE *)child - 1) - rsubsectors] : Occ.noderegion[(node_t *)child - rnodes];
 	if (r < 0) return false;
 	const int low = Occ.regions[r].low;
 	const FOccRegion &reg = Occ.regions[r];
@@ -3683,9 +3782,7 @@ void gl_OcclusionQueries()
 	pool.frame = Occ.frame;
 	if (pool.queries.Size() < Occ.queue.Size())
 	{
-		const unsigned int old = pool.queries.Size();
-		pool.queries.Resize(Occ.queue.Size());
-		glGenQueries(Occ.queue.Size() - old, &pool.queries[old]);
+		while (pool.queries.Size() < Occ.queue.Size()) pool.queries.Push(gl_State.GenQuery());
 	}
 
 	// The view, to find out which edges of it cut the boxes
@@ -3701,24 +3798,25 @@ void gl_OcclusionQueries()
 	gl_RenderState.EnableFog(false);
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
-	GLint depthfunc;
-	GLboolean depthmask;
-	glGetIntegerv(GL_DEPTH_FUNC, &depthfunc);
-	glGetBooleanv(GL_DEPTH_WRITEMASK, &depthmask);
-	const bool stencil = !!glIsEnabled(GL_STENCIL_TEST);
-	const bool cull = !!glIsEnabled(GL_CULL_FACE);
-	const bool depthtest = !!glIsEnabled(GL_DEPTH_TEST);
-	if (stencil) glDisable(GL_STENCIL_TEST);
-	if (cull) glDisable(GL_CULL_FACE);
-	if (!depthtest) glEnable(GL_DEPTH_TEST);
-	glColorMask(0, 0, 0, 0);
-	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_LEQUAL);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-	glDisableClientState(GL_COLOR_ARRAY);
-	glEnableClientState(GL_VERTEX_ARRAY);
+	const int depthfunc = gl_State.mDepthFunc;
+	const bool depthmask = gl_State.mDepthMask;
+	const bool stencil = gl_State.IsEnabled(GL_STENCIL_TEST);
+	const bool cull = gl_State.IsEnabled(GL_CULL_FACE);
+	const bool depthtest = gl_State.IsEnabled(GL_DEPTH_TEST);
+	if (stencil) gl_State.Disable(GL_STENCIL_TEST);
+	if (cull) gl_State.Disable(GL_CULL_FACE);
+	if (!depthtest) gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.ColorMask(false);
+	gl_State.DepthMask(GL_FALSE);
+	gl_State.DepthFunc(GL_LEQUAL);
+	if (!gl.vulkan)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+		glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+		glDisableClientState(GL_COLOR_ARRAY);
+		glEnableClientState(GL_VERTEX_ARRAY);
+	}
 
 	static const int faces[36] =
 	{
@@ -3781,25 +3879,32 @@ void gl_OcclusionQueries()
 		FOccQuery q = { Occ.queue[i], cut, nearclip, vx, vy, vz, maxmove, maxmovez, { c[0][0], c[0][1], c[0][2], c[7][0], c[7][1], c[7][2] } };
 		pool.issued.Push(q);
 	}
-	glVertexPointer(3, GL_FLOAT, 0, &verts[0]);
+	if (!gl.vulkan) glVertexPointer(3, GL_FLOAT, 0, &verts[0]);
 	for (unsigned int i = 0; i < Occ.queue.Size(); i++)
 	{
-		glBeginQuery(GL_SAMPLES_PASSED, pool.queries[i]);
-		glDrawArrays(GL_TRIANGLES, i * 36, 36);
-		glEndQuery(GL_SAMPLES_PASSED);
+		gl_State.BeginQuery(pool.queries[i]);
+		if (gl.vulkan)
+		{
+			const float *v = &verts[i * 36 * 3];
+			gl_Batch.BeginPrimitive(GL_TRIANGLES);
+			for (int k = 0; k < 36; k++, v += 3) gl_Batch.Vertex(v[0], v[1], v[2]);
+			gl_Batch.EndPrimitive();
+		}
+		else glDrawArrays(GL_TRIANGLES, i * 36, 36);
+		gl_State.EndQuery(pool.queries[i]);
 	}
 	Occ.tested = Occ.queue.Size();
 	Occ.queue.Clear();
-	glFlush();	// so that the card starts on them now and not only at the end of the frame
+	gl_State.Flush();	// [Karto] so that the card starts on them now and not only at the end of the frame
 
-	glDisableClientState(GL_VERTEX_ARRAY);
+	if (!gl.vulkan) glDisableClientState(GL_VERTEX_ARRAY);
 	GLRenderer->mVBO->BindVBO();	// the rest of the renderer expects it
-	glDepthFunc(depthfunc);
-	glDepthMask(depthmask);
-	glColorMask(1, 1, 1, 1);
-	if (stencil) glEnable(GL_STENCIL_TEST);
-	if (cull) glEnable(GL_CULL_FACE);
-	if (!depthtest) glDisable(GL_DEPTH_TEST);
+	gl_State.DepthFunc(depthfunc);
+	gl_State.DepthMask(depthmask);
+	gl_State.ColorMask(true);
+	if (stencil) gl_State.Enable(GL_STENCIL_TEST);
+	if (cull) gl_State.Enable(GL_CULL_FACE);
+	if (!depthtest) gl_State.Disable(GL_DEPTH_TEST);
 	// As RenderScene leaves them
 	gl_RenderState.EnableTexture(true);
 	gl_RenderState.EnableFog(true);
@@ -3816,6 +3921,26 @@ void gl_ResetOcclusion()
 	Occ.viewsector = NULL;
 }
 
+// [Karto] These keep pointers into the map that's drawn, and that's another one now (see r_drawworld.cpp).
+void gl_ForgetMap()
+{
+	gl_ResetOcclusion();
+	gl_LevelCache.Forget();
+	gl_SpriteCache.Forget();
+}
+
+// [Karto] The queries end with the renderer they were made with.
+void gl_ForgetQueries()
+{
+	for (int i = 0; i < OCC_POOLS; i++)
+	{
+		Occ.pools[i].queries.Clear();
+		Occ.pools[i].issued.Clear();
+	}
+	gl_ResetOcclusion();
+	GLPortal::ForgetQuery();
+}
+
 // For the statistics: areas of the map that were outside of the view of the last walk, those that it skipped, those that were skipped
 // in part, those that were tested, and if the card had the results in time.
 void gl_OcclusionStats(int &out, int &skipped, int &part, int &tested, bool &late)
@@ -3824,7 +3949,7 @@ void gl_OcclusionStats(int &out, int &skipped, int &part, int &tested, bool &lat
 	skipped = Occ.active ? Occ.skipped : 0;
 	part = Occ.active ? Occ.part : 0;
 	tested = Occ.active ? Occ.tested : 0;
-	late = Occ.active && Occ.latestreak > 0;
+	late = Occ.active && Occ.late;
 }
 
 CCMD(gl_occlusion_info)
@@ -3857,7 +3982,7 @@ static void RenderBSPNode (FWalker &w, void *node)
 {
 	if (numnodes == 0)
 	{
-		DoSubsector (w, subsectors);
+		DoSubsector (w, rsubsectors);
 		return;
 	}
 	while (!((size_t)node & 1))  // Keep going until found a subsector
@@ -3878,7 +4003,7 @@ static void RenderBSPNode (FWalker &w, void *node)
 		// It is not necessary to use the slower precise version here
 		if (!w.clip->CheckBox(bsp->bbox[side]))
 		{
-			if (!(gl_drawinfo->no_renderflags[bsp-nodes] & SSRF_SEEN))
+			if (!(gl_drawinfo->no_renderflags[bsp-rnodes] & SSRF_SEEN))
 				return;
 		}
 
@@ -3966,14 +4091,14 @@ static bool WalkHasDeepWater()
 	static const void *levelkey;
 	static int levelsize;
 	static bool deepwater;
-	if (levelkey != (void *)sectors || levelsize != numsectors)
+	if (levelkey != (void *)rsectors || levelsize != numsectors)
 	{
-		levelkey = sectors;
+		levelkey = rsectors;
 		levelsize = numsectors;
 		deepwater = false;
 		for (int i = 0; i < numsectors; i++)
 		{
-			sector_t *hs = sectors[i].heightsec;
+			sector_t *hs = rsectors[i].heightsec;
 			if (hs != NULL && !(hs->MoreFlags & SECF_IGNOREHEIGHTSEC)) deepwater = true;
 		}
 	}
@@ -4136,10 +4261,10 @@ static int WalkersForScene()
 	if (!gl_OcclusionMainView || walkportal != NULL || GLPortal::GetRecursion() != 0) return 1;
 	static const void *levelkey;
 	static int levelsize;
-	if (levelkey != (void *)sectors || levelsize != numsectors + numsubsectors * 7)
+	if (levelkey != (void *)rsectors || levelsize != numsectors + numsubsectors * 7)
 	{
 		// what was learned in the last level is no use here
-		levelkey = sectors;
+		levelkey = rsectors;
 		levelsize = numsectors + numsubsectors * 7;
 		walkareavalid = false;
 		walkbalancevalid = false;
@@ -4250,17 +4375,17 @@ static void SplitWalk(void *root, int n)
 	if (areashadow) in_area = walkarea;
 
 	// Things that only one thread may do before the walkers start
-	if (walkvbotic != gametic)
+	if (walkvbotic != R_WorldNumber())
 	{
 		// Sectors only move in game tics. Moving sectors aren't updated anyway.
-		walkvbotic = gametic;
-		for (int i = 0; i < numsectors; i++) walkvbo->CheckUpdate(&sectors[i]);
+		walkvbotic = R_WorldNumber();
+		for (int i = 0; i < numsectors; i++) walkvbo->CheckUpdate(&rsectors[i]);
 	}
 	if (po_NumPolyobjs > 0)
 	{
 		for (int i = 0; i < numsubsectors; i++)
 		{
-			subsector_t *sub = &subsectors[i];
+			subsector_t *sub = &rsubsectors[i];
 			if (sub->polys != NULL && (sub->BSP == NULL || sub->BSP->bDirty)) sub->BuildPolyBSP();
 		}
 	}
@@ -4369,19 +4494,19 @@ static void SplitWalk(void *root, int n)
 		Occ_Collect(w);
 		for (unsigned j = 0; j < w.seen.Size(); j++)
 		{
-			w.seen[j]->validcount = validcount;
-			w.seen[j]->MoreFlags |= SECF_DRAWN;
+			w.seen[j]->validcount = R_ValidCount();
+			R_MarkSectorDrawn(w.seen[j]);
 		}
 		for (unsigned j = 0; j < w.mapped.Size(); j++) MarkMapped(w.mapped[j]);
 		for (unsigned j = 0; j < w.drawn.Size(); j++) MarkDrawn(w.drawn[j]);
 		for (unsigned j = 0; j < w.processed.Size(); j++)
 		{
 			subsector_t *sub = w.processed[j];
-			gl_drawinfo->ss_renderflags[sub-subsectors] = (sub->numlines > 2) ? SSRF_PROCESSED|SSRF_RENDERALL : SSRF_PROCESSED;
+			gl_drawinfo->ss_renderflags[sub-rsubsectors] = (sub->numlines > 2) ? SSRF_PROCESSED|SSRF_RENDERALL : SSRF_PROCESSED;
 		}
 		for (unsigned j = 0; j < w.hacked.Size(); j++)
 		{
-			unsigned &mark = walkhackedmarks[unsigned(w.hacked[j] - subsectors)];
+			unsigned &mark = walkhackedmarks[unsigned(w.hacked[j] - rsubsectors)];
 			if (mark != walkhackedstamp)
 			{
 				mark = walkhackedstamp;
@@ -4448,7 +4573,7 @@ void gl_RenderBSPNode (void *node)
 
 	setupcandidate = FSetupThread::Usable();
 	setupthreaded = false;
-	inlinewalls = 0;
+	inlinewalls = inlinethings = 0;
 	const area_t startarea = in_area;
 	try
 	{

@@ -53,6 +53,10 @@ class FShader
 
 	FStateVec3 currentcamerapos;
 
+	enum { VK_NOTCOMPILED = -2 };
+	FString mName, mFragProg, mProcProg, mDefines;
+	int mVkShader;
+
 public:
 	FShader()
 	{
@@ -87,6 +91,7 @@ public:
 
 	bool Bind(float Speed);
 	unsigned int GetHandle() const { return hShader; }
+	int GetVkShader() const { return mVkShader; }
 
 };
 
