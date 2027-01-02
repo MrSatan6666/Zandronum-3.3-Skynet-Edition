@@ -6,6 +6,7 @@
 #include "r_data/voxels.h"
 
 #define MAX_LODS			4
+#define MAX_BATCH_MODEL		1024	// corners of triangles (MD3) or vertices
 
 enum { VX, VZ, VY };
 
@@ -35,6 +36,10 @@ public:
 	virtual void RenderFrameInterpolated(FTexture * skin, int frame, int frame2, double inter, int cm, int translation=0) = 0;
 	virtual void MakeGLData() {}
 	virtual void CleanGLData() {}
+	// The distance of the farthest vertex from the origin in any frame
+	virtual float GetRadius() const = 0;
+	// If this is so small that it can be drawn with gl_Batch
+	virtual bool CanBatch() const { return false; }
 
 
 
@@ -127,10 +132,12 @@ protected:
 	ModelFrame  *	frames;
 	DMDLoDInfo		lodInfo[MAX_LODS];
 	DMDLoD			lods[MAX_LODS];
+	float			radius;
 	char           *vertexUsage;   // Bitfield for each vertex.
 	bool			allowTexComp;  // Allow texture compression with this.
 
 	static void RenderGLCommands(void *glCommands, unsigned int numVertices,FModelVertex * vertices);
+	void CalcRadius();
 
 public:
 	FDMDModel() 
@@ -140,6 +147,8 @@ public:
 		skins = NULL;
 		lods[0].glCommands = NULL;
 		info.numLODs = 0;
+		info.numVertices = 0;
+		radius = 0;
 	}
 	virtual ~FDMDModel();
 
@@ -147,6 +156,8 @@ public:
 	virtual int FindFrame(const char * name);
 	virtual void RenderFrame(FTexture * skin, int frame, int cm, int translation=0);
 	virtual void RenderFrameInterpolated(FTexture * skin, int frame, int frame2, double inter, int cm, int translation=0);
+	virtual float GetRadius() const { return radius; }
+	virtual bool CanBatch() const { return info.numVertices <= MAX_BATCH_MODEL; }
 
 };
 
@@ -226,11 +237,15 @@ class FMD3Model : public FModel
 
 	MD3Frame * frames;
 	MD3Surface * surfaces;
+	float radius;
+	bool canbatch;
 
 	void RenderTriangles(MD3Surface * surf, MD3Vertex * vert);
 
 public:
-	FMD3Model() { }
+	FMD3Model() : radius(0), canbatch(false) { }
+	virtual float GetRadius() const { return radius; }
+	virtual bool CanBatch() const { return canbatch; }
 	virtual ~FMD3Model();
 
 	virtual bool Load(const char * fn, int lumpnum, const char * buffer, int length);
@@ -285,6 +300,7 @@ protected:
 	TArray<unsigned int> mIndices;
 	FVoxelVertexBuffer *mVBO;
 	FTexture *mPalette;
+	mutable float mRadius;
 	
 	void MakeSlabPolys(int x, int y, kvxslab_t *voxptr, FVoxelMap &check);
 	void AddFace(int x1, int y1, int z1, int x2, int y2, int z2, int x3, int y3, int z3, int x4, int y4, int z4, BYTE color, FVoxelMap &check);
@@ -301,6 +317,7 @@ public:
 	virtual void RenderFrame(FTexture * skin, int frame, int cm, int translation=0);
 	virtual void RenderFrameInterpolated(FTexture * skin, int frame, int frame2, double inter, int cm, int translation=0);
 	FTexture *GetPaletteTexture() const { return mPalette; }
+	virtual float GetRadius() const;
 };
 
 
@@ -352,9 +369,27 @@ struct FSpriteModelFrame
 
 class GLSprite;
 
+bool gl_HasModels();	// false if there's no model or voxel for anything
 FSpriteModelFrame * gl_FindModelFrame(const PClass * ti, int sprite, int frame, bool dropped);
 
 void gl_RenderModel(GLSprite * spr, int cm);
+// Must be called after gl_RenderModel if the next thing isn't a model
+void gl_EndModels();
+// A sphere with this radius around the actor's position contains the model
+float gl_GetModelRadius(const FSpriteModelFrame *smf, const AActor *actor);
+
+// While a model is added to gl_Batch its vertices must be moved to their place in the world.
+struct FModelMatrix
+{
+	double m[3][4];
+	void Identity();
+	void Translate(double x, double y, double z);
+	void Rotate(double angle, double x, double y, double z);	// in degrees, like glRotate
+	void Scale(double x, double y, double z);
+};
+extern const FModelMatrix *gl_ModelMatrix;	// NULL if it's in OpenGL's matrix
+// Like gl_Batch.Vertex, in the order that OpenGL uses
+void gl_ModelVertex(const float *v);
 // [BB] HUD weapon model rendering functions.
 void gl_RenderHUDModel(pspdef_t *psp, fixed_t ofsx, fixed_t ofsy, int cm);
 bool gl_IsHUDModelForPlayerAvailable (player_t * player);

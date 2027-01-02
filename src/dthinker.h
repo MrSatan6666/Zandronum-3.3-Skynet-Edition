@@ -80,6 +80,7 @@ public:
 	static void MarkRoots();
 
 	static DThinker *FirstThinker (int statnum);
+	static bool TickedQuickly;		// Set by Tick if there was next to nothing to do
 
 private:
 	enum no_link_type { NO_LINK };
@@ -87,6 +88,7 @@ private:
 	static void DestroyThinkersInList (FThinkerList &list);
 	static void DestroyMostThinkersInList (FThinkerList &list, int stat);
 	static int TickThinkers (FThinkerList *list, FThinkerList *dest);	// Returns: # of thinkers ticked
+	static void TickLights (FThinkerList *list);
 	static void SaveList(FArchive &arc, DThinker *node);
 	void Remove();
 
@@ -106,6 +108,12 @@ public:
 	// thinker was put into it. Lists only ever add at the tail, so within one
 	// list a later ListSeq is further back. Set by FThinkerList::AddTail.
 	int ListOrder;
+
+	// True if Tick would do nothing at all until something calls WakeUp, so it doesn't get
+	// called. Only for inventory items that somebody has, see AInventory::Tick.
+	bool Asleep;
+	void WakeUp () { Asleep = false; }
+
 	unsigned long long ListSeq;
 	bool IsInList() const { return NextThinker != NULL; }
 };
@@ -152,6 +160,45 @@ public:
 	{
 		return static_cast<T *>(FThinkerIterator::Next ());
 	}
+};
+
+//==========================================================================
+//
+// stat thinktimes: which things, functions and scripts the time goes to.
+// Nothing is measured unless this stat is on.
+//
+//==========================================================================
+
+extern bool ThinkProfiling;
+
+class FThinkProfile
+{
+public:
+	enum EKind
+	{
+		THING,			// all that a class of thinkers does
+		FUNCTION,		// an action function, without other functions and scripts it calls
+		SCRIPT			// an ACS script, also without
+	};
+	struct FScope
+	{
+		FScope(EKind kind, const void *key) : On(ThinkProfiling), Kind(kind), Key(key)
+		{
+			if (On) Start();
+		}
+		~FScope()
+		{
+			if (On) End();
+		}
+	private:
+		bool On;
+		EKind Kind;
+		const void *Key;
+		long long StartTime, OuterNested;
+
+		void Start();
+		void End();
+	};
 };
 
 #endif //__DTHINKER_H__

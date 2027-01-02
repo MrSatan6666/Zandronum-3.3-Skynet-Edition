@@ -62,6 +62,7 @@
 #include "gl/textures/gl_skyboxtexture.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_templates.h"
+#include "gl/shaders/gl_shader.h"
 #include "gl/gl_functions.h"
 
 IMPLEMENT_CLASS(OpenGLFrameBuffer)
@@ -76,6 +77,16 @@ EXTERN_CVAR (Bool, vid_vsync)
 CVAR (Bool, gl_finishbeforeswap, false, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 
 CVAR(Bool, gl_aalines, false, CVAR_ARCHIVE)
+
+// Changes the gamma ramp of the monitor instead of correcting the frames with a shader. This was the
+// only way in older versions, but current versions of Windows often limit or ignore it.
+CUSTOM_CVAR (Bool, vid_hwgamma, false, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+{
+	if (screen != NULL)
+	{
+		screen->SetGamma(Gamma);
+	}
+}
 
 FGLRenderer *GLRenderer;
 
@@ -92,6 +103,13 @@ void gl_PrintStartupLog();
 OpenGLFrameBuffer::OpenGLFrameBuffer(void *hMonitor, int width, int height, int bits, int refreshHz, bool fullscreen) : 
 	Super(hMonitor, width, height, bits, refreshHz, fullscreen) 
 {
+	mGammaProgram = mGammaVertShader = mGammaFragShader = 0;
+	mGammaParms = -1;
+	mGammaShaderFailed = false;
+	mFrameCopy = 0;
+	mFrameCopyWidth = mFrameCopyHeight = 0;
+	mFrameCorrected = false;
+	mGammaRampSet = false;
 	GLRenderer = new FGLRenderer(this);
 	memcpy (SourcePalette, GPalette.BaseColors, sizeof(PalEntry)*256);
 	UpdatePalette ();
@@ -102,7 +120,6 @@ OpenGLFrameBuffer::OpenGLFrameBuffer(void *hMonitor, int width, int height, int 
 	gl_SetupMenu();
 	gl_GenerateGlobalBrightmapFromColormap();
 	DoSetGamma();
-	needsetgamma = true;
 	swapped = false;
 	Accel2D = true;
 	SetVSync(vid_vsync);
@@ -110,6 +127,10 @@ OpenGLFrameBuffer::OpenGLFrameBuffer(void *hMonitor, int width, int height, int 
 
 OpenGLFrameBuffer::~OpenGLFrameBuffer()
 {
+	if (mFrameCopy != 0) glDeleteTextures(1, &mFrameCopy);
+	if (mGammaProgram != 0) glDeleteProgram(mGammaProgram);
+	if (mGammaVertShader != 0) glDeleteShader(mGammaVertShader);
+	if (mGammaFragShader != 0) glDeleteShader(mGammaFragShader);
 	delete GLRenderer;
 	GLRenderer = NULL;
 }
@@ -232,15 +253,180 @@ void OpenGLFrameBuffer::Swap()
 	Finish.Reset();
 	Finish.Clock();
 	if (gl_finishbeforeswap) glFinish();
-	if (needsetgamma) 
-	{
-		//DoSetGamma();
-		needsetgamma = false;
-	}
+	mFrameCorrected = NeedsCorrection() && CopyFrame();
+	if (mFrameCorrected) DrawFrameCopy(true);
 	SwapBuffers();
 	Finish.Unclock();
 	swapped = true;
 	FHardwareTexture::UnbindAll();
+}
+
+//===========================================================================
+//
+// Gamma, brightness and contrast
+//
+// These are applied to the finished frame, right before it is shown: it's
+// copied to a texture and drawn again with a small shader. This always works,
+// in a window as well as in fullscreen mode, and it doesn't change the colors
+// of anything else on the desktop. With the default settings nothing is done.
+//
+// The gamma ramp of the monitor is only used if there are no shaders, or if
+// vid_hwgamma is on.
+//
+//===========================================================================
+
+static void GetCorrection(float &gamma, float &contrast, float &bright)
+{
+	gamma = clamp<float>(Gamma, 0.1f, 4.f);
+	contrast = clamp<float>(vid_contrast, 0.1f, 3.f);
+	bright = clamp<float>(vid_brightness, -0.8f, 0.8f);
+}
+
+bool OpenGLFrameBuffer::InitGammaShader()
+{
+	if (mGammaProgram != 0) return true;
+	if (mGammaShaderFailed) return false;
+	mGammaShaderFailed = true;
+	if (!(gl.flags & RFL_GL_20) || gl.shadermodel == 0) return false;
+
+	static const char *const vertcode =
+		"varying vec2 pos;\n"
+		"void main()\n"
+		"{\n"
+		"	pos = gl_Vertex.xy * 0.5 + 0.5;\n"
+		"	gl_Position = vec4(gl_Vertex.xy, 0.0, 1.0);\n"
+		"}\n";
+	// The same formula as in DoSetGamma.
+	static const char *const fragcode =
+		"uniform sampler2D frame;\n"
+		"uniform vec3 parms;\n"		// 1/gamma, contrast, brightness
+		"varying vec2 pos;\n"
+		"void main()\n"
+		"{\n"
+		"	vec3 c = texture2D(frame, pos).rgb * parms.y - (parms.y - 1.0) * (127.0 / 255.0);\n"
+		"	c = pow(max(c, vec3(0.0)), vec3(parms.x)) + parms.z * (128.0 / 255.0);\n"
+		"	gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+		"}\n";
+
+	mGammaVertShader = glCreateShader(GL_VERTEX_SHADER);
+	mGammaFragShader = glCreateShader(GL_FRAGMENT_SHADER);
+	glShaderSource(mGammaVertShader, 1, (const GLchar **)&vertcode, NULL);
+	glShaderSource(mGammaFragShader, 1, (const GLchar **)&fragcode, NULL);
+	glCompileShader(mGammaVertShader);
+	glCompileShader(mGammaFragShader);
+
+	unsigned int program = glCreateProgram();
+	glAttachShader(program, mGammaVertShader);
+	glAttachShader(program, mGammaFragShader);
+	glLinkProgram(program);
+
+	mGammaParms = glGetUniformLocation(program, "parms");
+	if (mGammaParms < 0)	// it wasn't linked
+	{
+		char log[1000] = "";
+		glGetProgramInfoLog(program, sizeof(log), NULL, log);
+		Printf("The gamma shader doesn't work, using the gamma ramp of the monitor:\n%s\n", log);
+		glDeleteProgram(program);
+		return false;
+	}
+
+	mGammaProgram = program;
+	mGammaShaderFailed = false;
+	FShader *active = GLRenderer->mShaderManager->GetActiveShader();
+	glUseProgram(program);
+	glUniform1i(glGetUniformLocation(program, "frame"), 0);
+	glUseProgram(active == NULL ? 0 : active->GetHandle());
+	return true;
+}
+
+bool OpenGLFrameBuffer::NeedsCorrection()
+{
+	float gamma, contrast, bright;
+	GetCorrection(gamma, contrast, bright);
+	return !vid_hwgamma && (gamma != 1.f || contrast != 1.f || bright != 0.f) && InitGammaShader();
+}
+
+// Copies the finished frame, with the borders above and below it if there are any.
+bool OpenGLFrameBuffer::CopyFrame()
+{
+	const int width = GetWidth(), height = GetTrueHeight();
+
+	glPushAttrib(GL_TEXTURE_BIT);
+	glActiveTexture(GL_TEXTURE0);
+	if (mFrameCopy == 0) glGenTextures(1, &mFrameCopy);
+	glBindTexture(GL_TEXTURE_2D, mFrameCopy);
+	if (mFrameCopyWidth != width || mFrameCopyHeight != height)
+	{
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		mFrameCopyWidth = width;
+		mFrameCopyHeight = height;
+	}
+#ifndef _WIN32
+	// With antialiasing, sdl12-compat keeps the frame somewhere else, and only its own functions know where.
+	typedef void (APIENTRY *CopyFunc)(GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei);
+	static CopyFunc copy = (CopyFunc)SDL_GL_GetProcAddress("glCopyTexSubImage2D");
+	if (copy != NULL) copy(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+	else
+#endif
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+	glPopAttrib();
+	return true;
+}
+
+// Fills the window with the copied frame. All of the renderer's state is the same as before afterwards.
+void OpenGLFrameBuffer::DrawFrameCopy(bool corrected)
+{
+	float gamma = 1.f, contrast = 1.f, bright = 0.f;
+	if (corrected) GetCorrection(gamma, contrast, bright);
+
+	glPushAttrib(GL_ALL_ATTRIB_BITS);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, mFrameCopy);
+	glViewport(0, 0, mFrameCopyWidth, mFrameCopyHeight);
+	glDisable(GL_SCISSOR_TEST);
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_ALPHA_TEST);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	glDepthMask(GL_FALSE);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+	FShader *active = GLRenderer->mShaderManager->GetActiveShader();
+	glUseProgram(mGammaProgram);
+	glUniform3f(mGammaParms, 1.f / gamma, contrast, bright);
+	// one triangle that's larger than the window
+	glBegin(GL_TRIANGLES);
+	glVertex2f(-1.f, -1.f);
+	glVertex2f(3.f, -1.f);
+	glVertex2f(-1.f, 3.f);
+	glEnd();
+	glUseProgram(active == NULL ? 0 : active->GetHandle());
+	glPopAttrib();
+}
+
+// Puts the last frame back so that it can be read. After it was shown, there's no guarantee what
+// the back buffer contains, and if it's still that frame, then it's the corrected one.
+void OpenGLFrameBuffer::RestoreFrame(bool corrected)
+{
+	if (mFrameCorrected) DrawFrameCopy(corrected);
+}
+
+// The view isn't cleared before it's drawn. Where there is nothing, outside of the map or inside
+// of a wall, the last frame can still be seen. This has to be the frame before the correction:
+// otherwise it gets corrected again and again, and after a few frames all of it is white (or black
+// if gamma is below 1).
+void OpenGLFrameBuffer::RestoreBackground()
+{
+	if (mFrameCorrected && mFrameCopyWidth == GetWidth() && mFrameCopyHeight == GetTrueHeight())
+	{
+		DrawFrameCopy(false);
+	}
 }
 
 //===========================================================================
@@ -258,10 +444,17 @@ void OpenGLFrameBuffer::DoSetGamma()
 
 	if (m_supportsGamma)
 	{
+		if (!vid_hwgamma && InitGammaShader())
+		{
+			// Undo what an earlier setting did.
+			if (mGammaRampSet) SetGammaTable((WORD *)m_origGamma);
+			mGammaRampSet = false;
+			return;
+		}
+
 		// This formula is taken from Doomsday
-		float gamma = clamp<float>(Gamma, 0.1f, 4.f);
-		float contrast = clamp<float>(vid_contrast, 0.1f, 3.f);
-		float bright = clamp<float>(vid_brightness, -0.8f, 0.8f);
+		float gamma, contrast, bright;
+		GetCorrection(gamma, contrast, bright);
 
 		double invgamma = 1 / gamma;
 		double norm = pow(255., invgamma - 1);
@@ -275,6 +468,7 @@ void OpenGLFrameBuffer::DoSetGamma()
 			gammaTable[i] = gammaTable[i + 256] = gammaTable[i + 512] = (WORD)clamp<double>(val*256, 0, 0xffff);
 		}
 		SetGammaTable(gammaTable);
+		mGammaRampSet = true;
 	}
 }
 
@@ -537,6 +731,7 @@ void OpenGLFrameBuffer::GetScreenshotBuffer(const BYTE *&buffer, int &pitch, ESS
 	ReleaseScreenshotBuffer();
 	ScreenshotBuffer = new BYTE[w * h * 3];
 
+	RestoreFrame(true);
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
 	glReadPixels(0,(GetTrueHeight() - GetHeight()) / 2,w,h,GL_RGB,GL_UNSIGNED_BYTE,ScreenshotBuffer);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);

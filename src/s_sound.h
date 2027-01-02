@@ -195,6 +195,12 @@ struct FSoundChan : public FISoundChannel
 		const FPolyObj	*Poly;		// Polyobject sound source.
 		float			 Point[3];	// Sound is not attached to any source.
 	};
+
+	// Links for finding the sounds of an actor, or with an ID, without going through all
+	// of them (see S_HashChannel). Not saved.
+	FSoundChan	*HashNext[3];
+	FSoundChan **HashPrev[3];
+	QWORD		Order;		// Counts up. The list starts with the newest sound.
 };
 extern FSoundChan *Channels;
 

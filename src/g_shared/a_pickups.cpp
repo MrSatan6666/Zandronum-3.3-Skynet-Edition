@@ -510,6 +510,12 @@ void AInventory::Tick ()
 			flags |= GetDefault()->flags & (MF_SPECIAL|MF_SOLID);
 		}
 	}
+	// Most items just lie in somebody's inventory. Until their owner, state or DropTime changes,
+	// there's nothing for them to do here. Whatever changes one of these must call WakeUp.
+	else if (tics == -1 && Owner != NULL && CanSleep ())
+	{
+		Asleep = true;
+	}
 }
 
 //===========================================================================
@@ -821,6 +827,7 @@ AInventory *AInventory::CreateTossable ()
 
 		BecomePickup ();
 		DropTime = 30;
+		WakeUp ();
 		flags &= ~(MF_SPECIAL|MF_SOLID);
 		return this;
 	}
@@ -840,6 +847,7 @@ AInventory *AInventory::CreateTossable ()
 		copy->MaxAmount = MaxAmount;
 		copy->Amount = 1;
 		copy->DropTime = 30;
+		copy->WakeUp ();
 		copy->flags &= ~(MF_SPECIAL|MF_SOLID);
 		Amount--;
 	}
@@ -1647,6 +1655,7 @@ bool AInventory::TryPickup (AActor *&toucher)
 		{
 			newtoucher = copy->Owner;
 			copy->Owner = NULL;
+			copy->WakeUp ();
 			copy->ItemFlags &= ~IF_CREATECOPYMOVED;
 		}
 		// Continue onwards with the rest

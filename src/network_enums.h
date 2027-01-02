@@ -309,6 +309,14 @@ BEGIN_ENUM( SVC )
 	ENUM_ELEMENT ( SVC_ADJUSTPUSHER ),
 	ENUM_ELEMENT ( SVC_ANNOUNCERSOUND ),
 	ENUM_ELEMENT ( SVC_EXTENDEDCOMMAND ),
+	// These must stay at the end, so that the numbers above are the same as in other versions. They are only sent to
+	// clients that asked for them (see ZACOMPATF_SERVER_COMPACT_UPDATES).
+	ENUM_ELEMENT ( SVC_PLAYERUPDATES ),
+	ENUM_ELEMENT ( SVC_HEADERWITHUNRELIABLE ),
+	// These are the whole content of a reliable packet (see network/compactcommands.h). The first one also means that
+	// both sides start with an empty memory.
+	ENUM_ELEMENT ( SVC_FIRSTCOMPACTCOMMANDS ),
+	ENUM_ELEMENT ( SVC_COMPACTCOMMANDS ),
 
 	ENUM_ELEMENT ( NUM_SERVER_COMMANDS ),
 }
@@ -398,6 +406,10 @@ BEGIN_ENUM( SVC2 )
 	ENUM_ELEMENT ( SVC2_SETDOMINATIONPOINTSTATE ),
 	// [TRSR] Command to set selected inventory for player
 	ENUM_ELEMENT ( SVC2_PLAYERSETSELECTEDINVENTORY ),
+	// Keeps states in sync that depend on random numbers or on something that only the server knows.
+	ENUM_ELEMENT ( SVC2_WEAPONJUMP ),
+	ENUM_ELEMENT ( SVC2_WEAPONITEMAMOUNT ),
+	ENUM_ELEMENT ( SVC2_SETSTATECHAINJUMPS ),
 
 	ENUM_ELEMENT ( NUM_SVC2_COMMANDS ),
 }
@@ -479,6 +491,12 @@ BEGIN_ENUM( CLC_SRP )
 	ENUM_ELEMENT2( CLC_SRP_USER_REQUEST_LOGIN, NUM_CLIENT_COMMANDS ),
 	ENUM_ELEMENT( CLC_SRP_USER_START_AUTHENTICATION ),
 	ENUM_ELEMENT( CLC_SRP_USER_PROCESS_CHALLENGE ),
+
+	// This must stay behind the ones above, so that their numbers are the same as in other versions.
+	ENUM_ELEMENT( CLC_SYNCJUMPS ),
+	ENUM_ELEMENT( CLC_COMPACTUPDATES ),
+	ENUM_ELEMENT( CLC_CONFIRMUPDATE ),
+	ENUM_ELEMENT( CLC_COMPACTCOMMANDS ),
 }
 END_ENUM( CLC_SRP )
 

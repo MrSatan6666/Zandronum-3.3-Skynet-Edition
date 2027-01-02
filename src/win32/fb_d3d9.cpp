@@ -526,7 +526,9 @@ bool D3DFB::CreateResources()
 			SetWindowPos(Window, NULL, 0, 0, sizew, sizeh,
 				SWP_DRAWFRAME | SWP_NOCOPYBITS | SWP_NOMOVE | SWP_NOZORDER);
 		}
+		I_FitWindow(Width, Height, false);
 		I_RestoreWindowedPos();
+		I_FitWindow(Width, Height, false);
 		VidResizing = false;
 	}
 	if (!LoadShaders())

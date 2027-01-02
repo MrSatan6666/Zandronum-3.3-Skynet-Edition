@@ -142,7 +142,7 @@ public:
 protected:
    FName m_Name;
    unsigned char m_Args[5];
-   angle_t m_Angle;
+   angle_t m_Angle = 0;		// point and sector lights never set it
    fixed_t m_X, m_Y, m_Z;
    ELightType m_type;
    bool m_subtractive, m_additive, m_halo, m_dontlightself;
@@ -1089,9 +1089,7 @@ void gl_AttachLight(AActor *actor, unsigned int count, const FLightDefaults *lig
 	}
 	else
 	{
-		light = Spawn<ADynamicLight>(actor->x, actor->y, actor->z, NO_REPLACE);
-		light->target = actor;
-		light->owned = true;
+		light = ADynamicLight::SpawnAttached(actor);
 		actor->dynamiclights.Push(light);
 	}
 	light->flags2&=~MF2_DORMANT;
@@ -1117,7 +1115,6 @@ void gl_SetActorLights(AActor *actor)
 	TArray<FInternalLightAssociation *> * l = gl_GetActorLights(actor);
 	unsigned int count = 0;
 
-	All.Clock();
 	if (actor->state == NULL) return;
 	if (l)
 	{
@@ -1156,7 +1153,6 @@ void gl_SetActorLights(AActor *actor)
 		actor->dynamiclights[count]->flags2|=MF2_DORMANT;
 		memset(actor->dynamiclights[count]->args, 0, sizeof(actor->args));
 	}
-	All.Unclock();
 }
 
 //==========================================================================

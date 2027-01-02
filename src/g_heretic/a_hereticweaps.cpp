@@ -1102,6 +1102,7 @@ class ABlasterFX1 : public AFastProjectile
 	DECLARE_CLASS(ABlasterFX1, AFastProjectile)
 public:
 	void Effect ();
+	bool HasEffect () const { return true; }
 	int DoSpecialDamage (AActor *target, int damage, FName damagetype);
 };
 

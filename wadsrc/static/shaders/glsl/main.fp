@@ -45,8 +45,6 @@ uniform sampler2D tex;
 
 #ifdef PREMULTIPLY
 varying vec2 blendparm;
-// [Karto] Added to the blend mode of a sprite that has no brightmap, so that it can be in a draw call with those that have one.
-const float NOBRIGHT = 4.0;
 #endif
 
 vec4 Process(vec4 color);
@@ -292,9 +290,10 @@ void main()
 		// its own alpha (gl_usecolorblending). As the blender doesn't get the real alpha
 		// anymore, the alpha test is done here. The clamping is what happens to the shader's
 		// output before it gets to the blender, which has to be done before multiplying.
+		// 4 more means that the sprite has no brightmap (see func_brightmap.fp).
+		float blendmode = blendparm.y > 3.5 ? blendparm.y - 4.0 : blendparm.y;
 		frag = clamp(frag, 0.0, 1.0);
 		if (frag.a < blendparm.x) discard;
-		float blendmode = blendparm.y > NOBRIGHT - 0.5 ? blendparm.y - NOBRIGHT : blendparm.y;
 		if (blendmode < 1.5)
 		{
 			frag.rgb *= frag.a;

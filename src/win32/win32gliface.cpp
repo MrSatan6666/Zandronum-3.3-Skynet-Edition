@@ -899,7 +899,9 @@ Win32GLFrameBuffer::Win32GLFrameBuffer(void *hMonitor, int width, int height, in
 	{
 		MoveWindow(Window, r.left, r.top, width + (GetSystemMetrics(SM_CXSIZEFRAME) * 2), height + (GetSystemMetrics(SM_CYSIZEFRAME) * 2) + GetSystemMetrics(SM_CYCAPTION), FALSE);
 
+		I_FitWindow(width, height, false);
 		I_RestoreWindowedPos();
+		I_FitWindow(width, height, false);
 	}
 
 	if (!static_cast<Win32GLVideo *>(Video)->InitHardware(Window, false, localmultisample))

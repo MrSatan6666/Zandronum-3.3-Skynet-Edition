@@ -294,6 +294,12 @@ void FGLRenderer::SetProjection(float fov, float ratio, float fovratio, float ey
 	glLoadIdentity();
 
 	float fovy = 2 * RAD2DEG(atan(tan(DEG2RAD(fov) / 2) / fovratio));
+
+	// Not for stereo views, where the sides don't start at the camera.
+	mViewTanY = eyeShift == 0 ? tan(DEG2RAD(fov) / 2) / fovratio : 0.f;
+	mViewTanX = mViewTanY * ratio;
+	mHasViewSides = false;	// until the next SetViewMatrix
+
 	// [BB] Added eyeShift from GZ3Doom.
 	if ( eyeShift == 0 )
 		gluPerspective(fovy, ratio, 5.f, 65536.f);
@@ -346,6 +352,39 @@ void FGLRenderer::SetViewMatrix(bool mirror, bool planemirror)
 	glRotatef(GLRenderer->mAngles.Yaw,   0.0f, mult, 0.0f);
 	glTranslatef( GLRenderer->mCameraPos.X * mult, -GLRenderer->mCameraPos.Z*planemult, -GLRenderer->mCameraPos.Y);
 	glScalef(-mult, planemult, 1);
+
+	// The same for the sides of the view. A point is inside of a side if its distance is positive.
+	mHasViewSides = mViewTanX > 0.f && mViewTanY > 0.f;
+	if (mHasViewSides)
+	{
+		Matrix3x4 mat;
+		mat.MakeIdentity();
+		mat.Rotate(0, 0, 1, GLRenderer->mAngles.Roll);
+		mat.Rotate(1, 0, 0, GLRenderer->mAngles.Pitch);
+		mat.Rotate(0, mult, 0, GLRenderer->mAngles.Yaw);
+		mat.Scale(-mult, planemult, 1);
+
+		const float *camera = &GLRenderer->mCameraPos.X;
+		const float lenx = 1.f / sqrtf(1.f + mViewTanX * mViewTanX), leny = 1.f / sqrtf(1.f + mViewTanY * mViewTanY);
+		const float eye[4][3] =
+		{
+			{ lenx, 0.f, -mViewTanX * lenx },
+			{ -lenx, 0.f, -mViewTanX * lenx },
+			{ 0.f, leny, -mViewTanY * leny },
+			{ 0.f, -leny, -mViewTanY * leny },
+		};
+		for (int i = 0; i < 4; i++)
+		{
+			float *side = mViewSides[i];
+			// y is up in OpenGL and z in the map.
+			for (int k = 0; k < 3; k++)
+			{
+				const int axis = k == 0 ? 0 : 3 - k;
+				side[k] = eye[i][0] * mat.Get(0, axis) + eye[i][1] * mat.Get(1, axis) + eye[i][2] * mat.Get(2, axis);
+			}
+			side[3] = -(side[0] * camera[0] + side[1] * camera[1] + side[2] * camera[2]);
+		}
+	}
 }
 
 
@@ -1062,6 +1101,8 @@ void FGLRenderer::RenderView (player_t* player)
 
 	OpenGLFrameBuffer* GLTarget = static_cast<OpenGLFrameBuffer*>(screen);
 	AActor *&LastCamera = GLTarget->LastCamera;
+
+	GLTarget->RestoreBackground();
 
 	if (player->camera != LastCamera)
 	{

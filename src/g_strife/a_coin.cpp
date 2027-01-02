@@ -104,6 +104,7 @@ AInventory *ACoin::CreateTossable ()
 	}
 	tossed->flags &= ~(MF_SPECIAL|MF_SOLID);
 	tossed->DropTime = 30;
+	tossed->WakeUp ();
 	if (tossed != this && Amount <= 0)
 	{
 		Destroy ();

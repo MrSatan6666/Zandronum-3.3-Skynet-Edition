@@ -253,11 +253,16 @@ bool Trace (fixed_t x, fixed_t y, fixed_t z, sector_t *sector,
 
 bool FTraceInfo::TraceTraverse (int ptflags)
 {
+	if (TraceCallback == NULL || (TraceFlags & TRACE_OnlyLooks)) ptflags |= PT_LAZY;
 	FPathTraverse it(StartX, StartY, FixedMul (Vx, MaxDist), FixedMul (Vy, MaxDist), ptflags | PT_DELTA);
-	intercept_t *in;
+	intercept_t *in, copy;
 
 	while ((in = it.Next()))
 	{
+		in = &(copy = *in);		// the list can be moved by it.Finish
+		// The line can be activated.
+		if (in->isaline && in->d.line->special != 0 && (TraceFlags & (TRACE_PCross | TRACE_Impact))) it.Finish();
+
 		fixed_t hitx, hity, hitz;
 		fixed_t dist;
 

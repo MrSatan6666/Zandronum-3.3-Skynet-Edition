@@ -542,8 +542,10 @@ DEFINE_ACTION_FUNCTION(AActor, A_UnSetReflectiveInvulnerable)
 
 DEFINE_ACTION_FUNCTION(AActor, A_SetShootable)
 {
+	const bool untouchable = self->IsUntouchable();
 	self->flags2 &= ~MF2_NONSHOOTABLE;
 	self->flags |= MF_SHOOTABLE;
+	if (untouchable) self->LinkTouchable();
 }
 
 //==========================================================================

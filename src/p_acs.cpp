@@ -35,6 +35,7 @@
 ** real way to test it.
 */
 
+#include <unordered_map>
 #include <assert.h>
 
 #include "templates.h"
@@ -693,7 +694,7 @@ void ACSStringPool::UnlockAll()
 //
 //============================================================================
 
-void ACSStringPool::PurgeStrings()
+unsigned int ACSStringPool::PurgeStrings()
 {
 	// Clear the hash buckets. We'll rebuild them as we decide what strings
 	// to keep and which to toss.
@@ -728,6 +729,7 @@ void ACSStringPool::PurgeStrings()
 			}
 		}
 	}
+	return (unsigned int)usedcount;
 }
 
 //============================================================================
@@ -769,8 +771,15 @@ int ACSStringPool::InsertString(FString &str, unsigned int h, unsigned int bucke
 	unsigned int index = FirstFreeEntry;
 	if (index >= MIN_GC_SIZE && index == Pool.Max())
 	{ // We will need to grow the array. Try a garbage collection first.
-		P_CollectACSGlobalStrings();
+		const unsigned int used = P_CollectACSGlobalStrings();
 		index = FirstFreeEntry;
+		// A collection looks at the variables of all scripts and at all arrays, so it can take long.
+		// If only a few entries were free now, the next ones would follow after a few more strings.
+		const unsigned int size = Pool.Size(), room = MAX<unsigned int>(MIN_FREE_AFTER_GC, used / 2);
+		if (size - used < room)
+		{
+			Pool.Grow(room - (size - used));
+		}
 	}
 	if (FirstFreeEntry >= STRPOOL_LIBRARYID_OR)
 	{ // If we go any higher, we'll collide with the library ID marker.
@@ -940,6 +949,11 @@ static FString ScriptPresentation(int script)
 	return out;
 }
 
+FString ACS_GetScriptName(int script)
+{
+	return ScriptPresentation(script);
+}
+
 //============================================================================
 //
 // P_MarkWorldVarStrings
@@ -978,7 +992,7 @@ void P_MarkGlobalVarStrings()
 //
 //============================================================================
 
-void P_CollectACSGlobalStrings()
+unsigned int P_CollectACSGlobalStrings()
 {
 	for (FACSStack *stack = FACSStack::head; stack != NULL; stack = stack->next)
 	{
@@ -1000,7 +1014,7 @@ void P_CollectACSGlobalStrings()
 	FBehavior::StaticMarkLevelVarStrings();
 	P_MarkWorldVarStrings();
 	P_MarkGlobalVarStrings();
-	GlobalACSStrings.PurgeStrings();
+	return GlobalACSStrings.PurgeStrings();
 }
 
 #ifdef _DEBUG
@@ -2317,6 +2331,8 @@ static int ParseLocalArrayChunk(void *chunk, ACSLocalArrays *arrays, int offset)
 	return offset;
 }
 
+static void ForgetFoundScripts ();	// see StaticFindScript
+
 FBehavior::FBehavior (int lumpnum, FileReader * fr, int len)
 {
 	BYTE *object;
@@ -2785,10 +2801,12 @@ FBehavior::FBehavior (int lumpnum, FileReader * fr, int len)
 	}
 
 	DPrintf ("Loaded %d scripts, %d functions\n", NumScripts, NumFunctions);
+	ForgetFoundScripts ();
 }
 
 FBehavior::~FBehavior ()
 {
+	ForgetFoundScripts ();
 	if (Scripts != NULL)
 	{
 		delete[] Scripts;
@@ -3170,14 +3188,35 @@ const ScriptPtr *FBehavior::FindScript (int script) const
 	return ptr;
 }
 
+// Mods can have many modules, and this is called for each script that starts or runs.
+struct FFoundScript
+{
+	const ScriptPtr *code;
+	FBehavior *module;
+};
+static std::unordered_map<int, FFoundScript> FoundScripts;
+
+static void ForgetFoundScripts ()
+{
+	FoundScripts.clear ();
+}
+
 const ScriptPtr *FBehavior::StaticFindScript (int script, FBehavior *&module)
 {
+	auto known = FoundScripts.find (script);
+	if (known != FoundScripts.end ())
+	{
+		module = known->second.module;
+		return known->second.code;
+	}
 	for (DWORD i = 0; i < StaticModules.Size(); ++i)
 	{
 		const ScriptPtr *code = StaticModules[i]->FindScript (script);
 		if (code != NULL)
 		{
 			module = StaticModules[i];
+			FFoundScript found = { code, module };
+			FoundScripts[script] = found;
 			return code;
 		}
 	}
@@ -9194,6 +9233,7 @@ static bool CharArrayParms(int &capacity, int &offset, int &a, FACSStackMemory& 
 
 int DLevelScript::RunScript ()
 {
+	FThinkProfile::FScope profile (FThinkProfile::SCRIPT, (const void *)(intptr_t)script);
 	DACSThinker *controller = DACSThinker::ActiveThinker;
 	ACSLocalVariables locals(localvars, numlocalvars);
 	ACSLocalArrays noarrays;
@@ -9329,7 +9369,7 @@ int DLevelScript::RunScript ()
 			activeBehavior = savedActiveBehavior;
 			// fall through
 		case PCD_TERMINATE:
-			DPrintf ("%s finished\n", ScriptPresentation(script).GetChars());
+			if (developer) DPrintf ("%s finished\n", ScriptPresentation(script).GetChars());
 			state = SCRIPT_PleaseRemove;
 			break;
 
@@ -13217,7 +13257,7 @@ DLevelScript::DLevelScript (AActor *who, line_t *where, int num, const ScriptPtr
 		PutLast();
 	}
 
-	DPrintf("%s started.\n", ScriptPresentation(num).GetChars());
+	if (developer) DPrintf("%s started.\n", ScriptPresentation(num).GetChars());
 }
 
 static void SetScriptState (int script, DLevelScript::EScriptState state)

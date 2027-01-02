@@ -368,6 +368,12 @@ void I_Quit (void)
 	// [BC] Support for client-side demos.
 	if ( CLIENTDEMO_IsRecording( ))
 		CLIENTDEMO_FinishRecording( );
+
+	// Stop the timer. I_HandleAlarm must not be called anymore when SDL is gone.
+	struct itimerval itv;
+	memset (&itv, 0, sizeof(itv));
+	setitimer (ITIMER_REAL, &itv, NULL);
+	signal (SIGALRM, SIG_IGN);
 }
 
 

@@ -38,6 +38,8 @@
 **
 */
 
+#include <atomic>
+#include <vector>
 #include "gl/system/gl_system.h"
 #include "c_dispatch.h"
 #include "p_local.h"
@@ -82,26 +84,46 @@ struct FSpriteLightEntry
 	AActor *target;		// for lights that don't light their owner, else NULL
 };
 
+// Each thread that makes lists has its own.
+struct FSpriteLightStore
+{
+	TArray<FSpriteLightEntry> entries;
+	TArray<unsigned> cells;
+	TArray<unsigned> cellitems;
+	TArray<unsigned> pos;	// only for MakeSpriteLightGrid
+
+	void Clear()
+	{
+		entries.Clear();
+		cells.Clear();
+		cellitems.Clear();
+	}
+};
+
 struct FSubsectorSpriteLights
 {
 	unsigned frame;
+	const FSpriteLightStore *store;
 	unsigned start, count;
 	// With many lights, a grid over them: each cell lists the lights that
 	// can reach into it, in list order (see MakeSpriteLightGrid).
 	int gw, gh;				// 0: no grid
 	float x0, y0, cellsize;
-	unsigned cells;			// into SpriteLightCells: gw*gh+1 offsets into SpriteLightCellItems
+	unsigned cells;			// into the store's cells: gw*gh+1 offsets into its cellitems
 };
 
-static TArray<FSpriteLightEntry> SpriteLightEntries;	// per subsector, see FSubsectorSpriteLights
-static TArray<FSpriteLightEntry> SpriteLights;		// per light, see SpriteLightIndex
-static TArray<unsigned> SpriteLightIndex;			// per light slot: into SpriteLights, NOTYET or NONE
-static const unsigned SPRITELIGHT_NOTYET = ~0u, SPRITELIGHT_NONE = ~1u;
+static TArray<FSpriteLightEntry> SpriteLights;		// by light slot, see SpriteLightStates
+static std::vector<std::atomic<BYTE> > SpriteLightStates;	// by light slot
+enum
+{
+	SPRITELIGHT_NOTYET,
+	SPRITELIGHT_VALID,
+	SPRITELIGHT_NONE
+};
 
 static TArray<FSubsectorSpriteLights> SpriteLightSubsectors;
-static TArray<unsigned> SpriteLightCells;
-static TArray<unsigned> SpriteLightCellItems;
-static unsigned SpriteLightEntriesFrame;
+static TArray<FSpriteLightStore *> SpriteLightStores;	// the first one is for the main thread, they are never deleted
+static unsigned SpriteLightFrame;
 
 enum
 {
@@ -118,14 +140,14 @@ static inline float SpriteLightReach(float radius)
 	return radius * 1.001f + 1.f;
 }
 
-static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl)
+static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl, FSpriteLightStore &store)
 {
 	sl.gw = sl.gh = 0;
 	if (sl.count < SPRITELIGHT_GRIDMIN) return;
 	float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX, maxreach = 0;
 	for (unsigned i = 0; i < sl.count; i++)
 	{
-		const FSpriteLightEntry &e = SpriteLightEntries[sl.start + i];
+		const FSpriteLightEntry &e = store.entries[sl.start + i];
 		const float r = SpriteLightReach(e.radius) + SPRITELIGHT_MARGIN;
 		const float lx = FIXED2FLOAT(e.x), ly = FIXED2FLOAT(e.y);
 		x0 = MIN(x0, lx - r); x1 = MAX(x1, lx + r);
@@ -138,14 +160,14 @@ static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl)
 	const int gh = MIN<int>(SPRITELIGHT_GRIDMAXCELLS, int((y1 - y0) / cellsize) + 1);
 
 	// Count, then fill: lights go in in list order, so each cell stays in it.
-	static TArray<unsigned> pos;
+	TArray<unsigned> &pos = store.pos;
 	pos.Resize(gw * gh);
 	memset(&pos[0], 0, gw * gh * sizeof(unsigned));
 	for (int pass = 0; pass < 2; pass++)
 	{
 		for (unsigned i = 0; i < sl.count; i++)
 		{
-			const FSpriteLightEntry &e = SpriteLightEntries[sl.start + i];
+			const FSpriteLightEntry &e = store.entries[sl.start + i];
 			const float r = SpriteLightReach(e.radius) + SPRITELIGHT_MARGIN;
 			const float lx = FIXED2FLOAT(e.x), ly = FIXED2FLOAT(e.y);
 			const int cx0 = clamp<int>(int((lx - r - x0) / cellsize), 0, gw - 1), cx1 = clamp<int>(int((lx + r - x0) / cellsize), 0, gw - 1);
@@ -155,15 +177,15 @@ static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl)
 				for (int cx = cx0; cx <= cx1; cx++)
 				{
 					if (pass == 0) pos[cy * gw + cx]++;
-					else SpriteLightCellItems[pos[cy * gw + cx]++] = i;
+					else store.cellitems[pos[cy * gw + cx]++] = i;
 				}
 			}
 		}
 		if (pass == 0)
 		{
-			sl.cells = SpriteLightCells.Reserve(gw * gh + 1);
-			unsigned *cells = &SpriteLightCells[sl.cells];
-			unsigned total = SpriteLightCellItems.Size();
+			sl.cells = store.cells.Reserve(gw * gh + 1);
+			unsigned *cells = &store.cells[sl.cells];
+			unsigned total = store.cellitems.Size();
 			for (int c = 0; c < gw * gh; c++)
 			{
 				cells[c] = total;
@@ -171,7 +193,7 @@ static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl)
 				pos[c] = cells[c];
 			}
 			cells[gw * gh] = total;
-			SpriteLightCellItems.Resize(total);
+			store.cellitems.Resize(total);
 		}
 	}
 	sl.gw = gw;
@@ -185,8 +207,8 @@ static unsigned gl_spritelightframe = 1;	// see gl_UpdateSpriteLights
 //==========================================================================
 //
 // [Karto] Sprites are lit at their real position, not the interpolated one,
-// so between two tics nothing changes and frames can use what the last one
-// worked out. Clients also move things when a packet arrives.
+// so between two tics nothing changes and frames can use the lists of the
+// last one. Clients also move things when a packet arrives.
 //
 //==========================================================================
 
@@ -207,68 +229,96 @@ void gl_UpdateSpriteLights(bool relinked)
 	gl_spritelightframe++;
 }
 
-static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subsec, float lights_size)
+// Forgets everything if there's a new viewpoint.
+static void StartSpriteLights()
 {
 	if (SpriteLightSubsectors.Size() != (unsigned)numsubsectors)
 	{
 		SpriteLightSubsectors.Resize(numsubsectors);
 		for (int i = 0; i < numsubsectors; i++) SpriteLightSubsectors[i].frame = 0;
 	}
-	if (SpriteLightEntriesFrame != gl_spritelightframe)
+	if (SpriteLightStores.Size() == 0) SpriteLightStores.Push(new FSpriteLightStore);
+	if (SpriteLightFrame != gl_spritelightframe)
 	{
-		SpriteLightIndex.Resize(gl_NumLightSlots());
-		if (SpriteLightIndex.Size() > 0) memset(&SpriteLightIndex[0], 0xff, SpriteLightIndex.Size() * sizeof(unsigned));	// SPRITELIGHT_NOTYET
-		SpriteLightEntries.Clear();
-		SpriteLights.Clear();
-		SpriteLightCells.Clear();
-		SpriteLightCellItems.Clear();
-		SpriteLightEntriesFrame = gl_spritelightframe;
+		const unsigned slots = gl_NumLightSlots();
+		if (SpriteLightStates.size() < slots)
+		{
+			std::vector<std::atomic<BYTE> > states(slots + slots / 2);
+			SpriteLightStates.swap(states);
+			SpriteLights.Resize(slots + slots / 2);
+		}
+		for (unsigned i = 0; i < slots; i++) SpriteLightStates[i].store(SPRITELIGHT_NOTYET, std::memory_order_relaxed);
+		for (unsigned i = 0; i < SpriteLightStores.Size(); i++) SpriteLightStores[i]->Clear();
+		SpriteLightFrame = gl_spritelightframe;
 	}
+}
+
+// Works out the lights of a subsector that haven't been yet. Each light is worked out once per
+// viewpoint, the subsectors copy it. Several threads can do this at the same time.
+static void FindSubsectorSpriteLights(const subsector_t *subsec, float lights_size)
+{
+	for (int j = 0; j < 2; j++)
+	{
+		for (const FLightNode *node = subsec->lighthead[j]; node != NULL; node = node->nextLight)
+		{
+			std::atomic<BYTE> &state = SpriteLightStates[node->slot];
+			if (state.load(std::memory_order_relaxed) != SPRITELIGHT_NOTYET) continue;
+
+			ADynamicLight *light = node->lightsource;
+			const BYTE newstate = (light->flags2 & MF2_DORMANT) ? SPRITELIGHT_NONE : SPRITELIGHT_VALID;
+			// Only one thread can get it.
+			if (state.exchange(newstate, std::memory_order_relaxed) != SPRITELIGHT_NOTYET) continue;
+			if (newstate == SPRITELIGHT_NONE) continue;
+
+			FSpriteLightEntry &e = SpriteLights[node->slot];
+			e.x = light->x;
+			e.y = light->y;
+			e.z = light->z;
+			e.radius = light->GetRadius() * lights_size;
+			float lr = light->GetRed() / 255.0f * gl_lights_intensity;
+			float lg = light->GetGreen() / 255.0f * gl_lights_intensity;
+			float lb = light->GetBlue() / 255.0f * gl_lights_intensity;
+			if (light->IsSubtractive())
+			{
+				float bright = FVector3(lr, lg, lb).Length();
+				lr = (bright - lr) * -1;
+				lg = (bright - lg) * -1;
+				lb = (bright - lb) * -1;
+			}
+			e.r = lr;
+			e.g = lg;
+			e.b = lb;
+			e.target = (light->flags4 & MF4_DONTLIGHTSELF) ? (AActor *)light->target : NULL;
+		}
+	}
+}
+
+// Makes the list of a subsector. All of its lights must have been worked out.
+static void MakeSubsectorSpriteLights(const subsector_t *subsec, FSpriteLightStore &store)
+{
 	FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - subsectors];
+	sl.store = &store;
+	sl.start = store.entries.Size();
+	for (int j = 0; j < 2; j++)
+	{
+		for (const FLightNode *node = subsec->lighthead[j]; node != NULL; node = node->nextLight)
+		{
+			if (SpriteLightStates[node->slot].load(std::memory_order_relaxed) == SPRITELIGHT_VALID) store.entries.Push(SpriteLights[node->slot]);
+		}
+	}
+	sl.count = store.entries.Size() - sl.start;
+	MakeSpriteLightGrid(sl, store);
+	sl.frame = gl_spritelightframe;
+}
+
+static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subsec, float lights_size)
+{
+	StartSpriteLights();
+	const FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - subsectors];
 	if (sl.frame != gl_spritelightframe)
 	{
-		sl.frame = gl_spritelightframe;
-		sl.start = SpriteLightEntries.Size();
-		for (int j = 0; j < 2; j++)
-		{
-			for (const FLightNode *node = subsec->lighthead[j]; node != NULL; node = node->nextLight)
-			{
-				// Each light is worked out once per viewpoint, the subsectors copy it.
-				const unsigned r = node->slot;
-				if (SpriteLightIndex[r] == SPRITELIGHT_NOTYET)
-				{
-					ADynamicLight *light = node->lightsource;
-					if (light->flags2 & MF2_DORMANT)
-					{
-						SpriteLightIndex[r] = SPRITELIGHT_NONE;
-						continue;
-					}
-					FSpriteLightEntry e;
-					e.x = light->x;
-					e.y = light->y;
-					e.z = light->z;
-					e.radius = light->GetRadius() * lights_size;
-					float lr = light->GetRed() / 255.0f * gl_lights_intensity;
-					float lg = light->GetGreen() / 255.0f * gl_lights_intensity;
-					float lb = light->GetBlue() / 255.0f * gl_lights_intensity;
-					if (light->IsSubtractive())
-					{
-						float bright = FVector3(lr, lg, lb).Length();
-						lr = (bright - lr) * -1;
-						lg = (bright - lg) * -1;
-						lb = (bright - lb) * -1;
-					}
-					e.r = lr;
-					e.g = lg;
-					e.b = lb;
-					e.target = (light->flags4 & MF4_DONTLIGHTSELF) ? (AActor *)light->target : NULL;
-					SpriteLightIndex[r] = SpriteLights.Push(e);
-				}
-				if (SpriteLightIndex[r] != SPRITELIGHT_NONE) SpriteLightEntries.Push(SpriteLights[SpriteLightIndex[r]]);
-			}
-		}
-		sl.count = SpriteLightEntries.Size() - sl.start;
-		MakeSpriteLightGrid(sl);
+		FindSubsectorSpriteLights(subsec, lights_size);
+		MakeSubsectorSpriteLights(subsec, *SpriteLightStores[0]);
 	}
 	return sl;
 }
@@ -286,12 +336,9 @@ static void DesaturateSpriteLight(int desaturation, float *out)
 	}
 }
 
-bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_t * subsec, int desaturation, float * out, line_t *line, int side)
+// Adds up the lights in the subsector that reach this position. Changes nothing, so any thread can use it.
+static bool AddSpriteLights(const FSubsectorSpriteLights &sl, const AActor *self, fixed_t x, fixed_t y, fixed_t z, int desaturation, float *out, const line_t *line = NULL, int side = 0)
 {
-	// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
-	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
-
-	const FSubsectorSpriteLights &sl = GetSubsectorSpriteLights(subsec, gl_lights_size);
 	bool changed = false;
 	out[0] = out[1] = out[2] = 0;
 	// The lights to look at: all, or with a grid those that reach into the
@@ -309,13 +356,13 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 		}
 		else
 		{
-			const unsigned *cells = &SpriteLightCells[sl.cells];
+			const unsigned *cells = &sl.store->cells[sl.cells];
 			const unsigned c = cy * sl.gw + cx;
 			count = cells[c + 1] - cells[c];
-			items = count > 0 ? &SpriteLightCellItems[cells[c]] : NULL;
+			items = count > 0 ? &sl.store->cellitems[cells[c]] : NULL;
 		}
 	}
-	const FSpriteLightEntry *first = sl.count > 0 ? &SpriteLightEntries[sl.start] : NULL;
+	const FSpriteLightEntry *first = sl.count > 0 ? &sl.store->entries[sl.start] : NULL;
 	for (unsigned i = 0; i < count; i++)
 	{
 		const FSpriteLightEntry *e = items != NULL ? first + items[i] : first + i;
@@ -344,6 +391,14 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 	return changed;
 }
 
+bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_t * subsec, int desaturation, float * out, line_t *line, int side)
+{
+	// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
+	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
+
+	return AddSpriteLights(GetSubsectorSpriteLights(subsec, gl_lights_size), self, x, y, z, desaturation, out, line, side);
+}
+
 
 
 //==========================================================================
@@ -351,6 +406,32 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 // Sets the light for a sprite - takes dynamic lights into account
 //
 //==========================================================================
+
+static int AddLightToColor(const float *result, PalEntry ThingColor, float &r, float &g, float &b)
+{
+	// Note: Due to subtractive lights the values can easily become negative so we have to clamp both
+	// at the low and top end of the range!
+	r = clamp<float>(result[0]+r, 0, 1.0f);
+	g = clamp<float>(result[1]+g, 0, 1.0f);
+	b = clamp<float>(result[2]+b, 0, 1.0f);
+
+	float dlightlevel = r*77 + g*143 + b*35;
+
+	r *= ThingColor.r/255.f;
+	g *= ThingColor.g/255.f;
+	b *= ThingColor.b/255.f;
+
+	if (dlightlevel == 0) return 0;
+
+	if (glset.lightmode&2 && dlightlevel<192.f) 
+	{
+		return xs_CRoundToInt(192.f - (192.f - dlightlevel) / 1.95f);
+	}
+	else
+	{
+		return xs_CRoundToInt(dlightlevel);
+	}
+}
 
 static int gl_SetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_t * subsec, 
                               int lightlevel, int rellight, FColormap * cm, float alpha, 
@@ -360,28 +441,7 @@ static int gl_SetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subs
 	float result[4]; // Korshun.
 
 	gl_GetLightColor(lightlevel, rellight, cm, &r, &g, &b, weapon);
-	const int desaturation = cm? cm->colormap : 0;
-	bool res;
-	if (self != NULL && self->SpriteLight.frame == gl_spritelightframe && self->SpriteLight.x == x && self->SpriteLight.y == y &&
-		self->SpriteLight.z == z && self->SpriteLight.desaturation == desaturation)
-	{
-		memcpy(result, self->SpriteLight.color, sizeof(self->SpriteLight.color));
-		res = self->SpriteLight.changed;
-	}
-	else
-	{
-		res = gl_GetSpriteLight(self, x, y, z, subsec, desaturation, result);
-		if (self != NULL)
-		{
-			self->SpriteLight.frame = gl_spritelightframe;
-			self->SpriteLight.x = x;
-			self->SpriteLight.y = y;
-			self->SpriteLight.z = z;
-			self->SpriteLight.desaturation = desaturation;
-			memcpy(self->SpriteLight.color, result, sizeof(self->SpriteLight.color));
-			self->SpriteLight.changed = res;
-		}
-	}
+	bool res = gl_GetSpriteLight(self, x, y, z, subsec, cm? cm->colormap : 0, result);
 	if (!res || glset.lightmode == 8)
 	{
 		r *= ThingColor.r/255.f;
@@ -397,31 +457,74 @@ static int gl_SetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subs
 	}
 	else
 	{
-		// Note: Due to subtractive lights the values can easily become negative so we have to clamp both
-		// at the low and top end of the range!
-		r = clamp<float>(result[0]+r, 0, 1.0f);
-		g = clamp<float>(result[1]+g, 0, 1.0f);
-		b = clamp<float>(result[2]+b, 0, 1.0f);
+		lightlevel = AddLightToColor(result, ThingColor, r, g, b);
+		gl_Batch.Color(r, g, b, alpha);
+		return lightlevel;
+	}
+}
 
-		float dlightlevel = r*77 + g*143 + b*35;
+struct FSpriteLightJob
+{
+	enum { PIECE = 8 };				// subsectors
+	TArray<const subsector_t *> subsecs;
+	float lights_size;
+};
 
+static void FindSpriteLightsJob(void *context, unsigned from, unsigned to)
+{
+	const FSpriteLightJob &job = *(const FSpriteLightJob *)context;
+	for (unsigned i = from; i < to; i++) FindSubsectorSpriteLights(job.subsecs[i], job.lights_size);
+}
+
+static void MakeSpriteLightsJob(void *context, unsigned from, unsigned to)
+{
+	const FSpriteLightJob &job = *(const FSpriteLightJob *)context;
+	// Nobody else has the same piece.
+	FSpriteLightStore &store = *SpriteLightStores[1 + from / FSpriteLightJob::PIECE];
+	for (unsigned i = from; i < to; i++) MakeSubsectorSpriteLights(job.subsecs[i], store);
+}
+
+// Makes the lists for all of these subsectors. There may be some more than once.
+void gl_PrepareSpriteLights(const TArray<subsector_t *> &subsecs)
+{
+	static FSpriteLightJob job;
+
+	// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
+	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
+
+	StartSpriteLights();
+	job.lights_size = gl_lights_size;
+	job.subsecs.Clear();
+	for (unsigned i = 0; i < subsecs.Size(); i++)
+	{
+		FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsecs[i] - subsectors];
+		if (sl.frame == gl_spritelightframe) continue;
+		sl.frame = gl_spritelightframe;
+		job.subsecs.Push(subsecs[i]);
+	}
+	const unsigned count = job.subsecs.Size();
+	if (count == 0) return;
+	while (SpriteLightStores.Size() < 1 + (count + FSpriteLightJob::PIECE - 1) / FSpriteLightJob::PIECE) SpriteLightStores.Push(new FSpriteLightStore);
+	gl_RunParallel(count, FSpriteLightJob::PIECE, FindSpriteLightsJob, &job);
+	gl_RunParallel(count, FSpriteLightJob::PIECE, MakeSpriteLightsJob, &job);
+}
+
+// The same without setting anything, and not for lightmode 8. Returns the light level.
+int gl_CalcSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, const subsector_t *subsec, int lightlevel, int rellight,
+					   const FColormap *cm, PalEntry ThingColor, float *rgb)
+{
+	float &r = rgb[0], &g = rgb[1], &b = rgb[2];
+	float result[3];
+
+	gl_GetLightColor(lightlevel, rellight, cm, &r, &g, &b, false);
+	if (!AddSpriteLights(SpriteLightSubsectors[subsec - subsectors], self, x, y, z, cm->colormap, result))
+	{
 		r *= ThingColor.r/255.f;
 		g *= ThingColor.g/255.f;
 		b *= ThingColor.b/255.f;
-
-		gl_Batch.Color(r, g, b, alpha);		
-
-		if (dlightlevel == 0) return 0;
-
-		if (glset.lightmode&2 && dlightlevel<192.f) 
-		{
-			return xs_CRoundToInt(192.f - (192.f - dlightlevel) / 1.95f);
-		}
-		else
-		{
-			return xs_CRoundToInt(dlightlevel);
-		}
+		return lightlevel;
 	}
+	return AddLightToColor(result, ThingColor, r, g, b);
 }
 
 int gl_SetSpriteLight(AActor * thing, int lightlevel, int rellight, FColormap * cm,

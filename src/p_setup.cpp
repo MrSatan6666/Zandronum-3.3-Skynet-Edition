@@ -148,6 +148,9 @@ line_t* 		lines;
 
 int 			numsides;
 side_t* 		sides;
+side_t			*r_ChangedSides[MAX_CHANGED_SIDES];
+unsigned int	r_NumChangedSides;
+unsigned int	r_NumAutomapResets;
 
 int				numzones;
 zone_t*			zones;
@@ -846,29 +849,40 @@ void P_FloodZone (sector_t *sec, int zonenum)
 	if (sec->ZoneNumber == zonenum)
 		return;
 
+	// This called itself for each neighbour, which used up the stack on maps
+	// with very many connected sectors.
+	TArray<sector_t *> tocheck;
+
 	sec->ZoneNumber = zonenum;
+	tocheck.Push(sec);
 
-	for (i = 0; i < sec->linecount; ++i)
+	while (tocheck.Pop(sec))
 	{
-		line_t *check = sec->lines[i];
-		sector_t *other;
-
-		if (check->sidedef[1] == NULL || (check->flags & ML_ZONEBOUNDARY))
-			continue;
-
-		if (check->frontsector == sec)
+		for (i = 0; i < sec->linecount; ++i)
 		{
-			assert(check->backsector != NULL);
-			other = check->backsector;
-		}
-		else
-		{
-			assert(check->frontsector != NULL);
-			other = check->frontsector;
-		}
+			line_t *check = sec->lines[i];
+			sector_t *other;
 
-		if (other->ZoneNumber != zonenum)
-			P_FloodZone (other, zonenum);
+			if (check->sidedef[1] == NULL || (check->flags & ML_ZONEBOUNDARY))
+				continue;
+
+			if (check->frontsector == sec)
+			{
+				assert(check->backsector != NULL);
+				other = check->backsector;
+			}
+			else
+			{
+				assert(check->frontsector != NULL);
+				other = check->frontsector;
+			}
+
+			if (other->ZoneNumber != zonenum)
+			{
+				other->ZoneNumber = zonenum;
+				tocheck.Push(other);
+			}
+		}
 	}
 }
 
@@ -3716,6 +3730,9 @@ extern polyblock_t **PolyBlockMap;
 void P_FreeLevelData ()
 {
 	R_ForgetPointInSubsector();
+	GameStartNodes.Free();
+	RenderStartNodes.Free();
+	P_FreeBlockLineBoxes();
 	Renderer->CleanLevelData();
 	FPolyObj::ClearAllSubsectorLinks(); // can't be done as part of the polyobj deletion process.
 	SN_StopAllSequences ();
@@ -4331,6 +4348,9 @@ void P_SetupLevel (char *lumpname, int position)
 	P_LoadBlockMap (map);
 	times[10].Unclock();
 
+	GameStartNodes.Init(numgamenodes > 0 ? gamenodes + numgamenodes - 1 : NULL);
+	RenderStartNodes.Init(numnodes > 0 && nodes != gamenodes ? nodes + numnodes - 1 : NULL);
+
 	times[11].Clock();
 	P_LoadReject (map, buildmap);
 	times[11].Unclock();
@@ -4477,6 +4497,7 @@ void P_SetupLevel (char *lumpname, int position)
 	times[16].Clock();
 	if (reloop) P_LoopSidedefs (false);
 	PO_Init ();	// Initialize the polyobjs
+	P_InitBlockLineBoxes ();
 	times[16].Unclock();
 
 	assert(sidetemp != NULL);

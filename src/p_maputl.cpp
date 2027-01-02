@@ -34,6 +34,7 @@
 #include "doomdef.h"
 #include "doomstat.h"
 #include "p_local.h"
+#include "prefetch.h"
 #include "m_alloc.h"
 #include "p_3dmidtex.h"
 
@@ -254,6 +255,8 @@ void P_LineOpening (FLineOpening &open, AActor *actor, const line_t *linedef,
 //
 //==========================================================================
 
+unsigned int P_ThingListChanges;
+
 void AActor::UnlinkFromWorld ()
 {
 	sector_list = NULL;
@@ -264,6 +267,7 @@ void AActor::UnlinkFromWorld ()
 
 		// killough 8/11/98: simpler scheme using pointers-to-pointers for prev
 		// pointers, allows head node pointers to be treated like everything else
+		P_ThingListChanges++;
 		AActor **prev = sprev;
 		AActor  *next = snext;
 
@@ -350,14 +354,16 @@ void AActor::LinkToWorld (bool buggy)
 	LinkToWorld (sec);
 }
 
-void AActor::LinkToWorld (sector_t *sec)
+void AActor::LinkToWorld (sector_t *sec, bool touchesNoLines)
 {
 	if (sec == NULL)
 	{
 		LinkToWorld ();
 		return;
 	}
+	const bool samesector = InOneSector && Sector == sec;
 	Sector = sec;
+	InOneSector = false;
 	subsector = R_PointInSubsector(x, y);	// this is from the rendering nodes, not the gameplay nodes!
 
 	if ( !(flags & MF_NOSECTOR) )
@@ -366,6 +372,7 @@ void AActor::LinkToWorld (sector_t *sec)
 		// killough 8/11/98: simpler scheme using pointer-to-pointer prev
 		// pointers, allows head nodes to be treated like everything else
 
+		P_ThingListChanges++;
 		AActor **link = &sec->thinglist;
 		AActor *next = *link;
 		if ((snext = next))
@@ -385,14 +392,21 @@ void AActor::LinkToWorld (sector_t *sec)
 		// When a node is deleted, its sector links (the links starting
 		// at sector_t->touching_thinglist) are broken. When a node is
 		// added, new sector links are created.
-		P_CreateSecNodeList (this, x, y);
+		// If it's in the same single sector as before, the list is already right.
+		if (touchesNoLines && samesector && sector_list != NULL)
+			InOneSector = true;
+		else
+		{
+			P_CreateSecNodeList (this, x, y);
+			InOneSector = sector_list != NULL && sector_list->m_sector == sec && sector_list->m_tnext == NULL;
+		}
 		touching_sectorlist = sector_list;	// Attach to thing
 		sector_list = NULL;		// clear for next time
     }
 
 	
 	// link into blockmap (inert things don't need to be in the blockmap)
-	if ( !(flags & MF_NOBLOCKMAP) )
+	if ( !(flags & MF_NOBLOCKMAP) && !IsUntouchable() )
 	{
 		int x1 = GetSafeBlockX(x - radius - bmaporgx);
 		int x2 = GetSafeBlockX(x + radius - bmaporgx);
@@ -619,6 +633,17 @@ void AActor::SetOrigin (fixed_t ix, fixed_t iy, fixed_t iz)
 	STFlags |= STFL_POSITIONCHANGED;
 }
 
+bool AActor::StaysInBlocks (fixed_t newx, fixed_t newy) const
+{
+	if (BlockNode == NULL || blockthings[BlockNode->BlockIndex].Things[BlockNode->Index].radius != radius)
+		return false;
+
+	return GetSafeBlockX (x - radius - bmaporgx) == GetSafeBlockX (newx - radius - bmaporgx) &&
+		GetSafeBlockX (x + radius - bmaporgx) == GetSafeBlockX (newx + radius - bmaporgx) &&
+		GetSafeBlockY (y - radius - bmaporgy) == GetSafeBlockY (newy - radius - bmaporgy) &&
+		GetSafeBlockY (y + radius - bmaporgy) == GetSafeBlockY (newy + radius - bmaporgy);
+}
+
 FBlockNode *FBlockNode::FreeBlocks = NULL;
 
 unsigned int FBlockNode::LinkCount = 0;
@@ -630,14 +655,15 @@ void FBlockThings::Add (FBlockNode *node)
 	{
 		Size = Size > 0 ? Size * 2 : 8;
 		Things = (FBlockThing *)M_Realloc (Things, Size * sizeof(FBlockThing));
-		Nodes = (FBlockNode **)M_Realloc (Nodes, Size * sizeof(FBlockNode *));
+		Nodes = (FBlockRef *)M_Realloc (Nodes, Size * sizeof(FBlockRef));
 	}
 	FBlockThing &th = Things[Count];
 	th.x = node->Me->x;
 	th.y = node->Me->y;
 	th.radius = node->Me->radius;
 	th.Span = node->Span;
-	Nodes[Count] = node;
+	Nodes[Count].Node = node;
+	Nodes[Count].Me = node->Me;
 	node->Index = Count++;
 	Changes++;
 }
@@ -645,10 +671,10 @@ void FBlockThings::Add (FBlockNode *node)
 void FBlockThings::Remove (FBlockNode *node)
 {
 	Things[node->Index].radius = GAP;
-	Nodes[node->Index] = NULL;
+	Nodes[node->Index].Node = NULL;
 	Gaps++;
 	Changes++;
-	while (Count > 0 && Nodes[Count - 1] == NULL)
+	while (Count > 0 && Nodes[Count - 1].Node == NULL)
 	{
 		Count--;
 		Gaps--;
@@ -661,12 +687,12 @@ void FBlockThings::CloseGaps ()
 	unsigned int n = 0;
 	for (unsigned int i = 0; i < Count; i++)
 	{
-		if (Nodes[i] == NULL) continue;
+		if (Nodes[i].Node == NULL) continue;
 		if (i != n)
 		{
 			Things[n] = Things[i];
 			Nodes[n] = Nodes[i];
-			Nodes[n]->Index = n;
+			Nodes[n].Node->Index = n;
 		}
 		n++;
 	}
@@ -724,9 +750,232 @@ void FBlockNode::Release ()
 //===========================================================================
 extern polyblock_t **PolyBlockMap;
 
+// For each block, the box around all of its lines. NULL while a level is set up.
+struct FBlockLineBox
+{
+	fixed_t Left, Right, Bottom, Top;
+};
+static FBlockLineBox *BlockLineBoxes;
+
+//===========================================================================
+//
+// For small squares of the map, how many squares away the nearest line is.
+// Nearly everything that moves or appears has to know if there's any line
+// next to it. In open areas that takes only one look at this. Not used for
+// levels with polyobjects, because they can move.
+//
+//===========================================================================
+
+static void P_InitLineDistances ()
+{
+	if (bmapwidth <= 0 || bmapheight <= 0) return;
+	bool canmove = false;
+	for (int i = 0; i < numlines; i++)
+	{
+		if (lines[i].sidedef[0] == NULL || (lines[i].sidedef[0]->Flags & WALLF_POLYOBJ)) canmove = true;
+	}
+
+	const int width = bmapwidth * FMapSquares::PERBLOCK, height = bmapheight * FMapSquares::PERBLOCK;
+	const double size = double(1 << FMapSquares::SHIFT);
+	const double margin = FRACUNIT;		// so that rounding doesn't matter
+	BYTE *dist = new BYTE[width * height];
+	memset (dist, canmove ? 0 : FMapSquares::MAXDIST, width * height);
+
+	for (int i = 0; i < numlines && !canmove; i++)
+	{
+		double x1 = double(lines[i].v1->x) - bmaporgx, y1 = double(lines[i].v1->y) - bmaporgy;
+		double x2 = double(lines[i].v2->x) - bmaporgx, y2 = double(lines[i].v2->y) - bmaporgy;
+		if (y1 > y2)
+		{
+			swapvalues (x1, x2);
+			swapvalues (y1, y2);
+		}
+		const int top = MIN (height - 1, (int)floor ((y2 + margin) / size));
+		for (int y = MAX (0, (int)floor ((y1 - margin) / size)); y <= top; y++)
+		{
+			// The part of the line in this row
+			double from = x1, to = x2;
+			if (y2 > y1)
+			{
+				from = x1 + (x2 - x1) * clamp ((y * size - margin - y1) / (y2 - y1), 0., 1.);
+				to = x1 + (x2 - x1) * clamp (((y + 1) * size + margin - y1) / (y2 - y1), 0., 1.);
+			}
+			const int left = MAX (0, (int)floor ((MIN (from, to) - margin) / size));
+			const int right = MIN (width - 1, (int)floor ((MAX (from, to) + margin) / size));
+			for (int x = left; x <= right; x++) dist[y * width + x] = 0;
+		}
+	}
+
+	// Everything outside counts as a line.
+	for (int x = 0; x < width; x++) dist[x] = dist[(height - 1) * width + x] = 0;
+	for (int y = 0; y < height; y++) dist[y * width] = dist[y * width + width - 1] = 0;
+
+	for (int y = 1; y < height - 1; y++)
+	{
+		for (int x = 1; x < width - 1; x++)
+		{
+			BYTE *d = &dist[y * width + x];
+			const int next = MIN (MIN (d[-1], d[-width]), MIN (d[-width - 1], d[-width + 1])) + 1;
+			if (*d > next) *d = next;
+		}
+	}
+	for (int y = height - 2; y > 0; y--)
+	{
+		for (int x = width - 2; x > 0; x--)
+		{
+			BYTE *d = &dist[y * width + x];
+			const int next = MIN (MIN (d[1], d[width]), MIN (d[width + 1], d[width - 1])) + 1;
+			if (*d > next) *d = next;
+		}
+	}
+	MapSquares.Init (dist, width, height);
+	delete[] dist;
+}
+
+// Must be called after the polyobjects were initialized.
+void P_InitBlockLineBoxes ()
+{
+	P_FreeBlockLineBoxes ();
+	P_InitLineDistances ();
+	BlockLineBoxes = new FBlockLineBox[bmapwidth * bmapheight];
+	for (int i = 0; i < bmapwidth * bmapheight; i++)
+	{
+		FBlockLineBox &box = BlockLineBoxes[i];
+
+		box.Left = box.Bottom = FIXED_MAX;
+		box.Right = box.Top = FIXED_MIN;
+		for (const int *list = blockmaplump + *(blockmap + i) + 1; *list != -1; list++)
+		{
+			const line_t *ld = &lines[*list];
+
+			if (ld->sidedef[0] == NULL || (ld->sidedef[0]->Flags & WALLF_POLYOBJ))
+			{ // This one can move.
+				box.Left = box.Bottom = FIXED_MIN;
+				box.Right = box.Top = FIXED_MAX;
+				break;
+			}
+			box.Left = MIN (box.Left, ld->bbox[BOXLEFT]);
+			box.Right = MAX (box.Right, ld->bbox[BOXRIGHT]);
+			box.Bottom = MIN (box.Bottom, ld->bbox[BOXBOTTOM]);
+			box.Top = MAX (box.Top, ld->bbox[BOXTOP]);
+		}
+	}
+}
+
+void P_FreeBlockLineBoxes ()
+{
+	delete[] BlockLineBoxes;
+	BlockLineBoxes = NULL;
+	MapSquares.Free ();
+}
+
+//===========================================================================
+//
+// P_NoLinesInBox
+//
+//===========================================================================
+
+bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top)
+{
+	if (BlockLineBoxes == NULL) return false;
+	if (P_IsFarFromLines (left + ((right - left) >> 1), bottom + ((top - bottom) >> 1), (MAX (right - left, top - bottom) >> 1) + 1)) return true;
+
+	const int x1 = GetSafeBlockX(left - bmaporgx), x2 = GetSafeBlockX(right - bmaporgx);
+	const int y1 = GetSafeBlockY(bottom - bmaporgy), y2 = GetSafeBlockY(top - bmaporgy);
+	if (x1 < 0 || y1 < 0 || x2 >= bmapwidth || y2 >= bmapheight) return false;
+	const FBoundingBox box(left, bottom, right, top);
+
+	for (int y = y1; y <= y2; y++)
+	{
+		for (int x = x1; x <= x2; x++)
+		{
+			const int offset = y*bmapwidth + x;
+			const FBlockLineBox &all = BlockLineBoxes[offset];
+
+			if (PolyBlockMap != NULL && PolyBlockMap[offset] != NULL) return false;
+			if (right <= all.Left || left >= all.Right || top <= all.Bottom || bottom >= all.Top) continue;
+
+			for (const int *list = blockmaplump + *(blockmap + offset) + 1; *list != -1; list++)
+			{
+				const line_t *ld = &lines[*list];
+				if (right > ld->bbox[BOXLEFT] && left < ld->bbox[BOXRIGHT] && top > ld->bbox[BOXBOTTOM] && bottom < ld->bbox[BOXTOP] &&
+					box.BoxOnLineSide(ld) == -1)
+					return false;
+			}
+		}
+	}
+	return true;
+}
+
+//===========================================================================
+//
+// P_ClipPathToLines
+//
+// Finds out which step is the first one that could touch any line.
+//
+//===========================================================================
+
+void P_ClipPathToLines (FStepPath &path)
+{
+	const double endx = path.x + path.free * path.dx, endy = path.y + path.free * path.dy;
+	const double radius = path.radius + FRACUNIT/16;	// for rounding errors
+	const double left = MIN(path.x, endx) - radius, right = MAX(path.x, endx) + radius;
+	const double bottom = MIN(path.y, endy) - radius, top = MAX(path.y, endy) + radius;
+
+	if (BlockLineBoxes == NULL || left <= FIXED_MIN || bottom <= FIXED_MIN || right >= FIXED_MAX || top >= FIXED_MAX)
+	{
+		path.free = 0;
+		return;
+	}
+	if (P_IsFarFromLines (fixed_t((left + right) * 0.5), fixed_t((bottom + top) * 0.5), fixed_t(MAX(right - left, top - bottom) * 0.5) + 2)) return;
+
+	const int x1 = GetSafeBlockX(fixed_t(left) - bmaporgx), x2 = GetSafeBlockX(fixed_t(right) - bmaporgx);
+	const int y1 = GetSafeBlockY(fixed_t(bottom) - bmaporgy), y2 = GetSafeBlockY(fixed_t(top) - bmaporgy);
+	if (x1 < 0 || y1 < 0 || x2 >= bmapwidth || y2 >= bmapheight)
+	{
+		path.free = 0;
+		return;
+	}
+
+	for (int y = y1; y <= y2; y++)
+	{
+		for (int x = x1; x <= x2; x++)
+		{
+			const int offset = y*bmapwidth + x;
+			const FBlockLineBox &all = BlockLineBoxes[offset];
+
+			if (PolyBlockMap != NULL && PolyBlockMap[offset] != NULL)
+			{
+				path.free = 0;
+				return;
+			}
+			if (right <= all.Left || left >= all.Right || top <= all.Bottom || bottom >= all.Top) continue;
+
+			for (const int *list = blockmaplump + *(blockmap + offset) + 1; *list != -1; list++)
+			{
+				const line_t *ld = &lines[*list];
+				if (right <= ld->bbox[BOXLEFT] || left >= ld->bbox[BOXRIGHT] || top <= ld->bbox[BOXBOTTOM] || bottom >= ld->bbox[BOXTOP])
+					continue;
+
+				double from = 0, to = path.free;
+				if (!FStepPath::Clip (path.x, path.dx, double(ld->bbox[BOXLEFT]) - radius, double(ld->bbox[BOXRIGHT]) + radius, from, to) ||
+					!FStepPath::Clip (path.y, path.dy, double(ld->bbox[BOXBOTTOM]) - radius, double(ld->bbox[BOXTOP]) + radius, from, to))
+					continue;
+				// How far it is from the line, times the line's length
+				const double ldx = ld->dx, ldy = ld->dy, size = radius * (fabs (ldx) + fabs (ldy));
+				if (!FStepPath::Clip ((path.x - ld->v1->x) * ldy - (path.y - ld->v1->y) * ldx, path.dx * ldy - path.dy * ldx, -size, size, from, to))
+					continue;
+				path.free = from;
+				if (from <= 0) return;
+			}
+		}
+	}
+}
+
 FBlockLinesIterator::FBlockLinesIterator(int _minx, int _miny, int _maxx, int _maxy, bool keepvalidcount)
 {
 	if (!keepvalidcount) validcount++;
+	NearOnly = false;
 	minx = _minx;
 	maxx = _maxx;
 	miny = _miny;
@@ -734,7 +983,8 @@ FBlockLinesIterator::FBlockLinesIterator(int _minx, int _miny, int _maxx, int _m
 	Reset();
 }
 
-FBlockLinesIterator::FBlockLinesIterator(const FBoundingBox &box)
+FBlockLinesIterator::FBlockLinesIterator(const FBoundingBox &box, bool nearonly)
+	: NearOnly(nearonly && BlockLineBoxes != NULL), NearBox(box)
 {
 	validcount++;
 	maxy = GetSafeBlockY(box.Top() - bmaporgy);
@@ -764,7 +1014,18 @@ void FBlockLinesIterator::StartBlock(int x, int y)
 		// There is an extra entry at the beginning of every block.
 		// Apparently, id had originally intended for it to be used
 		// to keep track of things, but the final code does not do that.
-		list = blockmaplump + *(blockmap + offset) + 1;
+		if (NearOnly &&
+			(NearBox.Right() <= BlockLineBoxes[offset].Left ||
+			NearBox.Left() >= BlockLineBoxes[offset].Right ||
+			NearBox.Top() <= BlockLineBoxes[offset].Bottom ||
+			NearBox.Bottom() >= BlockLineBoxes[offset].Top))
+		{
+			list = NULL;
+		}
+		else
+		{
+			list = blockmaplump + *(blockmap + offset) + 1;
+		}
 	}
 	else
 	{
@@ -852,6 +1113,7 @@ line_t *FBlockLinesIterator::Next()
 FBlockThingsIterator::FBlockThingsIterator()
 {
 	Boxed = false;
+	Returned = NULL;
 	NearActor = NULL;
 	minx = maxx = 0;
 	miny = maxy = 0;
@@ -918,6 +1180,7 @@ void FBlockThingsIterator::StartBlock(int x, int y)
 	curx = x; 
 	cury = y; 
 	Things = NULL;
+	Returned = NULL;
 	if (x >= 0 && y >= 0 && x < bmapwidth && y <bmapheight)
 	{
 		block = blocklinks[y*bmapwidth + x];
@@ -985,6 +1248,7 @@ bool FBlockThingsIterator::WasSeen (AActor *actor) const
 
 void FBlockThingsIterator::NoteUnlink (AActor *actor)
 {
+	UpdateBlock();
 	if (Strayed) return;
 	for (FBlockNode *node = actor->BlockNode; node != NULL; node = node->NextBlock)
 	{
@@ -1058,6 +1322,25 @@ void FBlockThingsIterator::CollectSeen ()
 	Things = NULL;
 }
 
+#ifdef HAVE_SSE2_INTRINSICS
+// Does for four actors what NextInBox does for one: checks if they're near.
+static inline bool AnyNear (const FBlockThing *things, __m128i nearx, __m128i neary, __m128i nearradius)
+{
+	const __m128i a = _mm_loadu_si128((const __m128i *)&things[0]);
+	const __m128i b = _mm_loadu_si128((const __m128i *)&things[1]);
+	const __m128i c = _mm_loadu_si128((const __m128i *)&things[2]);
+	const __m128i d = _mm_loadu_si128((const __m128i *)&things[3]);
+	const __m128i ab = _mm_unpacklo_epi32(a, b), cd = _mm_unpacklo_epi32(c, d);
+	const __m128i dist = _mm_add_epi32(_mm_unpacklo_epi64(_mm_unpackhi_epi32(a, b), _mm_unpackhi_epi32(c, d)), nearradius);
+	const __m128i dx = _mm_sub_epi32(_mm_unpacklo_epi64(ab, cd), nearx);
+	const __m128i dy = _mm_sub_epi32(_mm_unpackhi_epi64(ab, cd), neary);
+	const __m128i sx = _mm_srai_epi32(dx, 31), sy = _mm_srai_epi32(dy, 31);
+	const __m128i nearby = _mm_and_si128(_mm_cmpgt_epi32(dist, _mm_sub_epi32(_mm_xor_si128(dx, sx), sx)),
+		_mm_cmpgt_epi32(dist, _mm_sub_epi32(_mm_xor_si128(dy, sy), sy)));
+	return _mm_movemask_epi8(nearby) != 0;
+}
+#endif
+
 AActor *FBlockThingsIterator::NextInBox ()
 {
 	for (;;)
@@ -1070,8 +1353,20 @@ AActor *FBlockThingsIterator::NextInBox ()
 			const unsigned int skip = (curx > minx ? FBlockNode::NOTLEFT : 0) | (cury > miny ? FBlockNode::NOTBOTTOM : 0);
 			unsigned int pos = Pos;
 
+#ifdef HAVE_SSE2_INTRINSICS
+			const __m128i nearx = _mm_set1_epi32(NearX), neary = _mm_set1_epi32(NearY);
+			const __m128i nearradius = _mm_set1_epi32(NearActor != NULL ? NearActor->radius : 0);
+#endif
 			while (pos > 0)
 			{
+#ifdef HAVE_SSE2_INTRINSICS
+				// Skip four at a time as long as none of them is near.
+				if (NearActor != NULL && !relinked)
+				{
+					while (pos >= 4 && !AnyNear(things + pos - 4, nearx, neary, nearradius)) pos -= 4;
+					if (pos == 0) break;
+				}
+#endif
 				const FBlockThing &th = things[--pos];
 				if (NearActor != NULL)
 				{
@@ -1081,13 +1376,13 @@ AActor *FBlockThingsIterator::NextInBox ()
 						// If it was linked while the iterator was in use, it still counts as seen.
 						if (relinked && (th.Span & FBlockNode::SPANS))
 						{
-							FBlockNode *node = Things->Nodes[pos];
+							FBlockNode *node = Things->Nodes[pos].Node;
 							if (node != NULL && (int)(node->LinkTime - StartLinkCount) > 0 && !WasSeen (node->Me)) Seen.Push (node->Me);
 						}
 						continue;
 					}
 				}
-				FBlockNode *node = Things->Nodes[pos];
+				FBlockNode *node = Things->Nodes[pos].Node;
 				if (node == NULL)
 				{
 					continue;
@@ -1107,8 +1402,8 @@ AActor *FBlockThingsIterator::NextInBox ()
 					}
 				}
 				Pos = pos;
-				block = node->NextActor;
-				return node->Me;
+				Returned = node;
+				return Things->Nodes[pos].Me;
 			}
 			Pos = 0;
 		}
@@ -1116,6 +1411,7 @@ AActor *FBlockThingsIterator::NextInBox ()
 		{
 			// Something was linked into or out of this block since the last
 			// call: go on through the list from where we were.
+			UpdateBlock();
 			Things = NULL;
 			while (block != NULL)
 			{
@@ -1467,19 +1763,27 @@ void FPathTraverse::AddThingIntercepts (int bx, int by, FBlockThingsIterator &it
 
 intercept_t *FPathTraverse::Next()
 {
-	intercept_t *in = NULL;
+	intercept_t *in;
+	fixed_t dist;
 
-	fixed_t dist = FIXED_MAX;
-	for (unsigned scanpos = intercept_index; scanpos < intercepts.Size (); scanpos++)
+	for (;;)
 	{
-		intercept_t *scan = &intercepts[scanpos];
-		if (scan->frac < dist && !scan->done)
+		in = NULL;
+		dist = FIXED_MAX;
+		for (unsigned scanpos = intercept_index; scanpos < intercepts.Size (); scanpos++)
 		{
-			dist = scan->frac;
-			in = scan;
+			intercept_t *scan = &intercepts[scanpos];
+			if (scan->frac < dist && !scan->done)
+			{
+				dist = scan->frac;
+				in = scan;
+			}
 		}
+		// Could there be anything closer in the blocks that weren't looked at yet?
+		if (!walking || (in != NULL && dist <= safefrac)) break;
+		do WalkBlock(); while (walking && (in == NULL ? safefrac < 0 : safefrac < dist));
 	}
-	
+
 	if (dist > maxfrac || in == NULL) return NULL;	// checked everything in range			
 	in->done = true;
 	return in;
@@ -1493,27 +1797,14 @@ intercept_t *FPathTraverse::Next()
 //===========================================================================
 
 FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, int flags)
+	: flags(flags)
 {
 	fixed_t 	xt1, xt2;
 	fixed_t 	yt1, yt2;
 	long long	_x1, _x2, _y1, _y2;
 	
-	fixed_t 	xstep;
-	fixed_t 	ystep;
-	
 	fixed_t 	partialx, partialy;
-	
-	fixed_t 	xintercept;
-	fixed_t 	yintercept;
-	
-	int 		mapx;
-	int 		mapy;
-	
-	int 		mapxstep;
-	int 		mapystep;
 
-	int 		count;
-				
 	validcount++;
 	intercept_index = intercepts.Size();
 		
@@ -1630,11 +1921,28 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 	mapx = xt1;
 	mapy = yt1;
 
-	bool compatible = (flags & PT_COMPATIBLE) && (i_compatflags & COMPATF_HITSCAN);
-		
-	// we want to use one list of checked actors for the entire operation
-	FBlockThingsIterator btit;
-	for (count = 0 ; count < 100 ; count++)
+	compatible = (flags & PT_COMPATIBLE) && (i_compatflags & COMPATF_HITSCAN);
+	lastx = xt2;
+	lasty = yt2;
+	count = 0;
+	safefrac = -1;
+	walking = true;
+	maxfrac = FRACUNIT;
+
+	if (!(flags & PT_LAZY)) Finish();
+}
+
+//===========================================================================
+//
+// FPathTraverse :: WalkBlock
+//
+// Adds what's in the current block, and goes on to the next one.
+//
+//===========================================================================
+
+void FPathTraverse::WalkBlock()
+{
+	// we want to use one list of checked actors for the entire operation (btit)
 	{
 		if (flags & PT_ADDLINES)
 		{
@@ -1646,9 +1954,10 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 			AddThingIntercepts(mapx, mapy, btit, compatible);
 		}
 				
-		if (mapx == xt2 && mapy == yt2)
+		if (mapx == lastx && mapy == lasty)
 		{
-			break;
+			walking = false;
+			return;
 		}
 
 		// [RH] Handle corner cases properly instead of pretending they don't exist.
@@ -1698,7 +2007,24 @@ FPathTraverse::FPathTraverse (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, in
 			break;
 		}
 	}
-	maxfrac = FRACUNIT;
+	if (++count >= 100)
+	{
+		walking = false;
+	}
+	else if (flags & PT_LAZY)
+	{
+		// How far is it at least to the next block? Leave some room for rounding errors.
+		const double size = MAPBLOCKSIZE, room = 8 * FRACUNIT;
+		double x = 0, y = 0;
+		if (mapxstep > 0) x = double(mapx) * size + bmaporgx - trace.x;
+		else if (mapxstep < 0) x = trace.x - (double(mapx + 1) * size + bmaporgx);
+		if (mapystep > 0) y = double(mapy) * size + bmaporgy - trace.y;
+		else if (mapystep < 0) y = trace.y - (double(mapy + 1) * size + bmaporgy);
+		x = mapxstep != 0 && x > room ? (x - room) / fabs (double(trace.dx)) : 0;
+		y = mapystep != 0 && y > room ? (y - room) / fabs (double(trace.dy)) : 0;
+		const double frac = MAX (x, y) * FRACUNIT - 2;
+		if (frac > safefrac) safefrac = frac >= FRACUNIT ? FRACUNIT : fixed_t(frac);
+	}
 }
 
 FPathTraverse::~FPathTraverse()

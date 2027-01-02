@@ -655,12 +655,18 @@ struct FBlockThing
 	unsigned int Span;				// see FBlockNode
 };
 
+struct FBlockRef
+{
+	FBlockNode *Node;				// NULL for gaps
+	AActor *Me;						// the node's, so that the node isn't needed to get there
+};
+
 struct FBlockThings
 {
 	enum { GAP = -0x40000000 };		// a radius that nothing is near to
 
 	FBlockThing *Things;
-	FBlockNode **Nodes;				// NULL for gaps
+	FBlockRef *Nodes;
 	unsigned int Count, Size, Gaps;
 	unsigned int Changes;			// counts up when something is added or removed
 
@@ -673,6 +679,32 @@ extern FBlockThings *blockthings;	// for each block, like blocklinks
 
 class FDecalBase;
 class AInventory;
+
+// User variables that were set by the map. Hardly any actor has them, so the
+// map is only created for those that do.
+class FSavedUserVars
+{
+	typedef TMap<PSymbolVariable *, int> FVars;
+	FVars *Vars;
+
+public:
+	FSavedUserVars () : Vars(NULL) {}
+	FSavedUserVars (const FSavedUserVars &other) : Vars(other.Vars != NULL ? new FVars (*other.Vars) : NULL) {}
+	~FSavedUserVars () { delete Vars; }
+	FSavedUserVars &operator= (const FSavedUserVars &other)
+	{
+		FVars *vars = other.Vars != NULL ? new FVars (*other.Vars) : NULL;
+		delete Vars;
+		Vars = vars;
+		return *this;
+	}
+	void Insert (PSymbolVariable *var, int value)
+	{
+		if (Vars == NULL) Vars = new FVars;
+		Vars->Insert (var, value);
+	}
+	int *CheckKey (PSymbolVariable *var) { return Vars != NULL ? Vars->CheckKey (var) : NULL; }
+};
 
 inline AActor *GetDefaultByName (const char *name)
 {
@@ -835,6 +867,8 @@ public:
 	// Returns -1 for normal behavior, 0 to return false, and 1 to return true.
 	// I'm not sure I like it this way, but it will do for now.
 	virtual int SpecialMissileHit (AActor *victim);
+	// True for classes that have their own SpecialMissileHit
+	virtual bool HasSpecialMissileHit () const { return false; }
 
 	// Returns true if it's okay to switch target to "other" after being attacked by it.
 	virtual bool OkayToSwitchTarget (AActor *other);
@@ -1004,39 +1038,16 @@ public:
 // info for drawing
 // NOTE: The first member variable *must* be x.
 	fixed_t	 		x,y,z;
-	AActor			*snext, **sprev;	// links in sector (if needed)
-	angle_t			angle;
-	int				sprite;				// used to find patch_t and flip value
-	BYTE			frame;				// sprite frame to draw
-	fixed_t			scaleX, scaleY;		// Scaling values; FRACUNIT is normal size
-	FRenderStyle	RenderStyle;		// Style to draw this actor with
-	DWORD			renderflags;		// Different rendering flags
-	FTextureID		picnum;				// Draw this instead of sprite if valid
-	DWORD			effects;			// [RH] see p_effect.h
-	unsigned		EffectSlot;			// place in the list of actors that may have effects + 1 (see P_TrackEffects)
-	fixed_t			alpha;
-	DWORD			fillcolor;			// Color to draw when STYLE_Shaded
 
-// interaction info
-	fixed_t			pitch;
-	angle_t			roll;	// This was fixed_t before, which is probably wrong
-	FBlockNode		*BlockNode;			// links in blocks (if needed)
-	struct sector_t	*Sector;
-	subsector_t *		subsector;
-	fixed_t			floorz, ceilingz;	// closest together of contacted secs
-	fixed_t			dropoffz;		// killough 11/98: the lowest floor over all contacted Sectors.
-
-	struct sector_t	*floorsector;
-	FTextureID		floorpic;			// contacted sec floorpic
-	struct sector_t	*ceilingsector;
-	FTextureID		ceilingpic;			// contacted sec ceilingpic
-	fixed_t			radius, height;		// for movement checking
-	fixed_t			projectilepassheight;	// height for clipping projectile movement against this actor
+// These are the fields that TickQuickly reads. They're kept together, because with
+// thousands of actors most of the time is spent on waiting for their memory.
+// What follows is sorted by how often it is used, too: what moving, thinking and
+// drawing need comes first (see THINKER_PREFETCH), what few actors use comes last.
 	fixed_t			velx, vely, velz;	// velocity
+	angle_t			angle;
+	fixed_t			floorz, ceilingz;	// closest together of contacted secs
+	fixed_t			radius, height;		// for movement checking
 	SDWORD			tics;				// state tic counter
-	FState			*state;
-	SDWORD			Damage;			// For missiles and monster railgun
-	int				projectileKickback;
 	DWORD			flags;
 	DWORD			flags2;			// Heretic flags
 	DWORD			flags3;			// [RH] Hexen/Heretic actor-dependant behavior made flaggable
@@ -1044,6 +1055,65 @@ public:
 	DWORD			flags5;			// OMG! We need another one.
 	DWORD			flags6;			// Shit! Where did all the flags go?
 	DWORD			flags7;			// 
+	DWORD			effects;			// [RH] see p_effect.h
+	int				waterlevel;		// 0=none, 1=feet, 2=waist, 3=eyes
+	int PoisonDurationReceived; // Duration left for receiving poison damage.
+	// [RH] Used to interpolate the view to get >35 FPS
+	fixed_t PrevX, PrevY, PrevZ;
+	angle_t PrevAngle;
+	FState			*state;
+	player_t		*player;		// only valid if type of APlayerPawn
+	struct sector_t	*Sector;
+	struct sector_t	*floorsector;
+	AActor			*BlockingMobj;	// Actor that blocked the last move
+	TObjPtr<AInventory>	Inventory;		// [RH] This actor's inventory
+
+	// The first item when none of them had an effect (see AInventory::HasEffect), or NULL. As long
+	// as that's still the first one, there's no need to look at them. Never use what it points to.
+	const AInventory	*QuietInventory;
+	bool InventoryIsQuiet () { return *(&Inventory) == QuietInventory || CheckQuietInventory (); }
+	bool CheckQuietInventory ();
+	BYTE			boomwaterlevel;	// splash information for non-swimmable water sectors
+	BYTE smokecounter;
+	BYTE FloatBobPhase;
+	BYTE FriendPlayer;				// [RH] Player # + 1 this friendly monster works for (so 0 is no player, 1 is player 0, etc)
+	WORD			BounceFlags;	// which bouncing type?
+	bool			InOneSector;	// touching_sectorlist has nothing but Sector, so there's no need to look at it (see LinkToWorld)
+	bool			CountedEffect;	// see P_TooManyEffects
+
+	AActor			*snext, **sprev;	// links in sector (if needed)
+	int				sprite;				// used to find patch_t and flip value
+	BYTE			frame;				// sprite frame to draw
+	fixed_t			scaleX, scaleY;		// Scaling values; FRACUNIT is normal size
+	FRenderStyle	RenderStyle;		// Style to draw this actor with
+	DWORD			renderflags;		// Different rendering flags
+	FTextureID		picnum;				// Draw this instead of sprite if valid
+	unsigned		EffectSlot;			// place in the list of actors that may have effects + 1 (see P_TrackEffects)
+	fixed_t			alpha;
+	fixed_t			floorclip;		// value to use for floor clipping
+	DWORD			fillcolor;			// Color to draw when STYLE_Shaded
+	DWORD Translation;
+
+// interaction info
+	fixed_t			pitch;
+	angle_t			roll;	// This was fixed_t before, which is probably wrong
+	FBlockNode		*BlockNode;			// links in blocks (if needed)
+	struct msecnode_t	*touching_sectorlist;	// phares 3/14/98: a linked list of sectors where this object appears
+	line_t			*BlockingLine;	// Line that blocked the last move
+	subsector_t *		subsector;
+	FState *SpawnState;
+	fixed_t			dropoffz;		// killough 11/98: the lowest floor over all contacted Sectors.
+
+	FTextureID		floorpic;			// contacted sec floorpic
+	struct sector_t	*ceilingsector;
+	FTextureID		ceilingpic;			// contacted sec ceilingpic
+	fixed_t			projectilepassheight;	// height for clipping projectile movement against this actor
+	fixed_t			gravity;		// [GRB] Gravity factor
+	fixed_t Speed;
+	fixed_t FloatSpeed;
+	fixed_t MaxDropOffHeight, MaxStepHeight;
+	SDWORD			Damage;			// For missiles and monster railgun
+	int				projectileKickback;
 
 	// [BB] If 0, everybody can see the actor, if > 0, only members of team (VisibleToTeam-1) can see it.
 	DWORD			VisibleToTeam;
@@ -1072,35 +1142,23 @@ public:
 									// player to freeze a bit after teleporting
 	SDWORD			threshold;		// if > 0, the target will be chased
 									// no matter what (even if shot)
-	player_t		*player;		// only valid if type of APlayerPawn
-	TObjPtr<AActor>	LastLookActor;	// Actor last looked for (if TIDtoHate != 0)
-	fixed_t			SpawnPoint[3]; 	// For nightmare respawn
-	WORD			SpawnAngle;
-	int				StartHealth;
+	TArray<TObjPtr<AActor> >		dynamiclights;	// GZDoom
+	void *				lightassociations;	// GZDoom
 	BYTE			WeaveIndexXY;	// Separated from special2 because it's used by globally accessible functions.
 	BYTE			WeaveIndexZ;
-	int				skillrespawncount;
 	int				TIDtoHate;			// TID of things to hate (0 if none)
 	FNameNoInit		Species;		// For monster families
 	TObjPtr<AActor>	tracer;			// Thing being chased/attacked for tracers
 	TObjPtr<AActor>	master;			// Thing which spawned this one (prevents mutual attacks)
-	fixed_t			floorclip;		// value to use for floor clipping
 	int				tid;			// thing identifier
 	int				special;		// special
-	BYTE			SavedSpecial;	// [BC] Saved actor special for when a map gets reset.
 	int				args[5];		// special arguments
-	int				SavedArgs[5];	// [Dusk] More map reset stuff
-	int				SavedTID;		// [Dusk]
-
-	int		accuracy, stamina;		// [RH] Strife stats -- [XA] moved here for DECORATE/ACS access.
 
 	AActor			*inext, **iprev;// Links to other mobjs in same bucket
+	AActor			*tidnext, **tidprev;// The same for TIDIndex
 	TObjPtr<AActor> goal;			// Monster's goal if not chasing anything
-	int				waterlevel;		// 0=none, 1=feet, 2=waist, 3=eyes
-	BYTE			boomwaterlevel;	// splash information for non-swimmable water sectors
 	BYTE			MinMissileChance;// [RH] If a random # is > than this, then missile attack.
 	SBYTE			LastLookPlayerNumber;// Player number last looked for (if TIDtoHate == 0)
-	WORD			BounceFlags;	// which bouncing type?
 	DWORD			SpawnFlags;		// Increased to DWORD because of Doom 64
 	fixed_t			meleerange;		// specifies how far a melee attack reaches.
 	fixed_t			meleethreshold;	// Distance below which a monster doesn't try to shoot missiles anynore
@@ -1110,7 +1168,6 @@ public:
 	fixed_t			bouncefactor;	// Strife's grenades use 50%, Hexen's Flechettes 70.
 	fixed_t			wallbouncefactor;	// The bounce factor for walls can be different.
 	int				bouncecount;	// Strife's grenades only bounce twice before exploding
-	fixed_t			gravity;		// [GRB] Gravity factor
 	int 			FastChaseStrafeCount;
 	fixed_t			pushfactor;
 	int				lastpush;
@@ -1120,8 +1177,16 @@ public:
 	FString *		Tag;			// Strife's tag name.
 	int				DesignatedTeam;	// Allow for friendly fire cacluations to be done on non-players.
 
-	AActor			*BlockingMobj;	// Actor that blocked the last move
-	line_t			*BlockingLine;	// Line that blocked the last move
+	TObjPtr<AActor>	LastLookActor;	// Actor last looked for (if TIDtoHate != 0)
+	fixed_t			SpawnPoint[3]; 	// For nightmare respawn
+	WORD			SpawnAngle;
+	int				StartHealth;
+	int				skillrespawncount;
+	BYTE			SavedSpecial;	// [BC] Saved actor special for when a map gets reset.
+	int				SavedArgs[5];	// [Dusk] More map reset stuff
+	int				SavedTID;		// [Dusk]
+
+	int		accuracy, stamina;		// [RH] Strife stats -- [XA] moved here for DECORATE/ACS access.
 
 	int PoisonDamage; // Damage received per tic from poison.
 	FNameNoInit PoisonDamageType; // Damage type dealt by poison.
@@ -1130,23 +1195,14 @@ public:
 
 	int PoisonDamageReceived; // Damage received per tic from poison.
 	FNameNoInit PoisonDamageTypeReceived; // Damage type received by poison.
-	int PoisonDurationReceived; // Duration left for receiving poison damage.
 	int PoisonPeriodReceived; // How often poison damage is applied. (Every X tics.)
 	TObjPtr<AActor> Poisoner; // Last source of received poison damage.
 
-	// a linked list of sectors where this object appears
-	struct msecnode_t	*touching_sectorlist;				// phares 3/14/98
-
-	TObjPtr<AInventory>	Inventory;		// [RH] This actor's inventory
 	DWORD			InventoryID;	// A unique ID to keep track of inventory items
 
 	//Added by MC:
 	SDWORD id;						// Player ID (for items, # in list.)
 
-	BYTE smokecounter;
-	BYTE FloatBobPhase;
-	BYTE FriendPlayer;				// [RH] Player # + 1 this friendly monster works for (so 0 is no player, 1 is player 0, etc)
-	DWORD Translation;
 
 	// [RH] Stuff that used to be part of an Actor Info
 	FSoundIDNoInit SeeSound;
@@ -1159,9 +1215,6 @@ public:
 	FSoundIDNoInit WallBounceSound;
 	FSoundIDNoInit CrushPainSound;
 
-	fixed_t Speed;
-	fixed_t FloatSpeed;
-	fixed_t MaxDropOffHeight, MaxStepHeight;
 	SDWORD Mass;
 	SWORD PainChance;
 	int PainThreshold;
@@ -1172,7 +1225,6 @@ public:
 	FNameNoInit PainType;
 	FNameNoInit DeathType;
 
-	FState *SpawnState;
 	FState *SeeState;
 	FState *MeleeState;
 	FState *MissileState;
@@ -1208,10 +1260,6 @@ public:
 
 	// [BC] End of ST stuff.
 
-	// [RH] Used to interpolate the view to get >35 FPS
-	fixed_t PrevX, PrevY, PrevZ;
-	angle_t PrevAngle;
-
 	// [BB] Last tic in which the server sent a xyz-position / movedir update about this actor to the clients.
 	int	lastNetXUpdateTic, lastNetYUpdateTic, lastNetZUpdateTic, lastNetVelXUpdateTic, lastNetVelYUpdateTic, lastNetVelZUpdateTic, lastNetMovedirUpdateTic;
 
@@ -1224,8 +1272,15 @@ public:
 	// [BB] Last movedir that was sent to the client.
 	BYTE lastMovedir;
 
+	// Server: the clients that still have to be told about a movement, and what
+	// has to be sent (CM_* flags). See SERVERCOMMANDS_SendDelayedMoves.
+	QWORD DelayedMoveClients;
+	DWORD DelayedMoveBits;
+	DWORD DelayedMoveStale;			// CM_X, CM_Y, CM_Z: the clients don't have the right lastX/Y/Z
+	bool DelayedMoveExact;
+
 	// [BOF] Save more MapThing values for map resets.
-	TMap<PSymbolVariable *, int> savedUserVars;
+	FSavedUserVars savedUserVars;
 
 	fixed_t				SavedPitch, SavedRoll;
 
@@ -1240,16 +1295,6 @@ public:
 	FStrifeDialogueNode *SavedConversation;
 	BYTE				SavedFloatBobPhase;
 
-	// The dynamic light on the actor's sprite (see gl_GetSpriteLight)
-	struct
-	{
-		unsigned frame;
-		fixed_t x, y, z;
-		int desaturation;
-		float color[3];
-		bool changed;
-	} SpriteLight;
-
 	// ThingIDs
 	static void ClearTIDHashes ();
 	void AddToHash ();
@@ -1258,16 +1303,27 @@ public:
 private:
 	static AActor *TIDHash[128];
 	static inline int TIDHASH (int key) { return key & 127; }
+	// The same with many more buckets, for maps with thousands of TIDs. Both have those with
+	// the same TID in the same order. The old one is still needed for iterators, if the TID of
+	// the actor they are at gets changed.
+	enum { TIDINDEXSIZE = 8192 };
+	static AActor *TIDIndex[TIDINDEXSIZE];
+	static inline int TIDINDEXHASH (int key) { return key & (TIDINDEXSIZE - 1); }
 	static FSharedStringArena mStringPropertyData;
 
 	friend class FActorIterator;
 	friend bool P_IsTIDUsed(int tid);
 
 	sector_t *LinkToWorldForMapThing ();
+	bool TickQuickly ();
+	bool FlyQuickly ();
+	bool GlideQuickly ();
+	void TickState ();
 
 public:
 	void LinkToWorld (bool buggy=false);
-	void LinkToWorld (sector_t *sector);
+	// touchesNoLines: nothing but the sector itself is touched at the new position
+	void LinkToWorld (sector_t *sector, bool touchesNoLines=false);
 
 	// Must be called after changing x, y or radius of an actor that's linked
 	// into the world without unlinking and linking it again: collision
@@ -1282,6 +1338,18 @@ public:
 			th.radius = radius;
 		}
 	}
+	// Casings and the like, which no server has: nothing can hit them, and they go through all actors.
+	// They would only be in the way when something looks for actors in the blocks, so they aren't linked there.
+	bool IsUntouchable () const
+	{
+		return (NetworkFlags & NETFL_CLIENTSIDEONLY) && (flags2 & MF2_THRUACTORS) &&
+			!(flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE | MF_CORPSE)) && !(flags2 & MF2_WINDTHRUST) &&
+			!(flags3 & MF3_ISMONSTER) && !(flags6 & (MF6_TOUCHY | MF6_VULNERABLE)) && special == 0 && player == NULL;
+	}
+	// Must be called when it isn't untouchable anymore
+	void LinkTouchable () { if (Sector != NULL && !IsUntouchable ()) { UnlinkFromWorld (); LinkToWorld (); } }
+	// If it would still be in the same blocks there
+	bool StaysInBlocks (fixed_t newx, fixed_t newy) const;
 	void UnlinkFromWorld ();
 	void AdjustFloorClip ();
 	void SetOrigin (fixed_t x, fixed_t y, fixed_t z);
@@ -1328,8 +1396,6 @@ public:
 	bool HasSpecialDeathStates () const;
 
 	// begin of GZDoom specific additions
-	TArray<TObjPtr<AActor> >		dynamiclights;
-	void *				lightassociations;
 	bool				hasmodel;
 	// end of GZDoom specific additions
 
@@ -1349,13 +1415,20 @@ public:
 	{
 		if (id == 0)
 			return NULL;
-		if (!base)
-			base = AActor::TIDHash[id & 127];
+		if (!base || (base->tid == id && base->iprev))
+		{
+			base = base ? base->tidnext : AActor::TIDIndex[AActor::TIDINDEXHASH(id)];
+
+			while (base && base->tid != id)
+				base = base->tidnext;
+		}
 		else
+		{ // Its TID was changed or it was removed.
 			base = base->inext;
 
-		while (base && base->tid != id)
-			base = base->inext;
+			while (base && base->tid != id)
+				base = base->inext;
+		}
 
 		return base;
 	}

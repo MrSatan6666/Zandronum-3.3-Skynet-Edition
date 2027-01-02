@@ -65,6 +65,7 @@ struct GLDrawItem
 	GLDrawItemType rendertype;
 	int index;
 
+	GLDrawItem() {}
 	GLDrawItem(GLDrawItemType _rendertype,int _index) : rendertype(_rendertype),index(_index) {}
 };
 
@@ -91,6 +92,13 @@ struct SortNode
 //
 //==========================================================================
 
+// Calls func(context, from, to) for all numbers below count, in pieces of up to 'piece', on
+// several threads, one of them this one. It must not use OpenGL and not change anything that
+// another piece uses. For small counts it's all done on this thread.
+void gl_RunParallel(unsigned count, unsigned piece, void (*func)(void *, unsigned, unsigned), void *context);
+// False if gl_RunParallel would do everything on this thread
+bool gl_CanRunParallel();
+
 struct GLDrawList
 {
 //private:
@@ -98,7 +106,6 @@ struct GLDrawList
 	TArray<GLFlat> flats;
 	TArray<GLSprite> sprites;
 	TArray<GLDrawItem> drawitems;
-	bool hasmodels;		// some of the sprites are models
 	int SortNodeStart;
 	SortNode * sorted;
 
@@ -106,7 +113,6 @@ public:
 	GLDrawList()
 	{
 		next=NULL;
-		hasmodels=false;
 		SortNodeStart=-1;
 		sorted=NULL;
 	}
@@ -139,7 +145,9 @@ public:
 	void DoDraw(int pass, int index);
 	void DoDrawSorted(SortNode * node);
 	void DrawSortedItem(int index);
+	void DrawSortedSprite(int i);
 	void DrawPendingSprites();
+	bool SortOnlySprites(TArray<int> &order);
 	void DrawSorted();
 	void Draw(int pass);
 	
@@ -232,6 +240,7 @@ struct FDrawInfo
 	void AddUpperMissingTexture(side_t * side, subsector_t *sub, fixed_t backheight);
 	void AddLowerMissingTexture(side_t * side, subsector_t *sub, fixed_t backheight);
 	void HandleMissingTextures();
+	bool SearchFakePlane(int fake, subsector_t *sub, fixed_t planez);
 	void DrawUnhandledMissingTextures();
 	void AddHackedSubsector(subsector_t * sub);
 	void HandleHackedSubsectors();

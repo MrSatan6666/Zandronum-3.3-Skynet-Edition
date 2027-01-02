@@ -24,6 +24,7 @@
 #define __P_LOCAL__
 
 #include "doomtype.h"
+#include "m_bbox.h"
 #include "doomdef.h"
 #include "tables.h"
 #include "r_state.h"
@@ -293,8 +294,47 @@ struct FLineOpening
 
 void	P_LineOpening (FLineOpening &open, AActor *thing, const line_t *linedef, fixed_t x, fixed_t y, fixed_t refx=FIXED_MIN, fixed_t refy=0, int flags=0);
 
-class FBoundingBox;
 struct polyblock_t;
+
+void P_InitBlockLineBoxes ();
+void P_FreeBlockLineBoxes ();
+
+// If no line touches this box. If that takes a closer look, the answer may be no, too.
+
+// True if it's certain that no line is in the square with this radius around x/y, and that
+// all of it is in the blockmap.
+inline bool P_IsFarFromLines (fixed_t x, fixed_t y, fixed_t radius)
+{
+	return radius >= 0 && ((unsigned int)radius >> FMapSquares::SHIFT) + 1 < MapSquares.LineDistance (x, y);
+}
+bool P_NoLinesInBox (fixed_t left, fixed_t bottom, fixed_t right, fixed_t top);
+
+// A straight way in equal steps, see P_CountFreeSteps
+struct FStepPath
+{
+	double x, y;			// where it starts
+	double dx, dy;			// the size of one step
+	double radius;
+	double free;			// so far nothing is touched before this step (not a whole number)
+
+	// Something is touched while a + t * b (t is the step) is between lo and hi. Narrows [from, to] down to that.
+	static bool Clip (double a, double b, double lo, double hi, double &from, double &to)
+	{
+		if (b == 0) return a >= lo && a <= hi;
+		double t1 = (lo - a) / b, t2 = (hi - a) / b;
+		if (t1 > t2) { const double t = t1; t1 = t2; t2 = t; }
+		// Be sure not to miss it: it must be right for the steps before and after, too.
+		t1 -= 1.01; t2 += 1.01;
+		if (t1 > from) from = t1;
+		if (t2 < to) to = t2;
+		return from <= to;
+	}
+};
+void P_ClipPathToLines (FStepPath &path);
+int P_CountFreeSteps (AActor *mo, fixed_t dx, fixed_t dy, fixed_t dz, int steps);
+
+// If there's so much smoke, blood and so on already that this one shouldn't be spawned, see cl_maxeffects.
+bool P_TooManyEffects (const PClass *type);
 
 class FBlockLinesIterator
 {
@@ -306,14 +346,22 @@ class FBlockLinesIterator
 	int polyIndex;
 	int *list;
 
+	// If set, blocks whose lines are all outside of NearBox are skipped.
+	bool NearOnly;
+	FBoundingBox NearBox;
+
 	void StartBlock(int x, int y);
 
 public:
 	FBlockLinesIterator(int minx, int miny, int maxx, int maxy, bool keepvalidcount = false);
-	FBlockLinesIterator(const FBoundingBox &box);
+	// nearonly: the caller doesn't need lines whose bounding box doesn't overlap the box
+	FBlockLinesIterator(const FBoundingBox &box, bool nearonly = false);
 	line_t *Next();
 	void Reset() { StartBlock(minx, miny); }
 };
+
+// This is different each time when a sector's list of things has changed.
+extern unsigned int P_ThingListChanges;
 
 class FBlockThingsIterator
 {
@@ -343,6 +391,7 @@ class FBlockThingsIterator
 	TArray<AActor *> Seen;
 	const FBlockThings *Things;		// of the current block, NULL to follow the list
 	unsigned int Pos;				// the things from here on were looked at
+	FBlockNode *Returned;			// if set, block has to be set to what follows this one
 	unsigned int StartChanges;
 	bool Strayed;					// Seen has all actors that were seen
 
@@ -352,6 +401,7 @@ class FBlockThingsIterator
 	void StartBox ();
 	bool WasSeen (AActor *actor) const;
 	void CollectSeen ();
+	void UpdateBlock () { if (Returned != NULL) { block = Returned->NextActor; Returned = NULL; } }
 
 	// If set, only actors whose box touches this actor's box (with its center at NearX, NearY) are returned.
 	const AActor *NearActor;
@@ -397,6 +447,16 @@ class FPathTraverse
 	fixed_t maxfrac;
 	unsigned int count;
 
+	// for going through the blocks, see WalkBlock
+	int flags;
+	int mapx, mapy, mapxstep, mapystep;
+	int lastx, lasty;
+	fixed_t xstep, ystep, xintercept, yintercept;
+	bool compatible, walking;
+	fixed_t safefrac;		// everything up to here is in the list already
+	FBlockThingsIterator btit;
+
+	void WalkBlock();
 	void AddLineIntercepts(int bx, int by);
 	void AddThingIntercepts(int bx, int by, FBlockThingsIterator &it, bool compatible);
 public:
@@ -405,6 +465,8 @@ public:
 
 	FPathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, int flags);
 	~FPathTraverse();
+	// With PT_LAZY, goes through the rest of the blocks. Must be called before anything that changes validcount.
+	void Finish() { while (walking) WalkBlock(); }
 	const divline_t &Trace() const { return trace; }
 };
 
@@ -413,6 +475,7 @@ public:
 #define PT_ADDTHINGS	2
 #define PT_COMPATIBLE	4
 #define PT_DELTA		8		// x2,y2 is passed as a delta, not as an endpoint
+#define PT_LAZY			16		// only go through the blocks as far as needed. Nothing may be moved in the meantime, see Finish
 
 AActor *P_BlockmapSearch (AActor *mo, int distance, AActor *(*check)(AActor*, int, void *), void *params = NULL);
 AActor *P_RoughMonsterSearch (AActor *mo, int distance, bool onlyseekable=false);
@@ -449,6 +512,13 @@ struct FCheckPosition
 	bool			DoRipping;
 	AActor			*LastRipped;
 	int				PushTime;
+	// in: don't check actors, see P_ClientIgnoresActors
+	bool			IgnoreActors;
+	// out: the lines were checked, and none of them is touched with this radius
+	bool			TouchesNoLines;
+	fixed_t			CheckedRadius;
+	// in: the actor is only an effect, and it's known already that there are no lines, see P_IsClearForEffect
+	bool			NoLinesNear;
 
 	FCheckPosition(bool rip=false)
 	{
@@ -456,6 +526,10 @@ struct FCheckPosition
 		LastRipped = NULL;
 		PushTime = 0;
 		FromPMove = false;
+		IgnoreActors = false;
+		TouchesNoLines = false;
+		CheckedRadius = 0;
+		NoLinesNear = false;
 	}
 };
 
@@ -469,6 +543,15 @@ extern TArray<line_t *> spechit;
 
 
 bool	P_TestMobjLocation (AActor *mobj);
+
+// Exists while a monster tries one direction after the other, see P_ChaseDirBlocked.
+struct FChaseDirTries
+{
+	FChaseDirTries (AActor *actor);
+	~FChaseDirTries ();
+};
+bool	P_ChaseDirBlocked (AActor *actor, fixed_t x, fixed_t y);
+void	P_ForgetChaseDirActors ();
 bool	P_TestMobjZ (AActor *mobj, bool quick=true, AActor **pOnmobj = NULL);
 bool	P_CheckPosition (AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bool actorsonly=false);
 bool	P_CheckPosition (AActor *thing, fixed_t x, fixed_t y, bool actorsonly=false);

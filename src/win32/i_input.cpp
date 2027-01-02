@@ -537,11 +537,19 @@ LRESULT CALLBACK WndProc (HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	case WM_GETMINMAXINFO:
 		if (screen && !VidResizing)
 		{
-			LPMINMAXINFO mmi = (LPMINMAXINFO)lParam;
-			mmi->ptMinTrackSize.x = SCREENWIDTH + GetSystemMetrics (SM_CXSIZEFRAME) * 2;
-			mmi->ptMinTrackSize.y = SCREENHEIGHT + GetSystemMetrics (SM_CYSIZEFRAME) * 2 +
-									GetSystemMetrics (SM_CYCAPTION);
-			return 0;
+			I_GetWindowLimits ((LPMINMAXINFO)lParam, SCREENWIDTH, SCREENHEIGHT);
+		}
+		else
+		{
+			I_GetWindowLimits ((LPMINMAXINFO)lParam, 0, 0);
+		}
+		return 0;
+
+	case WM_EXITSIZEMOVE:
+		// It may have been moved to a monitor with a different scaling.
+		if (screen && !VidResizing && !screen->IsFullscreen ())
+		{
+			I_FitWindow (SCREENWIDTH, SCREENHEIGHT, true);
 		}
 		break;
 

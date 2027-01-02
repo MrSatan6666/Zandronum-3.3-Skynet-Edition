@@ -881,6 +881,13 @@ enum
 	WALLF_LIGHT_FOG      = 128,	// This wall's Light is used even in fog.
 };
 
+// The last sides whose textures changed. The GL renderer keeps some facts about the walls of areas
+// that can't be seen, and uses this to find out which ones it must look at again.
+enum { MAX_CHANGED_SIDES = 256 };
+extern side_t *r_ChangedSides[MAX_CHANGED_SIDES];
+extern unsigned int r_NumChangedSides;
+extern unsigned int r_NumAutomapResets;		// how often ML_MAPPED was cleared
+
 struct side_t
 {
 	enum ETexpart
@@ -936,7 +943,11 @@ struct side_t
 	}
 	void SetTexture(int which, FTextureID tex)
 	{
-		textures[which].texture = tex;
+		if (textures[which].texture != tex)
+		{
+			textures[which].texture = tex;
+			r_ChangedSides[r_NumChangedSides++ % MAX_CHANGED_SIDES] = this;
+		}
 	}
 
 	void SetTextureXOffset(int which, fixed_t offset)

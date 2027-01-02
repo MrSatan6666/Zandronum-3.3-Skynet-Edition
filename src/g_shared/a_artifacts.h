@@ -12,6 +12,8 @@ class APowerup : public AInventory
 	DECLARE_CLASS (APowerup, AInventory)
 public:
 	virtual void Tick ();
+	virtual bool HasEffect () const { return true; }
+	virtual bool CanSleep () const { return false; }
 	virtual void Destroy ();
 	virtual bool HandlePickup (AInventory *item);
 	virtual AInventory *CreateCopy (AActor *other);
