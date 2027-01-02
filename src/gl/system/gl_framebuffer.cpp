@@ -417,6 +417,18 @@ void OpenGLFrameBuffer::RestoreFrame(bool corrected)
 	if (mFrameCorrected) DrawFrameCopy(corrected);
 }
 
+// The view isn't cleared before it's drawn. Where there is nothing, outside of the map or inside
+// of a wall, the last frame can still be seen. This has to be the frame before the correction:
+// otherwise it gets corrected again and again, and after a few frames all of it is white (or black
+// if gamma is below 1).
+void OpenGLFrameBuffer::RestoreBackground()
+{
+	if (mFrameCorrected && mFrameCopyWidth == GetWidth() && mFrameCopyHeight == GetTrueHeight())
+	{
+		DrawFrameCopy(false);
+	}
+}
+
 //===========================================================================
 //
 // DoSetGamma

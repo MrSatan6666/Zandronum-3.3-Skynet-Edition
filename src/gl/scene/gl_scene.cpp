@@ -1104,6 +1104,8 @@ void FGLRenderer::RenderView (player_t* player)
 	OpenGLFrameBuffer* GLTarget = static_cast<OpenGLFrameBuffer*>(screen);
 	AActor *&LastCamera = GLTarget->LastCamera;
 
+	GLTarget->RestoreBackground();
+
 	if (player->camera != LastCamera)
 	{
 		// If the camera changed don't interpolate

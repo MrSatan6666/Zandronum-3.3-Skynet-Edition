@@ -39,6 +39,7 @@ public:
 	bool SetContrast(float contrast);
 	void DoSetGamma();
 	bool ScreenshotHasGamma() { return mFrameCorrected; }
+	void RestoreBackground();
 
 	void UpdatePalette();
 	void GetFlashedPalette (PalEntry pal[256]);
