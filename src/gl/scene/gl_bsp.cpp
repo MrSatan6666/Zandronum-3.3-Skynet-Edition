@@ -397,6 +397,12 @@ static int HelperCount()
 	return MAX(n, 0);
 }
 
+// [Karto] With this many helpers, making the sprites again is faster than taking them from the cache on one thread.
+bool gl_ManySpriteHelpers()
+{
+	return gl_setupthread && HelperCount() >= HELPER_AUTOMAX;
+}
+
 struct FSetupJob
 {
 	enum

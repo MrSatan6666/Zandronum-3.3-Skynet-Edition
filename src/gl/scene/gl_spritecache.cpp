@@ -30,6 +30,8 @@
 
 CVAR(Bool, gl_spritecache, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
+bool gl_ManySpriteHelpers();
+
 FSpriteCache gl_SpriteCache;
 
 FSpriteCache::FSpriteCache()
@@ -62,7 +64,7 @@ void FSpriteCache::BeginView(bool active)
 	static FKey last;
 
 	mView++;
-	mActive = active && gl_spritecache && glset.lightmode != 8;
+	mActive = active && gl_spritecache && !gl_ManySpriteHelpers() && glset.lightmode != 8;
 	if (!mActive) return;
 
 	const FKey key = { gl_SpriteLightFrame(), FBaseCVar::ChangeCount, gl_SpriteAtlas.Generation(), getExtraLight(), gl_fixedcolormap, GLRenderer->mViewActor, sectors };
