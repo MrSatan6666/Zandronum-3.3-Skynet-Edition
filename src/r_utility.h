@@ -30,6 +30,9 @@ extern int				validcount;
 
 extern angle_t			LocalViewAngle;			// [RH] Added to consoleplayer's angle
 extern int				LocalViewPitch;			// [RH] Used directly instead of consoleplayer's pitch
+
+int R_DrawnTic ();
+fixed_t R_DrawnTicFrac ();
 extern bool				LocalKeyboardTurner;	// [RH] The local player used the keyboard to turn, so interpolate
 extern int				WidescreenRatio;
 
@@ -203,6 +206,7 @@ struct FCanvasTextureInfo
 	static void EmptyList ();
 	static void Serialize (FArchive &arc);
 	static void Mark();
+	static bool IsUsed () { return List != NULL; }
 
 	// [BC]
 	static void UpdateToClient( ULONG ulClient );

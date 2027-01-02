@@ -78,6 +78,7 @@ public:
 	FSpriteCache();
 
 	void BeginView(bool active);
+	void Forget() { mSectors.Clear(); }		// BeginView makes everything new then
 	bool IsActive() const { return mActive; }
 
 	// [Karto] Can be called by any thread.

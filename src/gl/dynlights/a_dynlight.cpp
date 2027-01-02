@@ -57,6 +57,8 @@
 #include "gl/utility/gl_clock.h"
 #include <atomic>
 #include "r_utility.h"
+#include "r_drawworld.h"
+#include "d_logicthread.h"
 #include "po_man.h"
 #include "m_alloc.h"
 
@@ -634,6 +636,26 @@ unsigned gl_NumLightSlots()
 	return LightSlots.Size();
 }
 
+ADynamicLight **gl_DrawnLights;
+unsigned gl_NumDrawnLights;
+ADynamicLight *gl_NoLight;
+
+unsigned ADynamicLight::GetSlot()
+{
+	if (m_lightSlot == 0)
+	{
+		unsigned slot;
+		if (!FreeSlots.Pop(slot))
+		{
+			FLightSlot ls = { NULL, 0, 0 };
+			slot = LightSlots.Push(ls);
+			SlotRemoved.Push(false);
+		}
+		m_lightSlot = slot + 1;
+	}
+	return m_lightSlot - 1;
+}
+
 static void SetLightSegGeometry(FLightSeg &ls, const seg_t *seg)
 {
 	ls.x = seg->v1->x;
@@ -779,9 +801,21 @@ static inline void FinishList(unsigned l)
 {
 	FLightList &list = LightLists[l];
 	FLightNode *head = list.count > 0 ? list.nodes + list.count - 1 : NULL;
-	if (l < FirstSideList) subsectors[l >> 1].lighthead[l & 1] = head;
-	else sides[(l - FirstSideList) >> 1].lighthead[l & 1] = head;
+	if (l < FirstSideList) rsubsectors[l >> 1].lighthead[l & 1] = head;
+	else rsides[(l - FirstSideList) >> 1].lighthead[l & 1] = head;
 	ListChanged[l].store(false, std::memory_order_relaxed);
+}
+
+void gl_ShowLightLists()
+{
+	if (LightLevelSubsectors != subsectors || LightLists.Size() != 2u * (numsubsectors + numsides)) return;
+	for (unsigned l = 0; l < LightLists.Size(); l++)
+	{
+		const FLightList &list = LightLists[l];
+		FLightNode *head = list.count > 0 ? list.nodes + list.count - 1 : NULL;
+		if (l < FirstSideList) rsubsectors[l >> 1].lighthead[l & 1] = head;
+		else rsides[(l - FirstSideList) >> 1].lighthead[l & 1] = head;
+	}
 }
 
 static void ForgetRemovedSlots()
@@ -1116,17 +1150,7 @@ static void LinkLights(ADynamicLight **lights, unsigned count)
 		}
 		if (!parallel && i + 6 < count && lights[i + 6]->m_lightSlot != 0) LIGHT_PREFETCH(LightSlots[lights[i + 6]->m_lightSlot - 1].lists);
 		ADynamicLight *light = lights[i];
-		if (light->m_lightSlot == 0)
-		{
-			unsigned slot;
-			if (!FreeSlots.Pop(slot))
-			{
-				FLightSlot ls = { NULL, 0, 0 };
-				slot = LightSlots.Push(ls);
-				SlotRemoved.Push(false);
-			}
-			light->m_lightSlot = slot + 1;
-		}
+		if (light->m_lightSlot == 0) light->GetSlot();
 		else if (parallel)
 		{
 			// The lists that it was in are marked by FindChunk.
@@ -1237,6 +1261,9 @@ void ADynamicLight::DequeueRelink()
 
 bool gl_LinkQueuedLights()
 {
+	// The game moves them right now, and what's drawn doesn't change meanwhile.
+	if (D_StepIsRunning()) return false;
+
 	// With lights off, nothing reads the lists. They're updated when lights are turned on again.
 	const unsigned count = gl_lights ? RelinkQueue.Size() : 0;
 	if (count == 0 && DestroyedSlots.Size() == 0) return false;

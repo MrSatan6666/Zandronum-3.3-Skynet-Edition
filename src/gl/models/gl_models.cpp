@@ -45,6 +45,7 @@
 #include "c_console.h"
 #include "g_game.h"
 #include "doomstat.h"
+#include "r_drawworld.h"
 #include "g_level.h"
 #include "r_state.h"
 #include "d_player.h"
@@ -706,7 +707,7 @@ void gl_RenderFrameModels( const FSpriteModelFrame *smf,
 			// [BB] In case the tic counter is frozen we have to leave ticFraction at zero.
 			if ( ConsoleState == c_up && menuactive != MENU_On && !(level.flags2 & LEVEL2_FROZEN) )
 			{
-				ticFraction = FIXED2FLOAT(I_GetTimeFrac(NULL)); // [JM] Model Interp Fix
+				ticFraction = FIXED2FLOAT(R_DrawnTicFrac ()); // [JM] Model Interp Fix
 			}
 			inter = static_cast<double>(curState->Tics - curTics + ticFraction) / static_cast<double>(curState->Tics); // [JM] Model Interp Fix
 
@@ -1106,7 +1107,7 @@ static void RenderModel(GLSprite * spr, int cm, bool batched)
 
 void gl_RenderHUDModel(pspdef_t *psp, fixed_t ofsx, fixed_t ofsy, int cm)
 {
-	AActor * playermo=players[consoleplayer].camera;
+	AActor * playermo=rplayers[consoleplayer].camera;
 	FSpriteModelFrame *smf = gl_FindModelFrame(playermo->player->ReadyWeapon->GetClass(), psp->state->sprite, psp->state->GetFrame(), false);
 
 	// [BB] No model found for this sprite, so we can't render anything.

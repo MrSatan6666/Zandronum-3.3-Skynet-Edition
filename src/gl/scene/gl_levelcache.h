@@ -3,6 +3,7 @@
 
 #include "prefetch.h"
 #include <atomic>
+#include "r_drawworld.h"
 #include "gl/scene/gl_wall.h"
 #include "gl/utility/gl_templates.h"
 
@@ -90,7 +91,8 @@ public:
 	FLevelCache();
 
 	void BeginView(bool active);
-	static int SideIndex(const seg_t *seg) { return int(seg->linedef - lines) * 2 + (seg->sidedef != seg->linedef->sidedef[0]); }
+	void Forget() { mNumSectors = 0; }		// BeginView makes everything new then
+	static int SideIndex(const seg_t *seg) { return int(seg->linedef - rlines) * 2 + (seg->sidedef != seg->linedef->sidedef[0]); }
 
 	// [Karto] These can be called by any thread.
 	void Prefetch(int side) const

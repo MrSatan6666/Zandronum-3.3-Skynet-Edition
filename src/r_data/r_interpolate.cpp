@@ -66,6 +66,7 @@ public:
 	void UpdateInterpolation();
 	void Restore();
 	void Interpolate(fixed_t smoothratio);
+	bool GetCopy(FInterpolationCopy &copy) const;
 	void Serialize(FArchive &arc);
 	size_t PointerSubstitution (DObject *old, DObject *notOld);
 	size_t PropagateMark();
@@ -94,6 +95,7 @@ public:
 	void UpdateInterpolation();
 	void Restore();
 	void Interpolate(fixed_t smoothratio);
+	bool GetCopy(FInterpolationCopy &copy) const;
 	void Serialize(FArchive &arc);
 };
 
@@ -121,6 +123,7 @@ public:
 	void UpdateInterpolation();
 	void Restore();
 	void Interpolate(fixed_t smoothratio);
+	bool GetCopy(FInterpolationCopy &copy) const;
 	void Serialize(FArchive &arc);
 };
 
@@ -274,6 +277,22 @@ void FInterpolator::RestoreInterpolations()
 		{
 			probe->Restore();
 		}
+	}
+}
+
+//==========================================================================
+//
+//
+//
+//==========================================================================
+
+void FInterpolator::CopyInterpolations(TArray<FInterpolationCopy> &copies) const
+{
+	FInterpolationCopy copy;
+	copies.Clear();
+	for (const DInterpolation *probe = Head; probe != NULL; probe = probe->Next)
+	{
+		if (probe->GetCopy(copy)) copies.Push(copy);
 	}
 }
 
@@ -497,6 +516,25 @@ void DSectorPlaneInterpolation::Interpolate(fixed_t smoothratio)
 //
 //==========================================================================
 
+bool DSectorPlaneInterpolation::GetCopy(FInterpolationCopy &copy) const
+{
+	const int pos = ceiling ? sector_t::ceiling : sector_t::floor;
+	copy.type = FInterpolationCopy::Plane;
+	copy.index = int(sector - sectors);
+	copy.part = pos;
+	copy.before[0] = oldheight;
+	copy.before[1] = oldtexz;
+	copy.now[0] = ceiling ? sector->ceilingplane.d : sector->floorplane.d;
+	copy.now[1] = sector->GetPlaneTexZ(pos);
+	return true;
+}
+
+//==========================================================================
+//
+//
+//
+//==========================================================================
+
 void DSectorPlaneInterpolation::Serialize(FArchive &arc)
 {
 	Super::Serialize(arc);
@@ -622,6 +660,24 @@ void DSectorScrollInterpolation::Interpolate(fixed_t smoothratio)
 //
 //==========================================================================
 
+bool DSectorScrollInterpolation::GetCopy(FInterpolationCopy &copy) const
+{
+	copy.type = FInterpolationCopy::Scroll;
+	copy.index = int(sector - sectors);
+	copy.part = ceiling;
+	copy.before[0] = oldx;
+	copy.before[1] = oldy;
+	copy.now[0] = sector->GetXOffset(ceiling);
+	copy.now[1] = sector->GetYOffset(ceiling, false);
+	return true;
+}
+
+//==========================================================================
+//
+//
+//
+//==========================================================================
+
 void DSectorScrollInterpolation::Serialize(FArchive &arc)
 {
 	Super::Serialize(arc);
@@ -698,6 +754,24 @@ void DWallScrollInterpolation::Interpolate(fixed_t smoothratio)
 
 	side->SetTextureXOffset(part, oldx + FixedMul(bakx - oldx, smoothratio));
 	side->SetTextureYOffset(part, oldy + FixedMul(baky - oldy, smoothratio));
+}
+
+//==========================================================================
+//
+//
+//
+//==========================================================================
+
+bool DWallScrollInterpolation::GetCopy(FInterpolationCopy &copy) const
+{
+	copy.type = FInterpolationCopy::Wall;
+	copy.index = int(side - sides);
+	copy.part = part;
+	copy.before[0] = oldx;
+	copy.before[1] = oldy;
+	copy.now[0] = side->GetTextureXOffset(part);
+	copy.now[1] = side->GetTextureYOffset(part);
+	return true;
 }
 
 //==========================================================================

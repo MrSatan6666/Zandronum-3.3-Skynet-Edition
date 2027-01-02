@@ -120,7 +120,7 @@ public:
 	FBaseCVar (const char *name, uint32 flags, void (*callback)(FBaseCVar &));
 	virtual ~FBaseCVar ();
 
-	inline void Callback () { if (m_Callback) m_Callback (*this); }
+	void Callback ();
 
 	inline const char *GetName () const { return Name; }
 	inline uint32 GetFlags () const { return Flags; }

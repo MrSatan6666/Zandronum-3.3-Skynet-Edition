@@ -944,6 +944,10 @@ void CLIENTDEMO_SetSkippingToNextMap( bool bSkipToNextMap )
 //
 bool CLIENTDEMO_IsInFreeSpectateMode( void )
 {
+	// [Karto] Drawing asks this too, maybe while the game runs on another thread.
+	if ( g_demoCameraPlayer.mo == NULL )
+		return false;
+
 	const AActor *pCamera = players[consoleplayer].camera;
 	return ( pCamera && ( pCamera == g_demoCameraPlayer.mo ) );
 }

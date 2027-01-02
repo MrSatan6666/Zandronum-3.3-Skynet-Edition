@@ -43,7 +43,7 @@ FNullStringData FString::NullString =
 {
 	0,			// Length of string
 	2,			// Size of character buffer
-	2,			// RefCount; it must never be modified, so keep it above 1 user at all times
+	1 << 30,	// RefCount; it must never be modified. Several threads count with this, so it may be off by some.
 	"\0"
 };
 

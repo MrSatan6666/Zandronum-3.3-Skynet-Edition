@@ -943,6 +943,7 @@ inline bool AActor::IsNoClip2() const
 
 bool P_IsPlayerTotallyFrozen(const player_t *player);
 bool P_IsSpectatorUnrestricted(const AActor *viewActor); // [AK]
+bool P_IsSpectatorUnrestricted(const AActor *viewActor, player_t *player);
 void P_ResetPlayerPitchLimits(void); // [AK]
 void P_ResetPlayerFOVLimits(void); // [RK]
 

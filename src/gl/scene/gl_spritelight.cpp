@@ -43,6 +43,7 @@
 #include "gl/system/gl_system.h"
 #include "c_dispatch.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "p_effect.h"
 #include "vectors.h"
 #include "gl/gl_functions.h"
@@ -221,8 +222,8 @@ void gl_UpdateSpriteLights(bool relinked)
 	static unsigned lastpackets;
 	static float lastsize, lastintensity;
 
-	if (!relinked && lasttic == gametic && lastpackets == CLIENT_PacketsParsed && lastsize == gl_lights_size && lastintensity == gl_lights_intensity) return;
-	lasttic = gametic;
+	if (!relinked && lasttic == R_WorldNumber() && lastpackets == CLIENT_PacketsParsed && lastsize == gl_lights_size && lastintensity == gl_lights_intensity) return;
+	lasttic = R_WorldNumber();
 	lastpackets = CLIENT_PacketsParsed;
 	lastsize = gl_lights_size;
 	lastintensity = gl_lights_intensity;
@@ -269,7 +270,7 @@ static void FindSubsectorSpriteLights(const subsector_t *subsec, float lights_si
 			std::atomic<BYTE> &state = SpriteLightStates[node->slot];
 			if (state.load(std::memory_order_relaxed) != SPRITELIGHT_NOTYET) continue;
 
-			ADynamicLight *light = node->lightsource;
+			ADynamicLight *light = node->GetLight();
 			const BYTE newstate = (light->flags2 & MF2_DORMANT) ? SPRITELIGHT_NONE : SPRITELIGHT_VALID;
 			// Only one thread can get it.
 			if (state.exchange(newstate, std::memory_order_relaxed) != SPRITELIGHT_NOTYET) continue;
@@ -293,7 +294,7 @@ static void FindSubsectorSpriteLights(const subsector_t *subsec, float lights_si
 			e.r = lr;
 			e.g = lg;
 			e.b = lb;
-			e.target = (light->flags4 & MF4_DONTLIGHTSELF) ? (AActor *)light->target : NULL;
+			e.target = (light->flags4 & MF4_DONTLIGHTSELF) ? R_LightOwner(light) : NULL;
 		}
 	}
 }
@@ -301,7 +302,7 @@ static void FindSubsectorSpriteLights(const subsector_t *subsec, float lights_si
 // Makes the list of a subsector. All of its lights must have been worked out.
 static void MakeSubsectorSpriteLights(const subsector_t *subsec, FSpriteLightStore &store)
 {
-	FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - subsectors];
+	FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - rsubsectors];
 	sl.store = &store;
 	sl.start = store.entries.Size();
 	for (int j = 0; j < 2; j++)
@@ -319,7 +320,7 @@ static void MakeSubsectorSpriteLights(const subsector_t *subsec, FSpriteLightSto
 static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subsec, float lights_size)
 {
 	StartSpriteLights();
-	const FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - subsectors];
+	const FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - rsubsectors];
 	if (sl.frame != gl_spritelightframe)
 	{
 		FindSubsectorSpriteLights(subsec, lights_size);
@@ -371,7 +372,7 @@ static bool AddSpriteLights(const FSubsectorSpriteLights &sl, const AActor *self
 	for (unsigned i = 0; i < count; i++)
 	{
 		const FSpriteLightEntry *e = items != NULL ? first + items[i] : first + i;
-		if (e->target != NULL && e->target == self) continue;
+		if (e->target != NULL && e->target == R_OriginalOf(self)) continue;
 		const float dx = FIXED2FLOAT(x - e->x), dy = FIXED2FLOAT(y - e->y), dz = FIXED2FLOAT(z - e->z);
 		// Far out of reach on one axis: the distance below can't be smaller
 		// than the radius (with room to spare for rounding).
@@ -536,7 +537,7 @@ void gl_PrepareSpriteLights(const TArray<subsector_t *> &subsecs)
 	job.subsecs.Clear();
 	for (unsigned i = 0; i < subsecs.Size(); i++)
 	{
-		FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsecs[i] - subsectors];
+		FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsecs[i] - rsubsectors];
 		if (sl.frame == gl_spritelightframe) continue;
 		sl.frame = gl_spritelightframe;
 		job.subsecs.Push(subsecs[i]);
@@ -556,7 +557,7 @@ int gl_CalcSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, const subs
 	float result[3];
 
 	gl_GetLightColor(lightlevel, rellight, cm, &r, &g, &b, false);
-	if (!AddSpriteLights(SpriteLightSubsectors[subsec - subsectors], self, x, y, z, cm->colormap, result))
+	if (!AddSpriteLights(SpriteLightSubsectors[subsec - rsubsectors], self, x, y, z, cm->colormap, result))
 	{
 		r *= ThingColor.r/255.f;
 		g *= ThingColor.g/255.f;

@@ -87,6 +87,7 @@ FExecList *C_ParseCmdLineParams(FExecList *exec);
 void AddCommandString (char *text, int keynum=0);
 
 // Process a single console command. Does not handle wait.
+bool C_IsCommandWaiting ();
 void C_DoCommand (const char *cmd, int keynum=0);
 
 FExecList *C_ParseExecFile(const char *file, FExecList *source);

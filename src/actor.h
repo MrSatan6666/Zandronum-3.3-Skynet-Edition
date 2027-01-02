@@ -1021,6 +1021,7 @@ public:
 	inline void SetFriendPlayer(player_t *player);
 
 	bool IsVisibleToPlayer() const;
+	bool IsVisibleToPlayer(player_t *list) const;		// with these instead of players
 
 	// Calculate amount of missile damage
 	virtual int GetMissileDamage(int mask, int add);

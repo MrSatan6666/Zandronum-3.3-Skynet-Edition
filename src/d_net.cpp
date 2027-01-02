@@ -41,6 +41,7 @@
 #include "m_cheat.h"
 #include "p_effect.h"
 #include "p_local.h"
+#include "d_logicthread.h"
 #include "c_dispatch.h"
 #include "sbar.h"
 #include "gi.h"
@@ -1758,6 +1759,17 @@ void TryRunTics (void)
 	// will all be wasted anyway.
 	bool doWait = cl_capfps || r_NoInterpolate /*|| netgame*/;
 
+	if (D_StepIsRunning ())
+	{
+		if (!D_StepIsDone ()) return;
+		if (!D_FinishStep ()) return;
+		gametic++;
+		NetUpdate ();
+		S_UpdateSounds (players[consoleplayer].camera);
+		// There always has to be a complete frame before the next step.
+		return;
+	}
+
 	// get real tics
 	if (doWait)
 	{
@@ -1922,7 +1934,8 @@ void TryRunTics (void)
 			C_Ticker ();
 			M_Ticker ();
 			I_GetTime (true);
-			G_Ticker ();
+			// Only the last one, because there's nothing to draw between the others.
+			if (!D_RunStep (counts == 0)) return;
 			gametic++;
 
 			NetUpdate ();	// check for new console commands

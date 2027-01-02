@@ -38,6 +38,7 @@
 #include <math.h>
 #include "gl/system/gl_system.h"
 #include "r_state.h"
+#include "r_drawworld.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
@@ -463,7 +464,7 @@ void FSpriteQuads::FindLights(unsigned from, unsigned to)
 			const GLSprite &sprite = mSprites[i];
 			if (sprite.lightsub == NULL || sprite.lightsub == last || (sprite.actor != NULL && !mActorLights)) continue;
 			last = sprite.lightsub;
-			std::atomic<unsigned> &seen = mSeen[last - subsectors];
+			std::atomic<unsigned> &seen = mSeen[last - rsubsectors];
 			if (seen.load(std::memory_order_relaxed) == mSeenMark) continue;
 			seen.store(mSeenMark, std::memory_order_relaxed);
 			mFound[found++] = sprite.lightsub;

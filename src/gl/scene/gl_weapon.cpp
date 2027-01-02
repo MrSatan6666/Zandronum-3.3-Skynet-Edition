@@ -40,6 +40,7 @@
 #include "gl/system/gl_system.h"
 #include "sbar.h"
 #include "r_utility.h"
+#include "r_drawworld.h"
 #include "v_video.h"
 #include "doomstat.h"
 #include "d_player.h"
@@ -183,7 +184,7 @@ void FGLRenderer::DrawPlayerSprites(sector_t * viewsector, bool hudModelStep)
 	fixed_t ofsx, ofsy;
 	FColormap cm;
 	sector_t * fakesec, fs;
-	AActor * playermo=players[consoleplayer].camera;
+	AActor * playermo=rplayers[consoleplayer].camera;
 	player_t * player=playermo->player;
 	
 	// this is the same as the software renderer
@@ -192,7 +193,7 @@ void FGLRenderer::DrawPlayerSprites(sector_t * viewsector, bool hudModelStep)
 		!camera->player ||
 		// [EP] similarly to the change in the software renderer, weapon display
 		// for the chasecam case must be checked only for the console player.
-		(/*player->*/players[consoleplayer].cheats & CF_CHASECAM) || 
+		(/*player->*/rplayers[consoleplayer].cheats & CF_CHASECAM) || 
 		(r_deathcamera && camera->health <= 0))
 		return;
 
@@ -405,7 +406,7 @@ void FGLRenderer::DrawTargeterSprites()
 {
 	int i;
 	pspdef_t *psp;
-	AActor * playermo=players[consoleplayer].camera;
+	AActor * playermo=rplayers[consoleplayer].camera;
 	player_t * player=playermo->player;
 	
 	if(!player || playermo->renderflags&RF_INVISIBLE || !r_drawplayersprites ||

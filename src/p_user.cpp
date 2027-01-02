@@ -4701,7 +4701,12 @@ bool P_IsPlayerTotallyFrozen(const player_t *player)
 // [AK] Checks if the local player is physically unrestricted while spectating.
 bool P_IsSpectatorUnrestricted(const AActor *viewActor)
 {
-	player_t *player = &players[consoleplayer];
+	return P_IsSpectatorUnrestricted(viewActor, &players[consoleplayer]);
+}
+
+// [Karto] For drawing, which has its own copy of the local player.
+bool P_IsSpectatorUnrestricted(const AActor *viewActor, player_t *player)
+{
 
 	// [AK] The server doesn't handle spectator movement.
 	if ((NETWORK_GetState() == NETSTATE_SERVER) || (viewActor == nullptr))
@@ -4712,8 +4717,8 @@ bool P_IsSpectatorUnrestricted(const AActor *viewActor)
 	// mode is being used, use the free spectator's body instead.
 	if (CLIENTDEMO_IsPlaying())
 	{
-		if (viewActor == players[consoleplayer].mo)
-			return (players[consoleplayer].bSpectating && CLIENTDEMO_IsConsolePlayerUnrestricted());
+		if (viewActor == player->mo)
+			return (player->bSpectating && CLIENTDEMO_IsConsolePlayerUnrestricted());
 
 		player = CLIENTDEMO_GetFreeSpectatorPlayer();
 	}

@@ -7,6 +7,7 @@
 #include "gl/system/gl_system.h"
 #include "c_cvars.h"
 #include "r_state.h"
+#include "r_drawworld.h"
 #include "r_utility.h"
 #include "r_data/r_interpolate.h"
 #include "g_level.h"
@@ -221,7 +222,7 @@ bool FLevelCache::HasLights(int sectornum)
 	unsigned int &lights = mSectorLights[sectornum];
 	if (lights >> 1 != mEpoch)
 	{
-		const sector_t *sector = &sectors[sectornum];
+		const sector_t *sector = &rsectors[sectornum];
 		bool found = false;
 		for (int i = 0; i < sector->subsectorcount && !found; i++)
 		{
@@ -304,7 +305,7 @@ bool FLevelCache::AddWall(seg_t *seg, int side)
 
 bool FLevelCache::BeginFlats(sector_t *sector)
 {
-	if (!mActive || GLRenderer->mCurrentPortal != NULL || sector != &sectors[sector->sectornum]) return false;
+	if (!mActive || GLRenderer->mCurrentPortal != NULL || sector != &rsectors[sector->sectornum]) return false;
 	const QWORDHASH signature = SectorSignature(sector);
 	if (signature == 0) return false;
 	mPlanes[sector->sectornum * 2].made = mPlanes[sector->sectornum * 2 + 1].made = signature;
@@ -320,7 +321,7 @@ void FLevelCache::EmptyFlat(sector_t *sector, bool ceiling)
 
 bool FLevelCache::AddFlats(sector_t *sector)
 {
-	if (!mActive || GLRenderer->mCurrentPortal != NULL || sector != &sectors[sector->sectornum]) return false;
+	if (!mActive || GLRenderer->mCurrentPortal != NULL || sector != &rsectors[sector->sectornum]) return false;
 	const QWORDHASH signature = SectorSignature(sector);
 	if (signature == 0) return false;
 	const FRecord *records = &mPlanes[sector->sectornum * 2];

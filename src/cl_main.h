@@ -150,6 +150,9 @@ int					CLIENT_GetLatestServerGametic( void );
 void				CLIENT_SetLatestServerGametic( int latestServerGametic );
 int					CLIENT_GetServerGameticOffset( void );
 bool				CLIENT_GetFullUpdateIncomplete ( void );
+bool				CLIENT_CanRecoverPackets( void );
+
+extern unsigned	CLIENT_PacketsParsed;
 unsigned int		CLIENT_GetEndFullUpdateTic( void );
 const FString		&CLIENT_GetPlayerAccountName( int player );
 

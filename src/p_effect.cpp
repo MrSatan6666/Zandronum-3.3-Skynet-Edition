@@ -43,6 +43,7 @@
 #include "m_argv.h"
 #include "p_effect.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "g_level.h"
 #include "v_video.h"
 #include "m_random.h"
@@ -241,12 +242,12 @@ void P_FindParticleSubsectors ()
 	{
 		return;
 	}
-	for (WORD i = ActiveParticles; i != NO_PARTICLE; i = Particles[i].tnext)
+	for (WORD i = R_ActiveParticles (); i != NO_PARTICLE; i = rparticles[i].tnext)
 	{
-		subsector_t *ssec = R_PointInSubsector (Particles[i].x, Particles[i].y);
-		int ssnum = int(ssec-subsectors);
-		Particles[i].subsector = ssec;
-		Particles[i].snext = ParticlesInSubsec[ssnum];
+		subsector_t *ssec = R_PointInDrawnSubsector (rparticles[i].x, rparticles[i].y);
+		int ssnum = int(ssec-rsubsectors);
+		rparticles[i].subsector = ssec;
+		rparticles[i].snext = ParticlesInSubsec[ssnum];
 		ParticlesInSubsec[ssnum] = i;
 	}
 }

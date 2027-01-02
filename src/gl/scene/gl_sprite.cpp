@@ -39,6 +39,7 @@
 */
 #include "gl/system/gl_system.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "p_effect.h"
 #include "g_level.h"
 #include "doomstat.h"
@@ -806,7 +807,7 @@ void GLSprite::SetSpriteColor(sector_t *sector, fixed_t center_y)
 // [Karto] Only if nothing but the interpolated x and y and the view can change until the next tic
 bool GLSprite::IsCacheable(sector_t *sector, sector_t *rendersector) const
 {
-	if (!gl_SpriteCache.IsActive() || GLRenderer->mCurrentPortal != NULL || rendersector != sector || sector != &sectors[sector->sectornum] || sector != actor->Sector) return false;
+	if (!gl_SpriteCache.IsActive() || GLRenderer->mCurrentPortal != NULL || rendersector != sector || sector != &rsectors[sector->sectornum] || sector != actor->Sector) return false;
 	if (actor->z != actor->PrevZ || (actor->flags2 & MF2_FLOATBOB) || (actor->flags & MF_MISSILE) || RenderStyle.BlendOp != STYLEOP_Add) return false;
 	if (sector->heightsec != NULL || sector->e->XFloor.ffloors.Size() > 0 || (sector->floorplane.a | sector->floorplane.b | sector->ceilingplane.a | sector->ceilingplane.b) != 0) return false;
 	for (int i = 0; i < 4; i++)
@@ -861,7 +862,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (thing==GLRenderer->mViewActor) return;
 
 	// Don't waste time projecting sprites that are definitely not visible.
-	if (thing == NULL || thing->sprite == 0 || IsThingOutOfView(thing) || !thing->IsVisibleToPlayer())
+	if (thing == NULL || thing->sprite == 0 || IsThingOutOfView(thing) || !thing->IsVisibleToPlayer(rplayers))
 	{
 		return;
 	}
@@ -888,9 +889,9 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	// TODO: Use the ONLYVISIBLEINMIRRORS actor flag from GZDoom when we support it.
 	if ((GLRenderer->mCurrentPortal == nullptr) || ((GLRenderer->mCurrentPortal->MirrorFlag == 0) && (GLRenderer->mCurrentPortal->PlaneMirrorFlag == 0)))
 	{
-		if (((players[consoleplayer].cheats & CF_CHASECAM) == false) && (players[consoleplayer].camera != nullptr))
+		if (((rplayers[consoleplayer].cheats & CF_CHASECAM) == false) && (rplayers[consoleplayer].camera != nullptr))
 		{
-			if ((players[consoleplayer].camera->player != nullptr) && (thing == players[consoleplayer].camera->player->pIcon))
+			if ((rplayers[consoleplayer].camera->player != nullptr) && (thing == rplayers[consoleplayer].camera->player->pIcon))
 				return;
 		}
 	}
@@ -929,7 +930,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 		if (clipres == GLPortal::PClip_InFront) return;
 	}
 
-	player_t *player=&players[consoleplayer];
+	player_t *player=&rplayers[consoleplayer];
 	FloatRect r;
 
 	if (sector->sectornum!=thing->Sector->sectornum)
@@ -1168,7 +1169,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 		Colormap=rendersector->ColorMap;
 		if (fullbright)
 		{
-			if (rendersector == &sectors[rendersector->sectornum] || in_area != area_below)	
+			if (rendersector == &rsectors[rendersector->sectornum] || in_area != area_below)	
 				// under water areas keep their color for fullbright objects
 			{
 				// Only make the light white but keep everything else (fog, desaturation and Boom colormap.)
@@ -1298,7 +1299,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	particle=NULL;
 	
 	const bool drawWithXYBillboard = ( !(actor->renderflags & RF_FORCEYBILLBOARD)
-									   && players[consoleplayer].camera
+									   && rplayers[consoleplayer].camera
 									   && (gl_billboard_mode == 1 || actor->renderflags & RF_FORCEXYBILLBOARD ) );
 
 
@@ -1334,7 +1335,7 @@ void GLSprite::ProcessParticle (particle_t *particle, sector_t *sector)//, int s
 		if (clipres == GLPortal::PClip_InFront) return;
 	}
 
-	player_t *player=&players[consoleplayer];
+	player_t *player=&rplayers[consoleplayer];
 	
 	if (particle->trans==0) return;
 

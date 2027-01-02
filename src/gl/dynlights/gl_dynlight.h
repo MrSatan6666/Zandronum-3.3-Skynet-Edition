@@ -57,9 +57,19 @@ struct FLightNode
 	ADynamicLight * lightsource;
 	FLightNode * nextLight;
 	unsigned slot;		// number of the light, less than gl_NumLightSlots()
+
+	inline ADynamicLight *GetLight() const;
 };
 
 unsigned gl_NumLightSlots();
+
+// What's drawn if the world is a copy: the light for each slot, or else NULL (see r_drawworld.cpp)
+extern ADynamicLight **gl_DrawnLights;
+extern unsigned gl_NumDrawnLights;
+extern ADynamicLight *gl_NoLight;		// never lights anything
+
+// The subsectors and sidedefs that are drawn are others now, so give them the lists.
+void gl_ShowLightLists();
 
 // Number of light nodes in all lighthead[1] (additive) lists.
 extern int gl_numadditivelightnodes;
@@ -110,6 +120,7 @@ public:
 
 	void QueueRelink();
 	void DequeueRelink();
+	unsigned GetSlot();			// gets one if it has none
 
 protected:
 	fixed_t m_offX, m_offY, m_offZ;
@@ -135,6 +146,12 @@ public:
 	float scale;
 
 };
+
+inline ADynamicLight *FLightNode::GetLight() const
+{
+	if (gl_DrawnLights == NULL) return lightsource;
+	return slot < gl_NumDrawnLights ? gl_DrawnLights[slot] : gl_NoLight;
+}
 
 class AVavoomLight : public ADynamicLight
 {

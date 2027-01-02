@@ -75,6 +75,7 @@
 #include "win32/g15/g15.h"
 #include "voicechat.h"
 #include "possession.h"
+#include "r_drawworld.h"
 
 // [AK] Message levels used for cl_identifytarget.
 enum
@@ -483,7 +484,7 @@ void HUD_DrawTargetName( player_t *pPlayer )
 	if ( camera )
 	{
 		// Search for a player or monster directly in front of the camera. If none are found, exit.
-		AActor *pTargetActor = HUD_ScanForTarget( camera );
+		AActor *pTargetActor = HUD_ScanForTarget( R_OriginalOf( camera ));
 		if (( pTargetActor == NULL ) || (( pTargetActor->player == NULL ) && (( pTargetActor->flags3 & MF3_ISMONSTER ) == false )))
 			return;
 
@@ -661,7 +662,7 @@ void HUD_DrawTargetName( player_t *pPlayer )
 				targetInfoMsg += "\n" TEXTCOLOR_DARKGRAY "Is a ghost";
 		}
 
-		if ( pTargetActor->IsFriend( camera ))
+		if ( pTargetActor->IsFriend( R_OriginalOf( camera )))
 		{
 			targetInfoMsg += "\n" TEXTCOLOR_DARKGREEN "Ally";
 		}

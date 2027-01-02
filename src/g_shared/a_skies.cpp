@@ -35,6 +35,7 @@
 #include "actor.h"
 #include "a_sharedglobal.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "p_lnspec.h"
 #include "farchive.h"
 // [BB] New #includes.
@@ -67,6 +68,7 @@ void ASkyViewpoint::Serialize (FArchive &arc)
 
 void ASkyViewpoint::Destroy ()
 {
+	R_ForgetSkyBox (this);
 	// remove all sector references to ourselves.
 	for (int i = 0; i <numsectors; i++)
 	{

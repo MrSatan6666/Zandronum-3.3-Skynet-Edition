@@ -45,6 +45,8 @@
 #include "st_stuff.h"
 #include "dobject.h"
 #include "doomstat.h"
+#include "r_drawworld.h"
+#include "d_logicthread.h"
 #include "g_level.h"
 #include "r_data/r_interpolate.h"
 #include "r_utility.h"
@@ -168,11 +170,11 @@ angle_t FGLRenderer::FrustumAngle()
 void FGLRenderer::SetViewArea()
 {
 	// The render_sector is better suited to represent the current position in GL
-	viewsector = R_PointInSubsector(viewx, viewy)->render_sector;
+	viewsector = R_PointInDrawnSubsector(viewx, viewy)->render_sector;
 
 	// keep the view within the render sector's floor and ceiling
 	// [AK] Allow spectators without physical restrictions to pass through floors/ceilings.
-	if (P_IsSpectatorUnrestricted(mViewActor) == false)
+	if (P_IsSpectatorUnrestricted(mViewActor, &rplayers[consoleplayer]) == false)
 	{
 		fixed_t theZ = viewsector->ceilingplane.ZatPoint (viewx, viewy) - 4*FRACUNIT;
 		if (viewz > theZ)
@@ -423,7 +425,7 @@ void FGLRenderer::CreateScene()
 	for(unsigned i=0;i<portals.Size(); i++) portals[i]->glportal = NULL;
 	gl_spriteindex=0;
 	Bsp.Clock();
-	gl_RenderBSPNode (nodes + numnodes - 1);
+	gl_RenderBSPNode (rnodes + numnodes - 1);
 	Bsp.Unclock();
 
 	// And now the crappy hacks that have to be done to avoid rendering anomalies:
@@ -721,9 +723,9 @@ void FGLRenderer::DrawBlend(sector_t * viewsector)
 	float extra_blue;
 	player_t *player = NULL;
 
-	if (players[consoleplayer].camera != NULL)
+	if (rplayers[consoleplayer].camera != NULL)
 	{
-		player=players[consoleplayer].camera->player;
+		player=rplayers[consoleplayer].camera->player;
 	}
 
 	// don't draw sector based blends when an invulnerability colormap is active
@@ -822,10 +824,10 @@ void FGLRenderer::DrawBlend(sector_t * viewsector)
 		V_AddPlayerBlend(player, blend, 0.5, 175);
 	}
 	
-	if (players[consoleplayer].camera != NULL)
+	if (rplayers[consoleplayer].camera != NULL)
 	{
 		// except for fadeto effects
-		player_t *player = (players[consoleplayer].camera->player != NULL) ? players[consoleplayer].camera->player : &players[consoleplayer];
+		player_t *player = (rplayers[consoleplayer].camera->player != NULL) ? rplayers[consoleplayer].camera->player : &rplayers[consoleplayer];
 		V_AddBlend (player->BlendR, player->BlendG, player->BlendB, player->BlendA, blend);
 	}
 
@@ -858,7 +860,7 @@ void FGLRenderer::EndDrawScene(sector_t * viewsector)
 	// [BB] HUD models need to be rendered here. Make sure that
 	// DrawPlayerSprites is only called once. Either to draw
 	// HUD models or to draw the weapon sprites.
-	const bool renderHUDModel = gl_IsHUDModelForPlayerAvailable( players[consoleplayer].camera->player );
+	const bool renderHUDModel = gl_IsHUDModelForPlayerAvailable( rplayers[consoleplayer].camera->player );
 	if ( renderHUDModel )
 	{
 		// [BB] The HUD model should be drawn over everything else already drawn.
@@ -902,7 +904,7 @@ void FGLRenderer::ProcessScene(bool toscreen)
 	iter_dlightf = iter_dlight = draw_dlight = draw_dlightf = 0;
 	GLPortal::BeginScene();
 
-	int mapsection = R_PointInSubsector(viewx, viewy)->mapsection;
+	int mapsection = R_PointInDrawnSubsector(viewx, viewy)->mapsection;
 	memset(&currentmapsection[0], 0, currentmapsection.Size());
 	currentmapsection[mapsection>>3] |= 1 << (mapsection & 7);
 	DrawScene(toscreen);
@@ -972,6 +974,19 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 	sector_t * retval;
 	gl_UpdateSpriteLights(gl_LinkQueuedLights());
 	R_SetupFrame (camera);
+	// [BB] consoleplayer should be able to toggle the chase cam.
+	// [AK] Don't use the chase cam if they're in free spectate mode.
+	if (camera->player && /*camera->player-rplayers==consoleplayer &&*/
+		(CLIENTDEMO_IsInFreeSpectateMode() == false) &&
+		(camera->player - rplayers != consoleplayer || rplayers[consoleplayer].bSpectating == false) &&
+		((/*camera->player->*/rplayers[consoleplayer].cheats & CF_CHASECAM) || (r_deathcamera && camera->health <= 0)) && camera==camera->player->mo)
+	{
+		mViewActor=NULL;
+	}
+	else
+	{
+		mViewActor=camera;
+	}
 	SetViewArea();
 	if (mLightBuffer != NULL) mLightBuffer->Begin();
 	mAngles.Pitch = clamp<float>((float)((double)(int)(viewpitch))/ANGLE_1, -90, 90);
@@ -982,19 +997,6 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 
 
 
-	// [BB] consoleplayer should be able to toggle the chase cam.
-	// [AK] Don't use the chase cam if they're in free spectate mode.
-	if (camera->player && /*camera->player-players==consoleplayer &&*/
-		(CLIENTDEMO_IsInFreeSpectateMode() == false) &&
-		(camera->player - players != consoleplayer || players[consoleplayer].bSpectating == false) &&
-		((/*camera->player->*/players[consoleplayer].cheats & CF_CHASECAM) || (r_deathcamera && camera->health <= 0)) && camera==camera->player->mo)
-	{
-		mViewActor=NULL;
-	}
-	else
-	{
-		mViewActor=camera;
-	}
 	gl_SpriteCache.BeginView(gl_OcclusionMainView);
 	gl_LevelCache.BeginView(gl_OcclusionMainView);
 
@@ -1048,7 +1050,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 
 	gl_OcclusionMainView = false;
 	gl_frameCount++;	// This counter must be increased right before the interpolations are restored.
-	interpolator.RestoreInterpolations ();
+	if (!R_WorldIsCopied()) interpolator.RestoreInterpolations ();
 	return retval;
 }
 
@@ -1110,12 +1112,13 @@ void FGLRenderer::RenderView (player_t* player)
 
 	GLTarget->RestoreBackground();
 
-	if (player->camera != LastCamera)
+	AActor *const camera = R_OriginalOf(player->camera);
+	if (camera != LastCamera)
 	{
 		// If the camera changed don't interpolate
 		// Otherwise there will be some not so nice effects.
 		R_ResetViewInterpolation();
-		LastCamera=player->camera;
+		LastCamera=camera;
 	}
 
 	mVBO->BindVBO();
@@ -1124,14 +1127,15 @@ void FGLRenderer::RenderView (player_t* player)
 	ResetProfilingData();
 
 	// Get this before everything else
-	if (cl_capfps || r_NoInterpolate) r_TicFrac = FRACUNIT;
-	else r_TicFrac = I_GetTimeFrac (&r_FrameTime);
+	if (cl_capfps || !D_IsInterpolating ()) r_TicFrac = FRACUNIT;
+	else r_TicFrac = R_DrawnTicFrac ();
 	gl_frameMS = I_MSTime();
 
 	P_FindParticleSubsectors ();
 
 	// prepare all camera textures that have been used in the last frame
-	FCanvasTextureInfo::UpdateAll();
+	// [Karto] A step can add the first one, and the world isn't copied anymore after it.
+	if (!R_WorldIsCopied ()) FCanvasTextureInfo::UpdateAll();
 
 
 	// I stopped using BaseRatioSizes here because the information there wasn't well presented.
@@ -1154,8 +1158,7 @@ void FGLRenderer::RenderView (player_t* player)
 	SetFixedColormap (player);
 
 	// Check if there's some lights. If not some code can be skipped.
-	TThinkerIterator<ADynamicLight> it(STAT_DLIGHT);
-	GLRenderer->mLightCount = ((it.Next()) != NULL);
+	GLRenderer->mLightCount = R_AreLightsDrawn();
 
 	sector_t * viewsector = RenderViewpoint(player->camera, NULL, FieldOfView * 360.0f / FINEANGLES, ratio, fovratio, true, true);
 	EndDrawScene(viewsector);
@@ -1181,15 +1184,14 @@ void FGLRenderer::WriteSavePic (player_t *player, FILE *file, int width, int hei
 	SetFixedColormap(player);
 
 	// Check if there's some lights. If not some code can be skipped.
-	TThinkerIterator<ADynamicLight> it(STAT_DLIGHT);
-	GLRenderer->mLightCount = ((it.Next()) != NULL);
+	GLRenderer->mLightCount = R_AreLightsDrawn();
 
 	// The particle lists are from the last drawn frame. Particles that were
 	// freed and reused since then can make them loop forever (a hang that
 	// eats all memory when saving with many particles flying).
 	P_FindParticleSubsectors ();
 
-	sector_t *viewsector = RenderViewpoint(players[consoleplayer].camera, &bounds, 
+	sector_t *viewsector = RenderViewpoint(rplayers[consoleplayer].camera, &bounds, 
 								FieldOfView * 360.0f / FINEANGLES, 1.6f, 1.6f, true, false);
 	gl_State.Disable(GL_STENCIL_TEST);
 	screen->Begin2D(false);

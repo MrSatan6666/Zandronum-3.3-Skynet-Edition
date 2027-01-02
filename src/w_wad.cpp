@@ -48,6 +48,7 @@
 #include "cmdlib.h"
 #include "c_dispatch.h"
 #include "w_wad.h"
+#include "d_logicthread.h"
 #include "w_zip.h"
 #include "m_crc32.h"
 #include "v_text.h"
@@ -1526,9 +1527,10 @@ FWadLump & FWadLump::operator= (const FWadLump &copy)
 FWadLump::FWadLump(FResourceLump *lump, bool alwayscache)
 : FileReader()
 {
-	FileReader *f = lump->GetReader();
+	// The position in a file is shared by everything that's read from it.
+	FileReader *f = alwayscache || D_StepIsRunning() ? NULL : lump->GetReader();
 
-	if (f != NULL && f->GetFile() != NULL && !alwayscache)
+	if (f != NULL && f->GetFile() != NULL)
 	{
 		// Uncompressed lump in a file
 		File = f->GetFile();

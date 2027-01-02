@@ -7,6 +7,7 @@
 #include "gl/system/gl_system.h"
 #include "c_cvars.h"
 #include "r_state.h"
+#include "r_drawworld.h"
 #include "r_utility.h"
 #include "g_level.h"
 #include "d_player.h"
@@ -67,7 +68,7 @@ void FSpriteCache::BeginView(bool active)
 	mActive = active && gl_spritecache && !gl_ManySpriteHelpers() && glset.lightmode != 8;
 	if (!mActive) return;
 
-	const FKey key = { gl_SpriteLightFrame(), FBaseCVar::ChangeCount, gl_SpriteAtlas.Generation(), getExtraLight(), gl_fixedcolormap, GLRenderer->mViewActor, sectors };
+	const FKey key = { gl_SpriteLightFrame(), FBaseCVar::ChangeCount, gl_SpriteAtlas.Generation(), getExtraLight(), gl_fixedcolormap, GLRenderer->mViewActor, rsectors };
 	if (key == last && mSectors.Size() == (unsigned)numsectors) return;
 	last = key;
 	mAtlasGeneration = key.atlas;
@@ -167,7 +168,7 @@ void FSpriteCache::Store(const GLSprite *sprite, int renderclass, float ul, floa
 // [Karto] Walking a list of thousands of things waits for memory at each step. With them listed, it can be asked for ahead.
 void FSpriteCache::ListThings(sector_t *sector, AActor **things, unsigned count)
 {
-	if (!mActive || sector != &sectors[sector->sectornum]) return;
+	if (!mActive || sector != &rsectors[sector->sectornum]) return;
 	FSectorEntries &se = mSectors[sector->sectornum];
 	if (se.serial != mSerial || se.made || se.listed) return;
 	se.start = mEntries.Reserve(count);
@@ -223,7 +224,7 @@ void FSpriteCache::MakeEntries(FSectorEntries &se, sector_t *sector)
 
 bool FSpriteCache::AddSector(sector_t *sector, TArray<FSpritePick> &picks)
 {
-	if (!mActive || GLRenderer->mCurrentPortal != NULL || sector != &sectors[sector->sectornum]) return false;
+	if (!mActive || GLRenderer->mCurrentPortal != NULL || sector != &rsectors[sector->sectornum]) return false;
 	FSectorEntries &se = mSectors[sector->sectornum];
 	if (se.serial != mSerial)
 	{

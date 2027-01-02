@@ -41,6 +41,7 @@
 #include "gl/system/gl_system.h"
 #include "c_dispatch.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "vectors.h"
 #include "gl/gl_functions.h"
 #include "g_level.h"
@@ -233,7 +234,8 @@ bool gl_CalcLight(Plane & p, ADynamicLight * light, FLightSetup &out, int desatu
 	{
 		return false;
 	}
-	if (light->owned && light->target != NULL && !light->target->IsVisibleToPlayer())
+	// The copies for drawing only have what's visible.
+	if (!R_WorldIsCopied() && light->owned && light->target != NULL && !light->target->IsVisibleToPlayer())
 	{
 		return false;
 	}

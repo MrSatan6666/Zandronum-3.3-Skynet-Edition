@@ -48,6 +48,9 @@ public:
 	void GetFlash(PalEntry &rgb, int &amount);
 	int GetPageCount();
 	bool Begin2D(bool copy3d);
+	void StartRecording2D();
+	void StopRecording2D() { mRecording = false; }
+	void DrawRecorded2D();
 	void GetHitlist(BYTE *hitlist);
 	void GameRestart();
 
@@ -105,6 +108,28 @@ private:
 	int mFrameCopyWidth, mFrameCopyHeight;
 	bool mFrameCorrected;		// the last frame that was shown went through the shader
 	bool mGammaRampSet;			// the gamma ramp of the monitor was changed
+
+	struct FRecorded2D
+	{
+		enum EType { Texture, Line, Pixel, Rect, DimRect, Flat, Poly } type;
+		FTexture *tex;
+		DrawParms parms;
+		int x1, y1, x2, y2;
+		int palcolor;
+		uint32 color;
+		float amount;				// for Dim
+		bool local;					// for FlatFill
+		unsigned firstpoint;		// for FillSimplePoly
+		int npoints;
+		double originx, originy, scalex, scaley;
+		angle_t rotation;
+		FDynamicColormap *colormap;
+		int lightlevel;
+	};
+	bool mRecording = false;
+	TArray<FRecorded2D> mRecorded;
+	TArray<FVector2> mRecordedPoints;
+	FRecorded2D *Record2D(FRecorded2D::EType type);
 
 	PalEntry SourcePalette[256];
 	BYTE *ScreenshotBuffer;

@@ -42,6 +42,7 @@
 #include "a_sharedglobal.h"
 #include "prefetch.h"
 #include "r_defs.h"
+#include "r_drawworld.h"
 #include "r_sky.h"
 #include "r_utility.h"
 #include "g_level.h"
@@ -211,7 +212,7 @@ void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 	gl_RenderState.Apply();
 	while (node)
 	{
-		ADynamicLight * light = node->lightsource;
+		ADynamicLight * light = node->GetLight();
 		
 		if (light->flags2&MF2_DORMANT)
 		{
@@ -322,7 +323,7 @@ bool GLFlat::SetupSubsectorLights(bool lightsapplied, subsector_t * sub)
 		FLightNode * node = sub->lighthead[i];
 		while (node)
 		{
-			ADynamicLight * light = node->lightsource;
+			ADynamicLight * light = node->GetLight();
 			
 			if (light->flags2&MF2_DORMANT)
 			{
@@ -390,7 +391,7 @@ void GLFlat::DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix,
 	{
 		// The subsector is given by the slot. The vertices also depend on the plane,
 		// the texture matrix and the vertex attributes, which the batch adds itself.
-		FBatchCacheSlot &slot = FlatCacheSlots[(sub - subsectors) * FLAT_SLOTS_PER_SUBSECTOR + slotkind];
+		FBatchCacheSlot &slot = FlatCacheSlots[(sub - rsubsectors) * FLAT_SLOTS_PER_SUBSECTOR + slotkind];
 		if (gl_Batch.BeginCachedPrimitive(GL_TRIANGLE_FAN, *flatkey, slot))
 		{
 			flatvertices += sub->numlines;
@@ -443,7 +444,7 @@ bool GLFlat::DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *
 		const BYTE *ssflags = &gl_drawinfo->ss_renderflags[0];
 		for (int i=0; i<sector->subsectorcount; i++)
 		{
-			if (!(ssflags[sector->subsectors[i] - subsectors] & renderflags)) return false;
+			if (!(ssflags[sector->subsectors[i] - rsubsectors] & renderflags)) return false;
 		}
 	}
 
@@ -512,10 +513,10 @@ static void MakeSectorParts()
 	{
 		SectorPartStart[i] = SectorParts.Size();
 		SectorVertices[i] = 0;
-		for (int j = 0; j < sectors[i].subsectorcount; j++)
+		for (int j = 0; j < rsectors[i].subsectorcount; j++)
 		{
-			const subsector_t *sub = sectors[i].subsectors[j];
-			const FSectorPart part = { int(sub - subsectors), sub->numlines > 2 ? (sub->numlines - 2) * 3 : 0 };
+			const subsector_t *sub = rsectors[i].subsectors[j];
+			const FSectorPart part = { int(sub - rsubsectors), sub->numlines > 2 ? (sub->numlines - 2) * 3 : 0 };
 			SectorParts.Push(part);
 			SectorVertices[i] += sub->numlines;
 		}
@@ -527,11 +528,11 @@ static void MakeSectorParts()
 void gl_DrawStaticParts(int sectornum, int renderflags, unsigned int first, bool lights)
 {
 	const BYTE *ssflags = &gl_drawinfo->ss_renderflags[0];
-	const FSectorPart *part = &SectorParts[SectorPartStart[sectornum]], *end = part + sectors[sectornum].subsectorcount;
+	const FSectorPart *part = &SectorParts[SectorPartStart[sectornum]], *end = part + rsectors[sectornum].subsectorcount;
 	unsigned int pos = first, start = pos;
 	for (; part < end; part++)
 	{
-		const subsector_t *sub = &subsectors[part->subsector];
+		const subsector_t *sub = &rsubsectors[part->subsector];
 		if (!(ssflags[part->subsector] & renderflags) || (lights && (sub->lighthead[0] != NULL || sub->lighthead[1] != NULL)))
 		{
 			if (pos > start) gl_Batch.QueueStaticRange(start, pos - start);
@@ -570,7 +571,7 @@ bool GLFlat::DrawStaticSector(int pass, const FPlaneTextureMatrix *matrix, const
 	for (int i = 0; lights && i < sector->subsectorcount; i++)
 	{
 		subsector_t *sub = sector->subsectors[i];
-		if (!(ssflags[sub - subsectors] & renderflags) || (sub->lighthead[0] == NULL && sub->lighthead[1] == NULL)) continue;
+		if (!(ssflags[sub - rsubsectors] & renderflags) || (sub->lighthead[0] == NULL && sub->lighthead[1] == NULL)) continue;
 		SetupSubsectorLights(false, sub);
 		DrawSubsector(sub, matrix, &flatkey, slotkind);
 	}
@@ -634,7 +635,7 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 			{
 				subsector_t * sub = sector->subsectors[i];
 				// This is just a quick hack to make translucent 3D floors and portals work.
-				if (gl_drawinfo->ss_renderflags[sub-subsectors]&renderflags || istrans)
+				if (gl_drawinfo->ss_renderflags[sub-rsubsectors]&renderflags || istrans)
 				{
 					if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, sub);
 					glDrawArrays(GL_TRIANGLE_FAN, index, sub->numlines);
@@ -664,9 +665,9 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 				{
 					const subsector_t *next = sector->subsectors[i + 4];
 					PREFETCH_MEMORY(&next->lighthead[0]);
-					if (pkey != NULL) PREFETCH_MEMORY(&FlatCacheSlots[(next - subsectors) * FLAT_SLOTS_PER_SUBSECTOR + ownslot]);
+					if (pkey != NULL) PREFETCH_MEMORY(&FlatCacheSlots[(next - rsubsectors) * FLAT_SLOTS_PER_SUBSECTOR + ownslot]);
 				}
-				if (gl_drawinfo->ss_renderflags[sub-subsectors]&renderflags || istrans)
+				if (gl_drawinfo->ss_renderflags[sub-rsubsectors]&renderflags || istrans)
 				{
 					if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, sub);
 					DrawSubsector(sub, matrix, pkey, (renderflags & SSRF_RENDER3DPLANES) ? otherslot : ownslot);
@@ -767,7 +768,7 @@ void GLFlat::Draw(int pass)
 			{
 				subsector_t * sub = sector->subsectors[i];
 
-				if (gl_drawinfo->ss_renderflags[sub-subsectors]&renderflags)
+				if (gl_drawinfo->ss_renderflags[sub-rsubsectors]&renderflags)
 				{
 					DrawSubsectorLights(sub, pass);
 				}
@@ -968,7 +969,7 @@ void GLFlat::ProcessSector(sector_t * frontsector)
 #endif
 
 	// Get the real sector for this one.
-	sector=&sectors[frontsector->sectornum];	
+	sector=&rsectors[frontsector->sectornum];	
 	extsector_t::xfloor &x = sector->e->XFloor;
 	this->sub=NULL;
 
@@ -1096,7 +1097,7 @@ void GLFlat::ProcessSector(sector_t * frontsector)
 	cacheable = false;
 	if (x.ffloors.Size())
 	{
-		player_t * player=players[consoleplayer].camera->player;
+		player_t * player=rplayers[consoleplayer].camera->player;
 
 		renderflags=SSRF_RENDER3DPLANES;
 		srf |= SSRF_RENDER3DPLANES;

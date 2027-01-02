@@ -238,8 +238,13 @@ void DWaitingCommand::Serialize (FArchive &arc)
 	arc << Command << TicsLeft << IsUnsafe;
 }
 
+// [Karto] They could do anything, so the logic thread may not run while there are any.
+static int NumWaitingCommands;
+bool C_IsCommandWaiting () { return NumWaitingCommands > 0; }
+
 DWaitingCommand::DWaitingCommand ()
 {
+	NumWaitingCommands++;
 	Command = NULL;
 	TicsLeft = 1;
 	IsUnsafe = false;
@@ -247,6 +252,7 @@ DWaitingCommand::DWaitingCommand ()
 
 DWaitingCommand::DWaitingCommand (const char *cmd, int tics, bool unsafe)
 {
+	NumWaitingCommands++;
 	Command = copystring (cmd);
 	TicsLeft = tics+1;
 	IsUnsafe = unsafe;
@@ -254,6 +260,7 @@ DWaitingCommand::DWaitingCommand (const char *cmd, int tics, bool unsafe)
 
 DWaitingCommand::~DWaitingCommand ()
 {
+	NumWaitingCommands--;
 	if (Command != NULL)
 	{
 		delete[] Command;

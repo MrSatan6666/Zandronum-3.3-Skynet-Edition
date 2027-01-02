@@ -40,6 +40,7 @@
 
 #include "gl/system/gl_system.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "p_lnspec.h"
 #include "a_sharedglobal.h"
 #include "g_level.h"
@@ -342,7 +343,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 	if (!gl_insetuphelper) ::SplitWall.Clock();
 
 #ifdef _DEBUG
-	if (seg->linedef-lines==1)
+	if (seg->linedef-rlines==1)
 	{
 		int a = 0;
 	}
@@ -1488,7 +1489,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	sector_t * realback;
 
 #ifdef _DEBUG
-	if (seg->linedef-lines==4)
+	if (seg->linedef-rlines==4)
 	{
 		int a = 0;
 	}
@@ -1507,8 +1508,8 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 	else
 	{
 		// Need these for aligning the textures
-		realfront = &sectors[frontsector->sectornum];
-		realback = backsector? &sectors[backsector->sectornum] : NULL;
+		realfront = &rsectors[frontsector->sectornum];
+		realback = backsector? &rsectors[backsector->sectornum] : NULL;
 	}
 
 	if (seg->sidedef == seg->linedef->sidedef[0])

@@ -1289,17 +1289,22 @@ bool AActor::CheckLocalView (int playernum) const
 
 bool AActor::IsVisibleToPlayer() const
 {
+	return IsVisibleToPlayer(players);
+}
+
+bool AActor::IsVisibleToPlayer(player_t *list) const
+{
 	// [BB] Safety check. This should never be NULL. Nevertheless, we return true to leave the default ZDoom behavior unaltered.
-	if ( players[consoleplayer].camera == NULL )
+	if ( list[consoleplayer].camera == NULL )
 		return true;
  
 	// [BB] We continue to use our old team visibility check.
 	//if (VisibleToTeam != 0 && teamplay &&
 	//	(signed)(VisibleToTeam-1) != players[consoleplayer].userinfo.GetTeam())
-	if ( TEAM_IsActorVisibleToPlayer( this, players[consoleplayer].camera->player ) == false )
+	if ( TEAM_IsActorVisibleToPlayer( this, list[consoleplayer].camera->player ) == false )
 		return false;
 
-	const player_t* pPlayer = players[consoleplayer].camera->player;
+	const player_t* pPlayer = list[consoleplayer].camera->player;
 
 	if(pPlayer && pPlayer->mo && GetClass()->ActorInfo->VisibleToPlayerClass.Size() > 0)
 	{

@@ -40,6 +40,7 @@
 
 #include "a_sharedglobal.h"
 #include "r_utility.h"
+#include "r_drawworld.h"
 #include "r_defs.h"
 #include "r_sky.h"
 #include "g_level.h"
@@ -118,7 +119,7 @@ static void StartFailedSearches()
 
 static inline bool HasFailed(int fake, const subsector_t *sub, fixed_t planez)
 {
-	const FFailedSearch &f = FailedSearches[fake][sub - subsectors];
+	const FFailedSearch &f = FailedSearches[fake][sub - rsubsectors];
 	return f.stamp == FailedStamp && f.planez == planez;
 }
 
@@ -127,7 +128,7 @@ static inline bool SearchFailed(int fake, const subsector_t *sub, fixed_t planez
 {
 	if (!FailedAtTexture && FailedCanRemember)
 	{
-		FFailedSearch &f = FailedSearches[fake][sub - subsectors];
+		FFailedSearch &f = FailedSearches[fake][sub - rsubsectors];
 		f.stamp = FailedStamp;
 		f.planez = planez;
 	}
@@ -190,7 +191,7 @@ bool FDrawInfo::SearchFakePlane(int fake, subsector_t *sub, fixed_t planez)
 	FKeptSearch *kept = NULL;
 	if (KeptUsable)
 	{
-		kept = &KeptSearches[fake][sub - subsectors];
+		kept = &KeptSearches[fake][sub - rsubsectors];
 		if (kept->serial == KeptSerial && kept->planez == planez)
 		{
 			if (kept->count < 0) return false;
@@ -459,8 +460,8 @@ bool FDrawInfo::DoOneSectorUpper(subsector_t * subsec, fixed_t planez)
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;	
-		backsub->validcount=validcount;
+		if (backsub->validcount == R_ValidCount()) continue;	
+		backsub->validcount=R_ValidCount();
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -524,8 +525,8 @@ bool FDrawInfo::DoOneSectorLower(subsector_t * subsec, fixed_t planez)
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;	
-		backsub->validcount=validcount;
+		if (backsub->validcount == R_ValidCount()) continue;	
+		backsub->validcount=R_ValidCount();
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -590,8 +591,8 @@ bool FDrawInfo::DoFakeBridge(subsector_t * subsec, fixed_t planez)
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;	
-		backsub->validcount=validcount;
+		if (backsub->validcount == R_ValidCount()) continue;	
+		backsub->validcount=R_ValidCount();
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -646,8 +647,8 @@ bool FDrawInfo::DoFakeCeilingBridge(subsector_t * subsec, fixed_t planez)
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;	
-		backsub->validcount=validcount;
+		if (backsub->validcount == R_ValidCount()) continue;	
+		backsub->validcount=R_ValidCount();
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -701,13 +702,13 @@ void FDrawInfo::HandleMissingTextures()
 	{
 		if (!MissingUpperTextures[i].seg) continue;
 		HandledSubsectors.Clear();
-		validcount++;
+		R_ValidCount()++;
 
 		if (MissingUpperTextures[i].planez > viewz) 
 		{
 			// close the hole only if all neighboring sectors are an exact height match
 			// Otherwise just fill in the missing textures.
-			MissingUpperTextures[i].sub->validcount=validcount;
+			MissingUpperTextures[i].sub->validcount=R_ValidCount();
 			if (SearchFakePlane(FAKE_UPPER, MissingUpperTextures[i].sub, MissingUpperTextures[i].planez))
 			{
 				sector_t * sec = MissingUpperTextures[i].seg->backsector;
@@ -744,7 +745,7 @@ void FDrawInfo::HandleMissingTextures()
 		if (!MissingUpperTextures[i].seg->PartnerSeg) continue;
 		subsector_t *backsub = MissingUpperTextures[i].seg->PartnerSeg->Subsector;
 		if (!backsub) continue;
-		validcount++;
+		R_ValidCount()++;
 		HandledSubsectors.Clear();
 
 		{
@@ -752,7 +753,7 @@ void FDrawInfo::HandleMissingTextures()
 			sector_t * fakesector = gl_FakeFlat(MissingUpperTextures[i].seg->frontsector, &fake, false);
 			fixed_t planez = fakesector->GetPlaneTexZ(sector_t::ceiling);
 
-			backsub->validcount=validcount;
+			backsub->validcount=R_ValidCount();
 			if (SearchFakePlane(FAKE_CEILINGBRIDGE, backsub, planez))
 			{
 				// The mere fact that this seg has been added to the list means that the back sector
@@ -773,13 +774,13 @@ void FDrawInfo::HandleMissingTextures()
 	{
 		if (!MissingLowerTextures[i].seg) continue;
 		HandledSubsectors.Clear();
-		validcount++;
+		R_ValidCount()++;
 
 		if (MissingLowerTextures[i].planez < viewz) 
 		{
 			// close the hole only if all neighboring sectors are an exact height match
 			// Otherwise just fill in the missing textures.
-			MissingLowerTextures[i].sub->validcount=validcount;
+			MissingLowerTextures[i].sub->validcount=R_ValidCount();
 			if (SearchFakePlane(FAKE_LOWER, MissingLowerTextures[i].sub, MissingLowerTextures[i].planez))
 			{
 				sector_t * sec = MissingLowerTextures[i].seg->backsector;
@@ -815,7 +816,7 @@ void FDrawInfo::HandleMissingTextures()
 		if (!MissingLowerTextures[i].seg->PartnerSeg) continue;
 		subsector_t *backsub = MissingLowerTextures[i].seg->PartnerSeg->Subsector;
 		if (!backsub) continue;
-		validcount++;
+		R_ValidCount()++;
 		HandledSubsectors.Clear();
 
 		{
@@ -823,7 +824,7 @@ void FDrawInfo::HandleMissingTextures()
 			sector_t * fakesector = gl_FakeFlat(MissingLowerTextures[i].seg->frontsector, &fake, false);
 			fixed_t planez = fakesector->GetPlaneTexZ(sector_t::floor);
 
-			backsub->validcount=validcount;
+			backsub->validcount=R_ValidCount();
 			if (SearchFakePlane(FAKE_BRIDGE, backsub, planez))
 			{
 				// The mere fact that this seg has been added to the list means that the back sector
@@ -854,7 +855,7 @@ void FDrawInfo::HandleMissingTextures()
 
 void FDrawInfo::DrawUnhandledMissingTextures()
 {
-	validcount++;
+	R_ValidCount()++;
 	for(int i=MissingUpperSegs.Size()-1; i>=0; i--)
 	{
 		int index = MissingUpperSegs[i].MTI_Index;
@@ -863,8 +864,8 @@ void FDrawInfo::DrawUnhandledMissingTextures()
 		seg_t * seg = MissingUpperSegs[i].seg;
 
 		// already done!
-		if (seg->linedef->validcount==validcount) continue;		// already done
-		seg->linedef->validcount=validcount;
+		if (seg->linedef->validcount==R_ValidCount()) continue;		// already done
+		seg->linedef->validcount=R_ValidCount();
 		if (seg->frontsector->GetPlaneTexZ(sector_t::ceiling) < viewz) continue;	// out of sight
 		//if (seg->frontsector->ceilingpic==skyflatnum) continue;
 
@@ -877,7 +878,7 @@ void FDrawInfo::DrawUnhandledMissingTextures()
 		if (!glset.notexturefill) FloodUpperGap(seg);
 	}
 
-	validcount++;
+	R_ValidCount()++;
 	for(int i=MissingLowerSegs.Size()-1; i>=0; i--)
 	{
 		int index = MissingLowerSegs[i].MTI_Index;
@@ -886,8 +887,8 @@ void FDrawInfo::DrawUnhandledMissingTextures()
 		seg_t * seg = MissingLowerSegs[i].seg;
 
 		// already done!
-		if (seg->linedef->validcount==validcount) continue;		// already done
-		seg->linedef->validcount=validcount;
+		if (seg->linedef->validcount==R_ValidCount()) continue;		// already done
+		seg->linedef->validcount=R_ValidCount();
 		if (!(sectorrenderflags[seg->backsector->sectornum] & SSRF_RENDERFLOOR)) continue;
 		if (seg->frontsector->GetPlaneTexZ(sector_t::floor) > viewz) continue;	// out of sight
 		if (seg->backsector->transdoor) continue;
@@ -990,7 +991,7 @@ bool FDrawInfo::CollectSubsectorsFloor(subsector_t * sub, sector_t * anchor)
 {
 
 	// mark it checked
-	sub->validcount=validcount;
+	sub->validcount=R_ValidCount();
 
 
 	// We must collect any subsector that either is connected to this one with a miniseg
@@ -999,7 +1000,7 @@ bool FDrawInfo::CollectSubsectorsFloor(subsector_t * sub, sector_t * anchor)
 	if (!(sub->flags & SSECF_DEGENERATE)) 
 	{
 		// Is not being rendered so don't bother.
-		if (!(ss_renderflags[DWORD(sub-subsectors)]&SSRF_PROCESSED)) return true;
+		if (!(ss_renderflags[DWORD(sub-rsubsectors)]&SSRF_PROCESSED)) return true;
 
 		if (sub->render_sector->GetTexture(sector_t::floor) != anchor->GetTexture(sector_t::floor) ||
 			sub->render_sector->GetPlaneTexZ(sector_t::floor)!=anchor->GetPlaneTexZ(sector_t::floor) ||
@@ -1022,7 +1023,7 @@ bool FDrawInfo::CollectSubsectorsFloor(subsector_t * sub, sector_t * anchor)
 			// could be an anchor itself.
 			if (!CheckAnchorFloor (backsub)) // must not be an anchor itself!
 			{
-				if (backsub->validcount!=validcount) 
+				if (backsub->validcount!=R_ValidCount()) 
 				{
 					if (!CollectSubsectorsFloor (backsub, anchor)) return false;
 				}
@@ -1092,7 +1093,7 @@ bool FDrawInfo::CheckAnchorCeiling(subsector_t * sub)
 bool FDrawInfo::CollectSubsectorsCeiling(subsector_t * sub, sector_t * anchor)
 {
 	// mark it checked
-	sub->validcount=validcount;
+	sub->validcount=R_ValidCount();
 
 
 	// We must collect any subsector that either is connected to this one with a miniseg
@@ -1101,7 +1102,7 @@ bool FDrawInfo::CollectSubsectorsCeiling(subsector_t * sub, sector_t * anchor)
 	if (!(sub->flags & SSECF_DEGENERATE)) 
 	{
 		// Is not being rendererd so don't bother.
-		if (!(ss_renderflags[DWORD(sub-subsectors)]&SSRF_PROCESSED)) return true;
+		if (!(ss_renderflags[DWORD(sub-rsubsectors)]&SSRF_PROCESSED)) return true;
 
 		if (sub->render_sector->GetTexture(sector_t::ceiling)!=anchor->GetTexture(sector_t::ceiling) ||
 			sub->render_sector->GetPlaneTexZ(sector_t::ceiling)!=anchor->GetPlaneTexZ(sector_t::ceiling) ||
@@ -1123,7 +1124,7 @@ bool FDrawInfo::CollectSubsectorsCeiling(subsector_t * sub, sector_t * anchor)
 			// could be an anchor itself.
 			if (!CheckAnchorCeiling (backsub)) // must not be an anchor itself!
 			{
-				if (backsub->validcount!=validcount) 
+				if (backsub->validcount!=R_ValidCount()) 
 				{
 					if (!CollectSubsectorsCeiling (backsub, anchor)) return false;
 				}
@@ -1155,14 +1156,14 @@ void FDrawInfo::HandleHackedSubsectors()
 	totalssms.Reset();
 	totalssms.Clock();
 
-	viewsubsector = R_PointInSubsector(viewx, viewy);
+	viewsubsector = R_PointInDrawnSubsector(viewx, viewy);
 
 	// Each subsector may only be processed once in this loop!
-	validcount++;
+	R_ValidCount()++;
 	for(unsigned int i=0;i<SubsectorHacks.Size();i++)
 	{
 		subsector_t * sub = SubsectorHacks[i].sub;
-		if (sub->validcount!=validcount && CheckAnchorFloor(sub))
+		if (sub->validcount!=R_ValidCount() && CheckAnchorFloor(sub))
 		{
 			// Now collect everything that is connected with this subsector.
 			HandledSubsectors.Clear();
@@ -1188,11 +1189,11 @@ void FDrawInfo::HandleHackedSubsectors()
 	}
 
 	// Each subsector may only be processed once in this loop!
-	validcount++;
+	R_ValidCount()++;
 	for(unsigned int i=0;i<SubsectorHacks.Size();i++)
 	{
 		subsector_t * sub = SubsectorHacks[i].sub;
-		if (sub->validcount!=validcount && CheckAnchorCeiling(sub))
+		if (sub->validcount!=R_ValidCount() && CheckAnchorCeiling(sub))
 		{
 			// Now collect everything that is connected with this subsector.
 			HandledSubsectors.Clear();
@@ -1251,13 +1252,13 @@ void FDrawInfo::AddCeilingStack(sector_t * sec)
 void FDrawInfo::CollectSectorStacksCeiling(subsector_t * sub, sector_t * anchor)
 {
 	// mark it checked
-	sub->validcount=validcount;
+	sub->validcount=R_ValidCount();
 
 	// Has a sector stack or skybox itself!
 	if (sub->render_sector->portals[sector_t::ceiling] != NULL) return;
 
 	// Don't bother processing unrendered subsectors
-	if (sub->numlines>2 && !(ss_renderflags[DWORD(sub-subsectors)]&SSRF_PROCESSED)) return;
+	if (sub->numlines>2 && !(ss_renderflags[DWORD(sub-rsubsectors)]&SSRF_PROCESSED)) return;
 
 	// Must be the exact same visplane
 	sector_t * me = gl_FakeFlat(sub->render_sector, &fakesec, false);
@@ -1284,7 +1285,7 @@ void FDrawInfo::CollectSectorStacksCeiling(subsector_t * sub, sector_t * anchor)
 		{
 			subsector_t * backsub = seg->PartnerSeg->Subsector;
 
-			if (backsub->validcount!=validcount) CollectSectorStacksCeiling (backsub, anchor);
+			if (backsub->validcount!=R_ValidCount()) CollectSectorStacksCeiling (backsub, anchor);
 		}
 	}
 }
@@ -1298,13 +1299,13 @@ void FDrawInfo::CollectSectorStacksCeiling(subsector_t * sub, sector_t * anchor)
 void FDrawInfo::CollectSectorStacksFloor(subsector_t * sub, sector_t * anchor)
 {
 	// mark it checked
-	sub->validcount=validcount;
+	sub->validcount=R_ValidCount();
 
 	// Has a sector stack or skybox itself!
 	if (sub->render_sector->portals[sector_t::floor] != NULL) return;
 
 	// Don't bother processing unrendered subsectors
-	if (sub->numlines>2 && !(ss_renderflags[DWORD(sub-subsectors)]&SSRF_PROCESSED)) return;
+	if (sub->numlines>2 && !(ss_renderflags[DWORD(sub-rsubsectors)]&SSRF_PROCESSED)) return;
 
 	// Must be the exact same visplane
 	sector_t * me = gl_FakeFlat(sub->render_sector, &fakesec, false);
@@ -1331,7 +1332,7 @@ void FDrawInfo::CollectSectorStacksFloor(subsector_t * sub, sector_t * anchor)
 		{
 			subsector_t * backsub = seg->PartnerSeg->Subsector;
 
-			if (backsub->validcount!=validcount) CollectSectorStacksFloor (backsub, anchor);
+			if (backsub->validcount!=R_ValidCount()) CollectSectorStacksFloor (backsub, anchor);
 		}
 	}
 }
@@ -1347,7 +1348,7 @@ void FDrawInfo::ProcessSectorStacks()
 	unsigned int i;
 	sector_t fake;
 
-	validcount++;
+	R_ValidCount()++;
 	for (i=0;i<CeilingStacks.Size (); i++)
 	{
 		sector_t *sec = gl_FakeFlat(CeilingStacks[i], &fake, false);
@@ -1355,7 +1356,7 @@ void FDrawInfo::ProcessSectorStacks()
 		if (portal != NULL) for(int k=0;k<sec->subsectorcount;k++)
 		{
 			subsector_t * sub = sec->subsectors[k];
-			if (ss_renderflags[sub-subsectors] & SSRF_PROCESSED)
+			if (ss_renderflags[sub-rsubsectors] & SSRF_PROCESSED)
 			{
 				HandledSubsectors.Clear();
 				for(DWORD j=0;j<sub->numlines;j++)
@@ -1365,13 +1366,13 @@ void FDrawInfo::ProcessSectorStacks()
 					{
 						subsector_t * backsub = seg->PartnerSeg->Subsector;
 
-						if (backsub->validcount!=validcount) CollectSectorStacksCeiling (backsub, sec);
+						if (backsub->validcount!=R_ValidCount()) CollectSectorStacksCeiling (backsub, sec);
 					}
 				}
 				for(unsigned int j=0;j<HandledSubsectors.Size();j++)
 				{				
 					subsector_t *sub = HandledSubsectors[j];
-					ss_renderflags[DWORD(sub-subsectors)] &= ~SSRF_RENDERCEILING;
+					ss_renderflags[DWORD(sub-rsubsectors)] &= ~SSRF_RENDERCEILING;
 
 					if (sub->portalcoverage[sector_t::ceiling].subsectors == NULL)
 					{
@@ -1391,7 +1392,7 @@ void FDrawInfo::ProcessSectorStacks()
 		}
 	}
 
-	validcount++;
+	R_ValidCount()++;
 	for (i=0;i<FloorStacks.Size (); i++)
 	{
 		sector_t *sec = gl_FakeFlat(FloorStacks[i], &fake, false);
@@ -1399,7 +1400,7 @@ void FDrawInfo::ProcessSectorStacks()
 		if (portal != NULL) for(int k=0;k<sec->subsectorcount;k++)
 		{
 			subsector_t * sub = sec->subsectors[k];
-			if (ss_renderflags[sub-subsectors] & SSRF_PROCESSED)
+			if (ss_renderflags[sub-rsubsectors] & SSRF_PROCESSED)
 			{
 				HandledSubsectors.Clear();
 				for(DWORD j=0;j<sub->numlines;j++)
@@ -1409,14 +1410,14 @@ void FDrawInfo::ProcessSectorStacks()
 					{
 						subsector_t	* backsub = seg->PartnerSeg->Subsector;
 
-						if (backsub->validcount!=validcount) CollectSectorStacksFloor (backsub, sec);
+						if (backsub->validcount!=R_ValidCount()) CollectSectorStacksFloor (backsub, sec);
 					}
 				}
 
 				for(unsigned int j=0;j<HandledSubsectors.Size();j++)
 				{				
 					subsector_t *sub = HandledSubsectors[j];
-					ss_renderflags[DWORD(sub-subsectors)] &= ~SSRF_RENDERFLOOR;
+					ss_renderflags[DWORD(sub-rsubsectors)] &= ~SSRF_RENDERFLOOR;
 
 					if (sub->portalcoverage[sector_t::floor].subsectors == NULL)
 					{

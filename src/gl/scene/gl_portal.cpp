@@ -41,6 +41,7 @@
 
 #include "gl/system/gl_system.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "vectors.h"
 #include "c_dispatch.h"
 #include "doomstat.h"
@@ -634,13 +635,13 @@ void GLSkyboxPortal::DrawContents()
 
 	GLRenderer->mViewActor = origin;
 
-	validcount++;
+	R_ValidCount()++;
 	inskybox=true;
 	GLRenderer->SetupView(viewx, viewy, viewz, viewangle, !!(MirrorFlag&1), !!(PlaneMirrorFlag&1));
 	GLRenderer->SetViewArea();
 	ClearClipper();
 
-	int mapsection = R_PointInSubsector(viewx, viewy)->mapsection;
+	int mapsection = R_PointInDrawnSubsector(viewx, viewy)->mapsection;
 
 	SaveMapSection();
 	currentmapsection[mapsection>>3] |= 1 << (mapsection & 7);
@@ -690,13 +691,13 @@ static BYTE SetCoverage(void *node)
 	{
 		node_t *bsp = (node_t *)node;
 		BYTE coverage = SetCoverage(bsp->children[0]) | SetCoverage(bsp->children[1]);
-		gl_drawinfo->no_renderflags[bsp-nodes] = coverage;
+		gl_drawinfo->no_renderflags[bsp-rnodes] = coverage;
 		return coverage;
 	}
 	else
 	{
 		subsector_t *sub = (subsector_t *)((BYTE *)node - 1);
-		return gl_drawinfo->ss_renderflags[sub-subsectors] & SSRF_SEEN;
+		return gl_drawinfo->ss_renderflags[sub-rsubsectors] & SSRF_SEEN;
 	}
 }
 
@@ -708,12 +709,12 @@ void GLSectorStackPortal::SetupCoverage()
 		int plane = origin->plane;
 		for(int j=0;j<sub->portalcoverage[plane].sscount; j++)
 		{
-			subsector_t *dsub = &::subsectors[sub->portalcoverage[plane].subsectors[j]];
+			subsector_t *dsub = &rsubsectors[sub->portalcoverage[plane].subsectors[j]];
 			currentmapsection[dsub->mapsection>>3] |= 1 << (dsub->mapsection&7);
-			gl_drawinfo->ss_renderflags[dsub-::subsectors] |= SSRF_SEEN;
+			gl_drawinfo->ss_renderflags[dsub-rsubsectors] |= SSRF_SEEN;
 		}
 	}
-	SetCoverage(&nodes[numnodes-1]);
+	SetCoverage(&rnodes[numnodes-1]);
 }
 
 //-----------------------------------------------------------------------------
@@ -731,7 +732,7 @@ void GLSectorStackPortal::DrawContents()
 	GLRenderer->mCurrentPortal = this;
 
 
-	validcount++;
+	R_ValidCount()++;
 
 	// avoid recursions!
 	if (origin->plane != -1) instack[origin->plane]++;
@@ -777,7 +778,7 @@ void GLPlaneMirrorPortal::DrawContents()
 	GLRenderer->mViewActor = NULL;
 	PlaneMirrorMode = ksgn(origin->c);
 
-	validcount++;
+	R_ValidCount()++;
 
 	PlaneMirrorFlag++;
 	GLRenderer->SetupView(viewx, viewy, viewz, viewangle, !!(MirrorFlag&1), !!(PlaneMirrorFlag&1));
@@ -884,7 +885,7 @@ void GLMirrorPortal::DrawContents()
 
 	GLRenderer->mViewActor = NULL;
 
-	validcount++;
+	R_ValidCount()++;
 
 	MirrorFlag++;
 	GLRenderer->SetupView(viewx, viewy, viewz, viewangle, !!(MirrorFlag&1), !!(PlaneMirrorFlag&1));
@@ -959,7 +960,7 @@ void GLHorizonPortal::DrawContents()
 	FMaterial * gltexture;
 	PalEntry color;
 	float z;
-	player_t * player=&players[consoleplayer];
+	player_t * player=&rplayers[consoleplayer];
 
 	gltexture=FMaterial::ValidateTexture(sp->texture, true);
 	if (!gltexture) 

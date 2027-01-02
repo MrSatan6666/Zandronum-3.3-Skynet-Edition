@@ -40,6 +40,7 @@
 
 #include "gl/system/gl_system.h"
 #include "p_local.h"
+#include "r_drawworld.h"
 #include "p_lnspec.h"
 #include "a_sharedglobal.h"
 #include "gl/gl_functions.h"
@@ -157,17 +158,18 @@ void GLWall::SetupLights()
 		// Iterate through all dynamic lights which touch this wall and render them
 		while (node)
 		{
-			if (!(node->lightsource->flags2&MF2_DORMANT))
+			ADynamicLight *const light = node->GetLight();
+			if (!(light->flags2&MF2_DORMANT))
 			{
 				iter_dlight++;
 
 				Vector fn, pos;
 
-				float x = FIXED2FLOAT(node->lightsource->x);
-				float y = FIXED2FLOAT(node->lightsource->y);
-				float z = FIXED2FLOAT(node->lightsource->z);
+				float x = FIXED2FLOAT(light->x);
+				float y = FIXED2FLOAT(light->y);
+				float z = FIXED2FLOAT(light->z);
 				float dist = fabsf(p.DistToPoint(x, z, y));
-				float radius = (node->lightsource->GetRadius() * gl_lights_size);
+				float radius = (light->GetRadius() * gl_lights_size);
 				float scale = 1.0f / ((2.f * radius) - dist);
 
 				if (radius > 0.f && dist < radius)
@@ -201,7 +203,7 @@ void GLWall::SetupLights()
 					}
 					if (outcnt[0]!=4 && outcnt[1]!=4 && outcnt[2]!=4 && outcnt[3]!=4) 
 					{
-						gl_GetLight(p, node->lightsource, Colormap.colormap, true, false, lightdata);
+						gl_GetLight(p, light, Colormap.colormap, true, false, lightdata);
 					}
 				}
 			}
@@ -242,7 +244,7 @@ static bool StaticWallPass;
 static unsigned int StaticWallId(const seg_t *seg, int type, int textured)
 {
 	const unsigned int side = seg->sidedef == seg->linedef->sidedef[0] ? 0 : 1;
-	return ((unsigned int)((seg->linedef - lines) * 2 + side) << 7 | type << 2 | (textured & 3)) + 1;
+	return ((unsigned int)((seg->linedef - rlines) * 2 + side) << 7 | type << 2 | (textured & 3)) + 1;
 }
 
 void GLWall::PrefetchSlot() const
@@ -524,7 +526,7 @@ void GLWall::Draw(int pass)
 	int rel;
 
 #ifdef _DEBUG
-	if (seg->linedef-lines==879)
+	if (seg->linedef-rlines==879)
 	{
 		int a = 0;
 	}
@@ -609,10 +611,10 @@ void GLWall::Draw(int pass)
 
 			while (node)
 			{
-				if (!(node->lightsource->flags2&MF2_DORMANT))
+				if (!(node->GetLight()->flags2&MF2_DORMANT))
 				{
 					iter_dlight++;
-					RenderWall(1, NULL, node->lightsource, &lightplane);
+					RenderWall(1, NULL, node->GetLight(), &lightplane);
 				}
 				node = node->nextLight;
 			}

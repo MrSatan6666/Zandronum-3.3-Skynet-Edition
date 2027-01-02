@@ -29,6 +29,7 @@
 #include "po_man.h"
 #include "farchive.h"
 #include "r_utility.h"
+#include "r_drawworld.h"
 #include "a_sharedglobal.h"
 #include "r_data/colormaps.h"
 // [CW] New includes.
@@ -839,7 +840,7 @@ ASkyViewpoint *sector_t::GetSkyBox(int which)
 		if (CeilingSkyBox != NULL) return CeilingSkyBox;
 		if (MoreFlags & SECF_NOCEILINGSKYBOX) return NULL;
 	}
-	return level.DefaultSkybox;
+	return R_DefaultSkyBox();
 }
 
 

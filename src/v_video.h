@@ -386,6 +386,11 @@ public:
 	// Returns true if hardware-accelerated 2D has been entered, false if not.
 	virtual bool Begin2D(bool copy3d);
 
+	// What's drawn in between can be drawn again without the game.
+	virtual void StartRecording2D() {}
+	virtual void StopRecording2D() {}
+	virtual void DrawRecorded2D() {}
+
 	// DrawTexture calls after Begin2D use native textures.
 
 	// Draws the blending rectangle over the viewwindow if in hardware-

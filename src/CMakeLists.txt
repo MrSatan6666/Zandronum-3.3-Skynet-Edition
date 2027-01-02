@@ -314,11 +314,11 @@ if( NOT NO_GL )
 	else( MSVC )
 		set_source_files_properties( gl/vulkan/vk_renderer.cpp gl/vulkan/vk_dxgi.cpp PROPERTIES COMPILE_FLAGS "-std=c++17" )
 	endif( MSVC )
-
-	# The renderer's setup thread (gl_bsp.cpp) uses std::thread.
-	find_package( Threads )
-	set( ZDOOM_LIBS ${ZDOOM_LIBS} ${CMAKE_THREAD_LIBS_INIT} )
 endif( NOT NO_GL )
+
+# d_logicthread.cpp and the renderer's setup thread (gl_bsp.cpp) use std::thread.
+find_package( Threads )
+set( ZDOOM_LIBS ${ZDOOM_LIBS} ${CMAKE_THREAD_LIBS_INIT} )
 
 # Decide on the name of the FMOD library we want to use.
 
@@ -1150,6 +1150,7 @@ add_executable( zdoom WIN32
 	cooperative.cpp #ST
 	d_dehacked.cpp
 	d_iwad.cpp
+	d_logicthread.cpp
 	d_main.cpp
 	d_net.cpp
 	d_netinfo.cpp
@@ -1264,6 +1265,7 @@ add_executable( zdoom WIN32
 	r_3dfloors.cpp
 	r_bsp.cpp
 	r_draw.cpp
+	r_drawworld.cpp
 	r_drawt.cpp
 	r_main.cpp
 	r_plane.cpp

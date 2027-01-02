@@ -51,6 +51,7 @@
 
 #include "gi.h"
 #include "stats.h"
+#include "d_logicthread.h"
 
 TAutoGrowArray<FRemapTablePtr, FRemapTable *> translationtables[NUM_TRANSLATION_TABLES];
 
@@ -1118,10 +1119,13 @@ void R_BuildPlayerTranslation (int player)
 
 	D_GetPlayerColor (player, &h, &s, &v, &colorset);
 
-	R_CreatePlayerTranslation (h, s, v, colorset,
-		&skins[players[player].userinfo.GetSkin()],
-		translationtables[TRANSLATION_Players][player],
-		translationtables[TRANSLATION_PlayersExtra][player]);
+	D_CallOnMainThread ([&]
+	{
+		R_CreatePlayerTranslation (h, s, v, colorset,
+			&skins[players[player].userinfo.GetSkin()],
+			translationtables[TRANSLATION_Players][player],
+			translationtables[TRANSLATION_PlayersExtra][player]);
+	});
 }
 
 //----------------------------------------------------------------------------
