@@ -208,6 +208,9 @@ public:
 	// Releases the screenshot buffer.
 	virtual void ReleaseScreenshotBuffer();
 
+	// True if gamma correction was already applied to the screenshot.
+	virtual bool ScreenshotHasGamma() { return false; }
+
 	// Text drawing functions -----------------------------------------------
 
 	// 2D Texture drawing

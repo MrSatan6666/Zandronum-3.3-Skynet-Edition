@@ -366,6 +366,85 @@ void I_RestoreWindowedPos ()
 	MoveWindow (Window, winx, winy, winw, winh, TRUE);
 }
 
+//==========================================================================
+//
+// I_FitWindow
+//
+// Resizes the window so that the picture fits into it exactly. The size of the
+// title bar and the borders is measured, because GetSystemMetrics doesn't tell
+// everything: since Windows Vista, there's also a padded border, and all of it
+// depends on the scaling of the monitor that the window is on.
+//
+//==========================================================================
+
+static int FitWidth, FitHeight;
+
+void I_FitWindow (int width, int height, bool growonly)
+{
+	FitWidth = width;
+	FitHeight = height;
+	// The border can change with the size, so make sure that it's right in the end.
+	for (int tries = 0; tries < 3 && !IsIconic (Window); ++tries)
+	{
+		RECT wrect, crect;
+
+		if (!GetWindowRect (Window, &wrect) || !GetClientRect (Window, &crect))
+		{
+			break;
+		}
+		int addw = width - crect.right;
+		int addh = height - crect.bottom;
+		if (growonly)
+		{
+			addw = MAX (addw, 0);
+			addh = MAX (addh, 0);
+		}
+		if (addw == 0 && addh == 0)
+		{
+			break;
+		}
+		SetWindowPos (Window, NULL, 0, 0, wrect.right - wrect.left + addw, wrect.bottom - wrect.top + addh,
+			SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	FitWidth = FitHeight = 0;
+}
+
+//==========================================================================
+//
+// I_GetWindowLimits
+//
+// For WM_GETMINMAXINFO: the window must not get smaller than the picture, and
+// it may be larger than the screen if the picture is as large as the screen.
+// While I_FitWindow is at work, only the latter matters. If the width is 0, the
+// size of the picture isn't known.
+//
+//==========================================================================
+
+void I_GetWindowLimits (tagMINMAXINFO *info, int width, int height)
+{
+	const bool fitting = FitWidth != 0;
+	RECT wrect, crect;
+
+	if (fitting)
+	{
+		width = FitWidth;
+		height = FitHeight;
+	}
+	if (width == 0 || IsIconic (Window) || !GetWindowRect (Window, &wrect) || !GetClientRect (Window, &crect))
+	{
+		return;
+	}
+	const LONG needw = width + (wrect.right - wrect.left) - crect.right;
+	const LONG needh = height + (wrect.bottom - wrect.top) - crect.bottom;
+	if (!fitting)
+	{
+		info->ptMinTrackSize.x = needw;
+		info->ptMinTrackSize.y = needh;
+	}
+	info->ptMaxTrackSize.x = MAX (info->ptMaxTrackSize.x, needw);
+	info->ptMaxTrackSize.y = MAX (info->ptMaxTrackSize.y, needh);
+}
+
 extern int NewWidth, NewHeight, NewBits, DisplayBits;
 
 CUSTOM_CVAR (Bool, fullscreen, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG|CVAR_NOINITCALL)

@@ -307,11 +307,10 @@ public:
 //==========================================================================
 
 
-struct FSpriteAtlasEntry;
-
 class GLSprite
 {
 public:
+	enum { NoAlphaTest = 2 };	// STYLEHW_NoAlphaTest in gl_sprite.cpp
 	friend struct GLDrawList;
 	friend void Mod_RenderModel(GLSprite * spr, model_t * mdl, int framenumber);
 
@@ -345,23 +344,30 @@ public:
 	angle_t viewangle;
 	float leftfac, rightfac;
 
+	// What drawing needs from the actor. With many sprites, getting it from the
+	// actors again took longer than everything that was done with it.
+	DWORD actorflags;		// renderflags
+	fixed_t lightx, lighty, lightz;
+	subsector_t * lightsub;
+
 	void SplitSprite(sector_t * frontsector, bool translucent);
 	void SetLowerParam();
-	void GetCorners(float (&corners)[4][3]) const;
-	void AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float mode, bool nobright) const;
 
 public:
 
 	void Draw(int pass);
+	bool UsesXYBillboard() const;
+	bool IsCacheable(sector_t *sector, sector_t *rendersector) const;
+	void GetCorners(bool xybillboard, float (*corners)[3]) const;
+	bool AllowColorBlending() const;
+	int PremultipliedTextureMode() const;
+	void PutSprite(bool translucent);
+	static bool IsThingOutOfView(const AActor *thing);
+	void AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float mode, bool nobright) const;
 	static void BeginRuns();
 	bool DrawInRun();
 	void Prefetch() const;
 	void PrefetchActor() const;
-	bool UsesXYBillboard() const;
-	bool IsCacheable(sector_t *sector, sector_t *rendersector) const;
-	bool AllowColorBlending() const;
-	int PremultipliedTextureMode() const;
-	void PutSprite(bool translucent);
 	void Process(AActor* thing,sector_t * sector);
 	void ProcessParticle (particle_t *particle, sector_t *sector);//, int shade, int fakeside)
 	void SetThingColor(PalEntry);
@@ -397,6 +403,11 @@ void gl_GetSpriteLight(AActor * thing, int lightlevel, int rellight, FColormap *
 
 int gl_SetSpriteLighting(FRenderStyle style, AActor *thing, int lightlevel, int rellight, FColormap *cm, 
 						  PalEntry ThingColor, float alpha, bool fullbright, bool weapon);
+
+// The parts of gl_SetSpriteLight, for any thread. gl_PrepareSpriteLights must have been called with the subsector.
+void gl_PrepareSpriteLights(const TArray<subsector_t *> &subsecs);
+int gl_CalcSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, const subsector_t *subsec, int lightlevel, int rellight,
+					   const FColormap *cm, PalEntry ThingColor, float *rgb);
 
 int gl_SetSpriteLight(particle_t * thing, int lightlevel, int rellight, FColormap *cm, float alpha, PalEntry ThingColor = 0xffffff);
 void gl_GetLightForThing(AActor * thing, float upper, float lower, float & r, float & g, float & b);

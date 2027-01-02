@@ -524,6 +524,17 @@ enum
 
 	// [BB] Clients use the vanilla Doom weapon on pickup behavior.
 	ZACOMPATF_OLD_WEAPON_SWITCH		= 1 << 26,
+
+	// Not a real flag: the server only sets it in what it sends to the clients, to tell them that
+	// it can keep the jumps of their weapons and items in sync. Other versions ignore it.
+	ZACOMPATF_SERVER_SYNCS_JUMPS		= 1 << 30,
+
+	// The same for updates of player positions that only have what changed (see network/playerupdates.h),
+	// and for packets with both reliable and unreliable commands.
+	ZACOMPATF_SERVER_COMPACT_UPDATES	= 1 << 29,
+
+	// The same for the compact encoding of all reliable commands (see network/compactcommands.h).
+	ZACOMPATF_SERVER_COMPACT_COMMANDS	= 1 << 28,
 };
 
 // Emulate old bugs for select maps. These are not exposed by a cvar

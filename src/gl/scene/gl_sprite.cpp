@@ -65,6 +65,7 @@
 #include "gl/utility/gl_clock.h"
 // [BB] New #includes.
 #include "gamemode.h"
+#include "prefetch.h"
 #include "c_console.h"
 
 CVAR(Bool, gl_usecolorblending, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
@@ -93,7 +94,7 @@ enum HWRenderStyle
 {
 	STYLEHW_Normal,			// default
 	STYLEHW_Solid,			// drawn solid (needs special treatment for sprites)
-	STYLEHW_NoAlphaTest,	// disable alpha test
+	STYLEHW_NoAlphaTest = GLSprite::NoAlphaTest,	// disable alpha test
 };
 
 
@@ -147,51 +148,53 @@ int GLSprite::PremultipliedTextureMode() const
 //==========================================================================
 bool GLSprite::UsesXYBillboard() const
 {
-	return ( (particle && gl_billboard_particles) || (!(actor && actor->renderflags & RF_FORCEYBILLBOARD)
+	return ( (particle && gl_billboard_particles) || (!(actor && actorflags & RF_FORCEYBILLBOARD)
 	         //&& GLRenderer->mViewActor != NULL
-	         && (gl_billboard_mode == 1 || (actor && actor->renderflags & RF_FORCEXYBILLBOARD ))) );
+	         && (gl_billboard_mode == 1 || (actor && actorflags & RF_FORCEXYBILLBOARD ))) );
 }
 
 //==========================================================================
 //
-//
+// The corners in the order of a triangle strip, as x, z, y
 //
 //==========================================================================
-void GLSprite::GetCorners(float (&corners)[4][3]) const
+
+void GLSprite::GetCorners(bool xybillboard, float (*corners)[3]) const
 {
-	const float x[4] = { x1, x2, x1, x2 }, y[4] = { y1, y2, y1, y2 }, z[4] = { z1, z1, z2, z2 };
+	Vector v[4];
 
-	if (!UsesXYBillboard())
+	if (xybillboard)
 	{
-		for (int i = 0; i < 4; i++)
-		{
-			corners[i][0] = x[i];
-			corners[i][1] = z[i];
-			corners[i][2] = y[i];
-		}
-		return;
+		// Rotate the sprite about the vector starting at the center of the sprite
+		// triangle strip and with direction orthogonal to where the player is looking
+		// in the x/y plane.
+		float xcenter = (x1 + x2)*0.5;
+		float ycenter = (y1 + y2)*0.5;
+		float zcenter = (z1 + z2)*0.5;
+		float angleRad = DEG2RAD(270. - float(GLRenderer->mAngles.Yaw));
+
+		Matrix3x4 mat;
+		mat.MakeIdentity();
+		mat.Translate(xcenter, zcenter, ycenter);
+		mat.Rotate(-sin(angleRad), 0, cos(angleRad), -GLRenderer->mAngles.Pitch);
+		mat.Translate(-xcenter, -zcenter, -ycenter);
+		v[0] = mat * Vector(x1, z1, y1);
+		v[1] = mat * Vector(x2, z1, y2);
+		v[2] = mat * Vector(x1, z2, y1);
+		v[3] = mat * Vector(x2, z2, y2);
 	}
-
-	// [BB] Billboard stuff
-	// Rotate the sprite about the vector starting at the center of the sprite
-	// triangle strip and with direction orthogonal to where the player is looking
-	// in the x/y plane.
-	float xcenter = (x1 + x2)*0.5;
-	float ycenter = (y1 + y2)*0.5;
-	float zcenter = (z1 + z2)*0.5;
-	float angleRad = DEG2RAD(270. - float(GLRenderer->mAngles.Yaw));
-
-	Matrix3x4 mat;
-	mat.MakeIdentity();
-	mat.Translate(xcenter, zcenter, ycenter);
-	mat.Rotate(-sin(angleRad), 0, cos(angleRad), -GLRenderer->mAngles.Pitch);
-	mat.Translate(-xcenter, -zcenter, -ycenter);
+	else
+	{
+		v[0] = Vector(x1, z1, y1);
+		v[1] = Vector(x2, z1, y2);
+		v[2] = Vector(x1, z2, y1);
+		v[3] = Vector(x2, z2, y2);
+	}
 	for (int i = 0; i < 4; i++)
 	{
-		Vector v = mat * Vector(x[i], z[i], y[i]);
-		corners[i][0] = v[0];
-		corners[i][1] = v[1];
-		corners[i][2] = v[2];
+		corners[i][0] = v[i][0];
+		corners[i][1] = v[i][1];
+		corners[i][2] = v[i][2];
 	}
 }
 
@@ -363,7 +366,7 @@ bool GLSprite::DrawInRun()
 	if (fog.serial != run.serial) return false;
 
 	float corners[4][3];
-	GetCorners(corners);
+	GetCorners(UsesXYBillboard(), corners);
 	gl_Batch.FogParams(fog.params[0], fog.params[1], fog.params[2]);
 	gl_Batch.SaveBlend();
 	gl_Batch.GlowDistance(run.threshold, texture.nobright ? run.mode + 4.f : run.mode);
@@ -376,15 +379,15 @@ bool GLSprite::DrawInRun()
 
 void GLSprite::Prefetch() const
 {
-	for (size_t line = 0; line < sizeof(GLSprite); line += 64) PREFETCH((const char *)this + line);
+	for (size_t line = 0; line < sizeof(GLSprite); line += 64) PREFETCH_MEMORY((const char *)this + line);
 }
 
 void GLSprite::PrefetchActor() const
 {
 	if (actor == NULL) return;
-	PREFETCH(&actor->x);
-	PREFETCH(&actor->renderflags);
-	PREFETCH(&actor->SpriteLight.color);
+	PREFETCH_MEMORY(&actor->x);
+	PREFETCH_MEMORY(&actor->renderflags);
+	PREFETCH_MEMORY(&actor->SpriteLight.color);
 }
 
 //==========================================================================
@@ -523,22 +526,18 @@ void GLSprite::Draw(int pass)
 		gl_RenderState.SetFog(0, 0);
 	}
 
-	// Sprites in the translucent pass with different styles or alpha used to need a draw call
-	// each. With premultiplied alpha the blend settings are the same for all of them.
-	float premulthreshold = 0, premulmode = 0;
-	bool premultiply = !modelframe && pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
-		gl_Batch.GetPremultiplyParams(premulthreshold, premulmode);
-	bool nobright = false;
-
 	// With the sprite atlas only the texture coordinates change from sprite to sprite.
 	float aul = ul, aur = ur, avt = vt, avb = vb;
+	float premulthreshold = 0, premulmode = 0;
+	bool white = false, inatlas = false;
 	FSpriteAtlasEntry atlas;
-	bool inatlas = false;
+	bool sharedbright = pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
+		gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanShareBrightmapShader();
 	if (gltexture)
 	{
-		if (!modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas, premultiply ? &nobright : NULL))
+		inatlas = !modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas, sharedbright);
+		if (inatlas)
 		{
-			inatlas = true;
 			aul = atlas.u0 + ul * atlas.su;
 			aur = atlas.u0 + ur * atlas.su;
 			avt = atlas.v0 + vt * atlas.sv;
@@ -546,11 +545,30 @@ void GLSprite::Draw(int pass)
 		}
 		else gltexture->BindPatch(Colormap.colormap, translation, OverrideShader);
 	}
-	else if (!modelframe) gl_RenderState.EnableTexture(false);
+	else if (!modelframe)
+	{
+		// A particle. Untextured, it would need its own draw call.
+		if (pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply && RenderStyle.BlendOp == STYLEOP_Add &&
+			Colormap.colormap == CM_DEFAULT && gl_fixedcolormap == CM_DEFAULT &&
+			gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanPremultiplyShader(0) &&
+			FMaterial::BindSpriteAtlasWhite(atlas, sharedbright))
+		{
+			aul = aur = atlas.u0;
+			avt = avb = atlas.v0;
+			white = true;
+		}
+		else gl_RenderState.EnableTexture(false);
+	}
 
 	if (!modelframe)
 	{
-		premultiply = premultiply && gl_RenderState.CanPremultiply();
+		// [BB] Billboard stuff
+		const bool drawWithXYBillboard = UsesXYBillboard();
+
+		// Sprites in the translucent pass with different styles or alpha used to need a draw call
+		// each. With premultiplied alpha the blend settings are the same for all of them.
+		const bool premultiply = pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
+			gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanPremultiply();
 		if (premultiply)
 		{
 			gl_Batch.SaveBlend();
@@ -559,17 +577,17 @@ void GLSprite::Draw(int pass)
 			gl_RenderState.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 			gl_RenderState.AlphaFunc(GL_GEQUAL, 0.f);
 			gl_RenderState.EnableAlphaTest(false);
-			gl_Batch.GlowDistance(premulthreshold, nobright ? premulmode + 4.f : premulmode);
+			gl_Batch.GlowDistance(premulthreshold, sharedbright ? premulmode + 4.f : premulmode);
 		}
 		gl_RenderState.Apply();
 
 		float corners[4][3];
-		GetCorners(corners);
+		GetCorners(drawWithXYBillboard, corners);
 		const float *v1 = corners[0], *v2 = corners[1], *v3 = corners[2], *v4 = corners[3];
 
 		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
-		if (premultiply && inatlas) AddToRuns(atlas, premulthreshold, premulmode, nobright);
-		if (gltexture)
+		if (premultiply && inatlas) AddToRuns(atlas, premulthreshold, premulmode, sharedbright);
+		if (gltexture || white)
 		{
 			gl_Batch.TexCoord(aul, avt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
 			gl_Batch.TexCoord(aur, avt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
@@ -623,7 +641,6 @@ void GLSprite::Draw(int pass)
 	}
 	else
 	{
-		FRenderBatchSuspender suspender;
 		gl_RenderModel(this, Colormap.colormap);
 	}
 
@@ -800,6 +817,42 @@ bool GLSprite::IsCacheable(sector_t *sector, sector_t *rendersector) const
 	return floor == NULL || !floor->isGlowing();
 }
 
+// In a big open sector most things can be outside of the view. This finds out about nearly all of
+// them with only a part of what Process does, and without reading as much of the thing's memory.
+// Process checks the remaining ones when it knows the exact size.
+bool GLSprite::IsThingOutOfView(const AActor *thing)
+{
+	if (thing->player != NULL || (thing->flags2 & MF2_FLOATBOB) || thing->sprite == 0) return false;
+
+	const fixed_t ticFracToUse = C_ShouldForceInterpolation() ? FRACUNIT : r_TicFrac;
+	const fixed_t thingx = thing->PrevX + FixedMul (ticFracToUse, thing->x - thing->PrevX);
+	const fixed_t thingy = thing->PrevY + FixedMul (ticFracToUse, thing->y - thing->PrevY);
+	const fixed_t thingz = thing->PrevZ + FixedMul (ticFracToUse, thing->z - thing->PrevZ);
+	const float dist = GLRenderer->DistanceOutOfView(FIXED2FLOAT(thingx), FIXED2FLOAT(thingy), FIXED2FLOAT(thingz - thing->floorclip));
+	if (dist <= 1.f) return false;
+
+	if (gl_HasModels())
+	{
+		const FSpriteModelFrame *model = gl_FindModelFrame(RUNTIME_TYPE(thing), thing->sprite, thing->frame, !!(thing->flags & MF_DROPPED));
+		if (model != NULL) return dist > gl_GetModelRadius(model, thing) * 1.01f + 1.f;
+	}
+
+	const FTextureID patch = gl_GetSpriteFrame(thing->sprite, thing->frame, -1, R_PointToAngle(thingx, thingy) - thing->angle, NULL);
+	if (!patch.isValid()) return false;
+	const FMaterial *tex = FMaterial::ValidateTexture(patch, false);
+	if (tex == NULL) return false;
+
+	// How far the image can reach from the thing's position, no matter how it's turned.
+	FloatRect r;
+	tex->GetRect(&r, (gl.flags & RFL_NPOT_TEXTURE) ? GLUSE_SPRITE : GLUSE_PATCH);
+	const float cx = MAX(fabsf(r.left), fabsf(r.left + r.width)), cy = r.top + r.height * 0.5f;
+	const float radius = sqrtf(cx*cx + cy*cy) + sqrtf(r.width*r.width + r.height*r.height) * 0.5f;
+	const float scale = FIXED2FLOAT(MAX(abs(thing->scaleX), abs(thing->scaleY)));
+	// gl_spriteclip can move it up or down by less than twice the threshold.
+	const float clip = gl_spriteclip > 0 ? fabsf((float)gl_sclipthreshold) * 2.f : 0.f;
+	return dist > radius * scale * 1.01f + clip + 1.f;
+}
+
 void GLSprite::Process(AActor* thing,sector_t * sector)
 {
 	sector_t rs;
@@ -808,16 +861,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (thing==GLRenderer->mViewActor) return;
 
 	// Don't waste time projecting sprites that are definitely not visible.
-	if (thing == NULL) return;
-	// [Karto] In a crowd most of the time in here was spent waiting for the things to come from the memory.
-	if (thing->snext != NULL)
-	{
-		const char *next = (const char *)thing->snext;
-		for (size_t line = 0; line <= myoffsetof(AActor, frame); line += 64) PREFETCH(next + line);
-		PREFETCH(next + myoffsetof(AActor, scaleX));
-		PREFETCH(next + myoffsetof(AActor, Translation));
-	}
-	if (thing->sprite == 0 || !thing->IsVisibleToPlayer())
+	if (thing == NULL || thing->sprite == 0 || IsThingOutOfView(thing) || !thing->IsVisibleToPlayer())
 	{
 		return;
 	}
@@ -1065,6 +1109,14 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 		x2=x-viewvecY*rightfac;
 		y1=y+viewvecX*leftfac;
 		y2=y+viewvecX*rightfac;		
+
+		// In a big open sector most things can be outside of the view. This is a sphere because
+		// the sprite may still be turned around its center.
+		const float sx = x2 - x1, sy = y2 - y1, sz = z2 - z1;
+		if (GLRenderer->IsOutOfView((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, (z1 + z2) * 0.5f, sqrtf(sx*sx + sy*sy + sz*sz) * 0.5f))
+		{
+			return;
+		}
 	}
 	else 
 	{
@@ -1236,6 +1288,11 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	// end of light calculation
 
 	actor=thing;
+	actorflags = thing->renderflags;
+	lightx = thing->x;
+	lighty = thing->y;
+	lightz = thing->z + (thing->height>>1);
+	lightsub = thing->subsector;
 	// on a helper thread a stand-in, which is replaced when the sprite goes into the draw list
 	index = gl_setupsink != NULL ? gl_setupsink->NextSpriteIndex() : GLRenderer->gl_spriteindex++;
 	particle=NULL;
@@ -1377,6 +1434,11 @@ void GLSprite::ProcessParticle (particle_t *particle, sector_t *sector)//, int s
 
 	actor=NULL;
 	this->particle=particle;
+	actorflags = 0;
+	lightx = particle->x;
+	lighty = particle->y;
+	lightz = particle->z;
+	lightsub = gl_light_particles ? particle->subsector : NULL;
 	
 	// [BB] Translucent particles have to be rendered without the alpha test.
 	if (gl_particles_style != 2 && trans>=1.0f-FLT_EPSILON) hw_styleflags = STYLEHW_Solid;

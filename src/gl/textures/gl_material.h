@@ -146,7 +146,6 @@ class FMaterial
 
 	void SetupShader(int shaderindex, int &cm);
 	FGLTexture * ValidateSysTexture(FTexture * tex, bool expand);
-	bool SpriteAtlasUsable(int cm, int overrideshader) const;
 	bool TrimBorders(int *rect);
 
 public:
@@ -167,10 +166,19 @@ public:
 
 	void Bind(int cm, int clamp = 0, int translation = 0, int overrideshader = 0);
 	void BindPatch(int cm, int translation = 0, int overrideshader = 0);
-	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool *nobright = NULL);
+	// If share is true and there are brightmaps in the page, it's bound with the brightmap shader
+	// even if this sprite doesn't need it. Then share stays true, otherwise it gets set to false.
+	static bool BindSpriteAtlasWhite(FSpriteAtlasEntry &entry, bool &share);
+	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool &share);
 	int GetSpriteAtlasPage(int cm, int translation);
 	bool HasBrightmapShader() const { return mShaderIndex == 3; }
 	bool FindInSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry) const;
+	// The place that BindSpriteAtlas would use, with the ordinary colormap. False if that
+	// can't be told without changing anything, so that any thread can use it.
+	bool SpriteAtlasUsable(int cm, int overrideshader) const;
+	// If it returns false, owntexture tells if BindSpriteAtlas will also fail, so that BindPatch has to be used.
+	bool FindSpriteAtlas(int translation, int overrideshader, bool brightmap, FSpriteAtlasEntry &entry, int &shaderindex, float &warptime, bool &owntexture) const;
+	bool IsTransparencyKnown() const { return mBaseLayer->bIsTransparent != -1; }
 
 	unsigned char * CreateTexBuffer(int cm, int translation, int & w, int & h, bool expand = false, bool allowhires=true) const
 	{

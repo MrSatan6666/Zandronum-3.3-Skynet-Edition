@@ -479,11 +479,11 @@ bool AActor::InStateSequence(FState * newstate, FState * basestate)
 int AActor::GetTics(FState * newstate)
 {
 	int tics = newstate->GetTics();
-	if (isFast() && newstate->Fast)
+	if (newstate->Fast && isFast())
 	{
 		return tics - (tics>>1);
 	}
-	else if (isSlow() && newstate->Slow)
+	else if (newstate->Slow && isSlow())
 	{
 		return tics<<1;
 	}
@@ -510,6 +510,7 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 	// [BB] Workaround to break client side infinite loops in DECORATE definitions.
 	int numActions = 0;
 
+	WakeUp ();
 	do
 	{
 		if (newstate == NULL)
@@ -553,7 +554,7 @@ bool AActor::SetState (FState *newstate, bool nofunction)
 			{ // okay to change sprite
 				// [AK] Check if the player is using a skin that overrides NOSKIN,
 				// except when this actor is a player chunk.
-				const int overrideSkin = IsKindOf( RUNTIME_CLASS( APlayerChunk )) ? -1 : PLAYER_GetOverrideSkin( this->player );
+				const int overrideSkin = ( this->player == NULL ) || IsKindOf( RUNTIME_CLASS( APlayerChunk )) ? -1 : PLAYER_GetOverrideSkin( this->player );
 				// [AK] Don't change to the skin's sprite if the new sprite is TNT1A0.
 				if ((!(flags4 & MF4_NOSKIN) || overrideSkin != -1) && newsprite == SpawnState->sprite && newsprite != SPR_TNT1)
 				{ // [RH] If the new sprite is the same as the original sprite, and
@@ -790,8 +791,10 @@ void AActor::AddInventory (AInventory *item)
 	}
 
 	item->Owner = this;
+	item->WakeUp ();
 	item->Inventory = Inventory;
 	Inventory = item;
+	QuietInventory = NULL;
 
 	// Each item receives an unique ID when added to an actor's inventory.
 	// This is used by the DEM_INVUSE command to identify the item. Simply
@@ -821,6 +824,7 @@ void AActor::RemoveInventory(AInventory *item)
 				*invp = item->Inventory;
 				item->DetachFromOwner();
 				item->Owner = NULL;
+				item->WakeUp ();
 				break;
 			}
 		}
@@ -1221,6 +1225,7 @@ void AActor::ObtainInventory (AActor *other)
 	Inventory = other->Inventory;
 	InventoryID = other->InventoryID;
 	other->Inventory = NULL;
+	QuietInventory = other->QuietInventory = NULL;
 	other->InventoryID = 0;
 
 	if (other->IsKindOf(RUNTIME_CLASS(APlayerPawn)) && this->IsKindOf(RUNTIME_CLASS(APlayerPawn)))
@@ -2055,6 +2060,70 @@ bool P_SeekerMissile (AActor *actor, angle_t thresh, angle_t turnMax, bool preci
 }
 
 
+//==========================================================================
+//
+// P_TooManyEffects
+//
+// Some mods spawn a hundred trails for each monster that dies. When a whole
+// crowd does that at once, there can be hundreds of thousands. cl_maxeffects
+// is how many there may be of those that are nothing but decoration: they
+// exist only on the clients, and nothing can touch them. 0 is no limit.
+//
+//==========================================================================
+
+CUSTOM_CVAR (Int, cl_maxeffects, 10000, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+{
+	if (self < 0) self = 0;
+}
+
+static int NumEffects;
+
+static bool P_IsOnlyEffect (const AActor *def)
+{
+	return (def->NetworkFlags & NETFL_CLIENTSIDEONLY) && (def->flags & MF_NOBLOCKMAP) &&
+		((def->flags & MF_NOCLIP) || (def->flags5 & MF5_NOINTERACTION)) &&
+		!(def->flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE)) && !(def->flags3 & MF3_ISMONSTER);
+}
+
+bool P_TooManyEffects (const PClass *type)
+{
+	static unsigned int count = 0;
+
+	if (NumEffects < cl_maxeffects - cl_maxeffects / 4 || cl_maxeffects == 0 || demorecording || demoplayback)
+		return false;
+	if (!P_IsOnlyEffect (GetDefaultByType (const_cast<PClass *>(type)->GetReplacement ())))
+		return false;
+	// Leave out every second one first, so that they get thinner before there are none.
+	return NumEffects >= cl_maxeffects || (++count & 1);
+}
+
+//==========================================================================
+//
+// P_IsClearForEffect
+//
+// Blood, gibs, smoke and so on go through all actors, or through everything.
+// If there's also no line and only one flat floor where such an actor goes,
+// nothing can happen on the way, no matter how many steps it's moved in.
+//
+//==========================================================================
+
+static bool P_IsClearForEffect (AActor *mo, fixed_t newx, fixed_t newy)
+{
+	if (!((mo->flags & MF_NOCLIP) || (mo->flags2 & MF2_THRUACTORS)) ||
+		(mo->flags & (MF_SOLID | MF_SPECIAL | MF_SHOOTABLE | MF_SKULLFLY)) ||
+		(mo->flags2 & (MF2_SLIDE | MF2_BLASTED | MF2_RIP)) ||
+		(mo->flags3 & (MF3_ISMONSTER | MF3_FLOORHUGGER | MF3_CEILINGHUGGER)) ||
+		(mo->flags6 & (MF6_STEPMISSILE | MF6_TOUCHY)) || mo->player != NULL)
+		return false;
+
+	const sector_t *sec = mo->Sector;
+	if ((sec->floorplane.a | sec->floorplane.b | sec->ceilingplane.a | sec->ceilingplane.b) != 0 || sec->e->XFloor.ffloors.Size () != 0)
+		return false;
+
+	const fixed_t radius = mo->radius;
+	return P_NoLinesInBox (MIN (mo->x, newx) - radius, MIN (mo->y, newy) - radius, MAX (mo->x, newx) + radius, MAX (mo->y, newy) + radius);
+}
+
 //
 // P_XYMovement
 //
@@ -2257,6 +2326,11 @@ fixed_t P_XYMovement (AActor *mo, fixed_t scrollx, fixed_t scrolly)
 
 	FCheckPosition tm(!!(mo->flags2 & MF2_RIP));
 
+	if (!bForceSlide && walkplane == NULL && P_IsClearForEffect (mo, startx + xmove, starty + ymove))
+	{
+		tm.NoLinesNear = true;
+		steps = totalsteps = 1;
+	}
 
 	do
 	{
@@ -3570,6 +3644,7 @@ void P_NightmareRespawn (AActor *mobj)
 
 
 AActor *AActor::TIDHash[128];
+AActor *AActor::TIDIndex[TIDINDEXSIZE];
 
 //
 // P_ClearTidHashes
@@ -3580,6 +3655,7 @@ AActor *AActor::TIDHash[128];
 void AActor::ClearTIDHashes ()
 {
 	memset(TIDHash, 0, sizeof(TIDHash));
+	memset(TIDIndex, 0, sizeof(TIDIndex));
 }
 
 //
@@ -3594,6 +3670,8 @@ void AActor::AddToHash ()
 	{
 		iprev = NULL;
 		inext = NULL;
+		tidprev = NULL;
+		tidnext = NULL;
 		return;
 	}
 	else
@@ -3606,6 +3684,15 @@ void AActor::AddToHash ()
 		if (inext)
 		{
 			inext->iprev = &inext;
+		}
+
+		hash = TIDINDEXHASH (tid);
+		tidnext = TIDIndex[hash];
+		tidprev = &TIDIndex[hash];
+		TIDIndex[hash] = this;
+		if (tidnext)
+		{
+			tidnext->tidprev = &tidnext;
 		}
 	}
 }
@@ -3626,6 +3713,14 @@ void AActor::RemoveFromHash ()
 		}
 		iprev = NULL;
 		inext = NULL;
+
+		*tidprev = tidnext;
+		if (tidnext)
+		{
+			tidnext->tidprev = tidprev;
+		}
+		tidprev = NULL;
+		tidnext = NULL;
 	}
 	tid = 0;
 }
@@ -3641,14 +3736,14 @@ void AActor::RemoveFromHash ()
 
 bool P_IsTIDUsed(int tid)
 {
-	AActor *probe = AActor::TIDHash[tid & 127];
+	AActor *probe = AActor::TIDIndex[AActor::TIDINDEXHASH(tid)];
 	while (probe != NULL)
 	{
 		if (probe->tid == tid)
 		{
 			return true;
 		}
-		probe = probe->inext;
+		probe = probe->tidnext;
 	}
 	return false;
 }
@@ -3966,11 +4061,242 @@ void AActor::SetAngle(angle_t ang, bool interpolate)
 	}
 }
 
+//==========================================================================
+//
+// AActor :: CheckQuietInventory
+//
+// Many mods give monsters items only to remember something.
+//
+//==========================================================================
+
+bool AActor::CheckQuietInventory ()
+{
+	AInventory *const first = Inventory;
+	for (AInventory *item = first; item != NULL; item = item->Inventory)
+	{
+		if (item->HasEffect ())
+			return false;
+	}
+	QuietInventory = first;
+	return true;
+}
+
+//==========================================================================
+//
+// AActor :: TickQuickly
+//
+// Most actors have next to nothing to do most of the time: they lie around,
+// wait for their next state, or, like smoke and blood, rise or fall freely.
+// If Tick wouldn't do anything else, this does that and returns true. Whatever
+// isn't certain here is left to Tick, so anything that's added to Tick must be
+// checked here, too.
+//
+//==========================================================================
+
+inline bool AActor::TickQuickly ()
+{
+	fixed_t newz = z, newvelz = velz;
+
+	if ((velx | vely) != 0 || (tics <= 1 && tics != -1) || state == NULL || player != NULL)
+		return false;
+
+	if ((flags7 & MF7_HANDLENODELAY) || (level.flags2 & LEVEL2_FROZEN) || CLIENT_PREDICT_IsPredicting ())
+		return false;
+
+	if (flags5 & MF5_NOINTERACTION)
+	{
+		if (velz != 0 || !(flags & MF_NOBLOCKMAP))
+			return false;
+	}
+	else
+	{
+		if (waterlevel != 0 || boomwaterlevel != 0 ||
+			PoisonDurationReceived != 0 || Sector == NULL || level.Scrolls != NULL)
+			return false;
+
+		if ((flags & (MF_MISSILE | MF_SKULLFLY | MF_STEALTH | MF_UNMORPHED)) ||
+			(flags2 & (MF2_BLASTED | MF2_WINDTHRUST)) ||
+			(flags4 & (MF4_VFRICTION | MF4_SCROLLMOVE)) ||
+			(flags6 & (MF6_TOUCHY | MF6_BOSSCUBE)) ||
+			(effects & (FX_ROCKET | FX_GRENADE | FX_VISIBILITYPULSE)))
+			return false;
+
+		if (velz != 0 || z != floorz)
+		{
+			// See P_ZMovement
+			if ((flags & (MF_SPECIAL | MF_FLOAT)) || (flags2 & (MF2_PASSMOBJ | MF2_FLOORCLIP)) ||
+				(zacompatflags & ZACOMPATF_OLD_ZDOOM_ZMOVEMENT))
+				return false;
+
+			newz += velz;
+			if (newz <= floorz || newz + height > ceilingz)
+				return false;
+			if (!(flags & MF_NOGRAVITY))
+				newvelz -= GetGravity ();
+		}
+		// See Crash
+		else if (((flags & MF_CORPSE) || (flags6 & MF6_KILLED)) && !(flags3 & MF3_CRASHED) &&
+			!(flags & MF_ICECORPSE) && !(flags6 & MF6_DONTCORPSE))
+			return false;
+
+		if (!InventoryIsQuiet ())
+			return false;
+
+		// See UpdateWaterLevel
+		if ((Sector->MoreFlags & SECF_UNDERWATER) || Sector->heightsec != NULL || Sector->e->XFloor.ffloors.Size () != 0)
+			return false;
+
+		// It may slide down a steep slope.
+		if ((flags & MF_SOLID) && !(flags & (MF_NOCLIP | MF_NOGRAVITY | MF_NOBLOCKMAP)) &&
+			(floorsector->floorplane.c < STEEPSLOPE || floorsector->e->XFloor.ffloors.Size () != 0))
+			return false;
+	}
+
+	// It may respawn, but most of the time it only counts the tics.
+	if (tics == -1 && NETWORK_InClientMode () == false &&
+		((flags5 & MF5_ALWAYSRESPAWN) ||
+		((flags3 & MF3_ISMONSTER) && !(flags2 & MF2_DORMANT) && !(flags5 & MF5_NEVERRESPAWN))))
+	{
+		const int respawn_monsters = G_SkillProperty (SKILLP_Respawn);
+		if (respawn_monsters || (flags5 & MF5_ALWAYSRESPAWN))
+		{
+			if (G_SkillProperty (SKILLP_RespawnLimit) > 0)
+				return false;
+			if ((SWORD)(movecount + 1) >= respawn_monsters && !(level.time & 31))
+				return false;
+			movecount++;
+		}
+	}
+
+	if (PrevX != x || PrevY != y || PrevZ != z || PrevAngle != angle)
+	{
+		PrevX = x;
+		PrevY = y;
+		PrevZ = z;
+		PrevAngle = angle;
+	}
+	if (newz != z)
+	{
+		z = newz;
+		STFlags |= STFL_POSITIONCHANGED;
+	}
+	if (newvelz != velz)
+		velz = newvelz;
+	if (!(flags5 & MF5_NOINTERACTION) && BlockingMobj != NULL)
+		BlockingMobj = NULL;
+	if (tics != -1)
+		tics--;
+	return true;
+}
+
+//==========================================================================
+//
+// AActor :: FlyQuickly
+//
+// The same for blood, sparks, smoke and so on that fly through the air. If
+// there's nothing that could be touched (see P_IsClearForEffect), moving them
+// is only this, instead of all that P_XYMovement, P_TryMove, P_CheckPosition
+// and P_ZMovement do. Returns true if everything is done that Tick has to do
+// before the state. Anything that's added to these functions must be checked
+// here, too.
+//
+//==========================================================================
+
+bool AActor::FlyQuickly ()
+{
+	if ((velx | vely) == 0 || state == NULL || player != NULL || Sector == NULL)
+		return false;
+
+	if (flags5 & MF5_NOINTERACTION)
+		return GlideQuickly ();
+
+	if ((level.flags2 & LEVEL2_FROZEN) || CLIENT_PREDICT_IsPredicting () || level.Scrolls != NULL ||
+		(zacompatflags & ZACOMPATF_OLD_ZDOOM_ZMOVEMENT))
+		return false;
+
+	if (waterlevel != 0 || boomwaterlevel != 0 || PoisonDurationReceived != 0 || floorsector != Sector)
+		return false;
+
+	if ((flags & (MF_NOSECTOR | MF_STEALTH | MF_UNMORPHED | MF_FLOAT)) ||
+		(flags2 & (MF2_WINDTHRUST | MF2_PASSMOBJ | MF2_ONMOBJ | MF2_FLOORCLIP | MF2_CANTLEAVEFLOORPIC | MF2_FLY)) ||
+		(flags4 & (MF4_VFRICTION | MF4_SCROLLMOVE)) ||
+		(flags6 & MF6_BOSSCUBE) ||
+		(effects & (FX_ROCKET | FX_GRENADE | FX_VISIBILITYPULSE)))
+		return false;
+
+	// It must stay where it is in the lists (see P_TryMove).
+	if (touching_sectorlist == NULL || !InOneSector)
+		return false;
+	if (!(flags & MF_NOBLOCKMAP) && (BlockNode != NULL || !IsUntouchable ()))
+		return false;
+
+	if ((Sector->MoreFlags & SECF_UNDERWATER) || Sector->heightsec != NULL)
+		return false;
+
+	// Not at the floor or the ceiling, neither now nor after this. The height of both is the same
+	// everywhere in the sector, because P_IsClearForEffect needs that, too.
+	const fixed_t newz = z + velz;
+	if (z <= floorz || newz <= floorz || z + height > ceilingz || newz + height > ceilingz)
+		return false;
+
+	const fixed_t newx = x + velx, newy = y + vely;
+	if (!InventoryIsQuiet () || !P_IsClearForEffect (this, newx, newy) || P_PointInSector (newx, newy) != Sector ||
+		Sector->floorplane.ZatPoint (newx, newy) != floorz || Sector->ceilingplane.ZatPoint (newx, newy) != ceilingz)
+		return false;
+
+	PrevX = x;
+	PrevY = y;
+	PrevZ = z;
+	PrevAngle = angle;
+	x = newx;
+	y = newy;
+	z = newz;
+	if (!(flags & MF_NOGRAVITY))
+		velz -= GetGravity ();
+	subsector = R_PointInSubsector (x, y);
+	dropoffz = floorz;
+	floorpic = Sector->GetTexture (sector_t::floor);
+	ceilingpic = Sector->GetTexture (sector_t::ceiling);
+	ceilingsector = Sector;
+	STFlags |= STFL_POSITIONCHANGED;
+	BlockingMobj = NULL;
+	BlockingLine = NULL;
+	return true;
+}
+
+// For those that only move and never touch anything, as in Tick
+bool AActor::GlideQuickly ()
+{
+	if ((level.flags2 & LEVEL2_FROZEN) || (flags & (MF_NOBLOCKMAP | MF_NOSECTOR)) != MF_NOBLOCKMAP || (flags3 & MF3_ISMONSTER) ||
+		touching_sectorlist == NULL || !InOneSector)
+		return false;
+
+	const fixed_t newx = x + velx, newy = y + vely;
+	if (!P_NoLinesInBox (newx - radius, newy - radius, newx + radius, newy + radius) || P_PointInSector (newx, newy) != Sector)
+		return false;
+
+	PrevX = x;
+	PrevY = y;
+	PrevZ = z;
+	PrevAngle = angle;
+	x = newx;
+	y = newy;
+	z += velz;
+	subsector = R_PointInSubsector (x, y);
+	return true;
+}
+
 //
 // P_MobjThinker
 //
 void AActor::Tick ()
 {
+	if (TickQuickly ())
+	{
+		DThinker::TickedQuickly = true;
+		return;
+	}
+
 	// [BB] Start to measure how much outbound net traffic this call of AActor::Tick() needs.
 	NETWORK_StartTrafficMeasurement ( );
 
@@ -3992,6 +4318,11 @@ void AActor::Tick ()
 	static const BYTE HereticScrollDirs[4] = { 6, 9, 1, 4 };
 	static const BYTE HereticSpeedMuls[5] = { 5, 10, 25, 30, 35 };
 
+	if (FlyQuickly ())
+	{
+		TickState ();
+		return;
+	}
 
 	AActor *onmo;
 	// [BB] Zandronum's bot handling doesn't need this 'i'.
@@ -4058,18 +4389,33 @@ void AActor::Tick ()
 		// GZDoom does the same.
 		if (velx != 0 || vely != 0 || velz != 0 || !(flags & MF_NOBLOCKMAP))
 		{
-			UnlinkFromWorld ();
-			flags |= MF_NOBLOCKMAP;
+			// If it doesn't leave its sector and touches no other, it can stay where it is in the list.
+			// Its place there matters only for monsters.
+			if ((flags & (MF_NOBLOCKMAP | MF_NOSECTOR)) == MF_NOBLOCKMAP && !(flags3 & MF3_ISMONSTER) &&
+				touching_sectorlist != NULL && InOneSector &&
+				P_NoLinesInBox (x + velx - radius, y + vely - radius, x + velx + radius, y + vely + radius) &&
+				P_PointInSector (x + velx, y + vely) == Sector)
+			{
+				x += velx;
+				y += vely;
+				z += velz;
+				subsector = R_PointInSubsector (x, y);
+			}
+			else
+			{
+				UnlinkFromWorld ();
+				flags |= MF_NOBLOCKMAP;
 
-			x += velx;
-			y += vely;
-			z += velz;
-			LinkToWorld ();
+				x += velx;
+				y += vely;
+				z += velz;
+				LinkToWorld ();
+			}
 		}
 	}
 	else
 	{
-		AInventory * item = Inventory;
+		AInventory * item = InventoryIsQuiet () ? NULL : (AInventory *)Inventory;
 
 		// Handle powerup effects here so that the order is controlled
 		// by the order in the inventory, not the order in the thinker table
@@ -4533,6 +4879,12 @@ void AActor::Tick ()
 			if (!PoisonDurationReceived) PoisonDamageReceived = 0;
 		}
 	}
+	TickState ();
+}
+
+// The last part of Tick
+void AActor::TickState ()
+{
 	// [BC] Don't tick states while predicting.
 	if ( CLIENT_PREDICT_IsPredicting( ))
 		return;
@@ -4937,6 +5289,10 @@ void AActor::FreeNetID ()
 {
 	g_ActorNetIDList.freeID ( NetID );
 	NetID = 0;
+	DelayedMoveClients = 0;
+	DelayedMoveBits = 0;
+	DelayedMoveStale = 0;
+	DelayedMoveExact = false;
 }
 
 //==========================================================================
@@ -4968,6 +5324,8 @@ AActor *AActor::StaticSpawn (const PClass *type, fixed_t ix, fixed_t iy, fixed_t
 	
 	actor = static_cast<AActor *>(const_cast<PClass *>(type)->CreateNew ());
 	actor->EffectSlot = 0;		// copied from the defaults
+	actor->CountedEffect = P_IsOnlyEffect(actor);
+	if (actor->CountedEffect) NumEffects++;
 	P_TrackEffects(actor);		// effects from the defaults
 
 	// Set default dialogue
@@ -5384,6 +5742,11 @@ bool AActor::IsActive( void ) const
 void AActor::Destroy ()
 {
 	P_UntrackEffects(this);
+	if (CountedEffect)
+	{
+		CountedEffect = false;
+		NumEffects--;
+	}
 
 	// [BC/BB] Free it's network ID.
 	g_ActorNetIDList.freeID ( NetID );

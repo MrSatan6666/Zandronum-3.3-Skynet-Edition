@@ -44,7 +44,7 @@
 // This function writes the PNG signature and the IHDR, gAMA, PLTE, and IDAT
 // chunks.
 bool M_CreatePNG (FILE *file, const BYTE *buffer, const PalEntry *pal,
-				  ESSType color_type, int width, int height, int pitch);
+				  ESSType color_type, int width, int height, int pitch, bool hasgamma=false);
 
 // Creates a grayscale 1x1 PNG file. Used for savegames without savepics.
 bool M_CreateDummyPNG (FILE *file);

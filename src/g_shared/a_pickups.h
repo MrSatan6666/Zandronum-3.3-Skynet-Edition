@@ -163,6 +163,10 @@ public:
 	virtual bool SpecialDropAction (AActor *dropper);
 	virtual bool DrawPowerup (int x, int y);
 	virtual void DoEffect ();
+	// Must be true for each class that has its own DoEffect. Otherwise it doesn't get called.
+	virtual bool HasEffect () const { return false; }
+	// Must be false for each class that has its own Tick, see there.
+	virtual bool CanSleep () const { return true; }
 	virtual bool Grind(bool items);
 
 	virtual const char *PickupMessage ();
@@ -223,6 +227,13 @@ private:
 };
 
 // CustomInventory: Supports the Use, Pickup, and Drop states from 96x
+// A jump in the states of an item: at this step it went to this state.
+struct FStateChainJump
+{
+	int Step;
+	FState *State;
+};
+
 class ACustomInventory : public AInventory
 {
 	DECLARE_CLASS (ACustomInventory, AInventory)
@@ -230,6 +241,7 @@ public:
 
 	// This is used when an inventory item's use state sequence is executed.
 	bool CallStateChain (AActor *actor, FState *state);
+	static void SetServerJumps (int player, const PClass *type, int chain, const TArray<FStateChainJump> &jumps);
 
 	bool TryPickup (AActor *&toucher);
 	bool Use (bool pickup);
@@ -452,6 +464,7 @@ class ABasicArmor : public AArmor
 public:
 	virtual void Serialize (FArchive &arc);
 	virtual void Tick ();
+	virtual bool CanSleep () const { return false; }
 	virtual AInventory *CreateCopy (AActor *other);
 	virtual bool HandlePickup (AInventory *item);
 	virtual void AbsorbDamage (int damage, FName damageType, int &newdamage);

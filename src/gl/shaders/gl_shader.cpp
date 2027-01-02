@@ -78,7 +78,6 @@ extern long gl_frameMS;
 
 // see FShaderManager::CheckShaderSources
 static bool gl_shaderlightbuffer = true;
-static bool gl_shadersharebright = true;
 static bool gl_shaderpremultiply = true;
 static const char *gl_lightbufferheader = "";
 
@@ -103,6 +102,7 @@ static FString ReadMainShader(const char *lumpname)
 	}
 	return ReadShader(lumpname);
 }
+static bool gl_shadernobrightmap = true;
 
 bool FShader::Load(const char * name, const char * vert_prog_lump, const char * frag_prog_lump, const char * proc_prog_lump, const char * defines)
 {
@@ -637,7 +637,8 @@ void FShaderManager::CheckShaderSources()
 {
 	gl_shaderlightbuffer = ShaderLumpHas("shaders/glsl/main.fp", "LIGHTBUFFER") && ShaderLumpHas("shaders/glsl/main.vp", "LIGHTBUFFER");
 	gl_shaderpremultiply = ShaderLumpHas("shaders/glsl/main.fp", "PREMULTIPLY") && ShaderLumpHas("shaders/glsl/main.vp", "PREMULTIPLY");
-	gl_shadersharebright = gl_shaderpremultiply && ShaderLumpHas("shaders/glsl/main.fp", "NOBRIGHT") && ShaderLumpHas("shaders/glsl/func_brightmap.fp", "NOBRIGHT");
+	// Without this, sprites with and without a brightmap are in different draw calls.
+	gl_shadernobrightmap = gl_shaderpremultiply && ShaderLumpHas("shaders/glsl/main.fp", "func_brightmap.fp") && ShaderLumpHas("shaders/glsl/func_brightmap.fp", "nobrightmap");
 	if (!gl_shaderlightbuffer || !gl_shaderpremultiply)
 	{
 		Printf("A mod replaces the main shaders: %s\n", gl.vulkan ? "not used with Vulkan" : !gl_shaderlightbuffer ? "no light buffer and no premultiplied sprites" : "no premultiplied sprites");
@@ -666,10 +667,9 @@ void FShaderManager::CheckShaderSources()
 	}
 }
 
-// True if premultiplied sprites with and without a brightmap can use the same shader.
-bool gl_SpritesShareBrightmap()
+bool FShaderManager::NoBrightmapOK() const
 {
-	return gl_shadersharebright;
+	return gl_shadernobrightmap;
 }
 
 bool FShaderManager::LightBufferOK() const

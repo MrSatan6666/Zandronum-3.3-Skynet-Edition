@@ -304,6 +304,7 @@ FVoxelModel::FVoxelModel(FVoxel *voxel, bool owned)
 	mVoxel = voxel;
 	mOwningVoxel = owned;
 	mVBO = NULL;
+	mRadius = -1;
 	mPalette = new FVoxelTexture(voxel);
 	Initialize();
 }
@@ -502,6 +503,22 @@ void FVoxelModel::CleanGLData()
 int FVoxelModel::FindFrame(const char * name)
 {
 	return 0;
+}
+
+float FVoxelModel::GetRadius() const
+{
+	if (mVertices.Size() == 0) return 1000000.f;	// not known yet
+	if (mRadius < 0)
+	{
+		float maxdist = 0;
+		for (unsigned i = 0; i < mVertices.Size(); i++)
+		{
+			const FVoxelVertex &v = mVertices[i];
+			maxdist = MAX(maxdist, v.x * v.x + v.y * v.y + v.z * v.z);
+		}
+		mRadius = sqrtf(maxdist);
+	}
+	return mRadius;
 }
 
 //===========================================================================

@@ -65,6 +65,7 @@
 #include "r_state.h"
 #include "sbar.h"
 #include "sv_commands.h"
+#include "network/playerupdates.h"
 #include "sv_main.h"
 #include "team.h"
 #include "survival.h"
@@ -310,12 +311,9 @@ void SERVERCOMMANDS_SpawnPlayer( ULONG ulPlayer, LONG lPlayerState, ULONG ulPlay
 
 //*****************************************************************************
 //
-void SERVERCOMMANDS_MovePlayer( ULONG ulPlayer, ULONG ulPlayerExtra, ServerCommandFlags flags )
+static ULONG server_GetMovePlayerFlags( ULONG ulPlayer )
 {
 	ULONG ulPlayerFlags = 0;
-
-	if ( PLAYER_IsValidPlayerWithMo( ulPlayer ) == false )
-		return;
 
 	// [BB] Check if ulPlayer is pressing any attack buttons.
 	if ( players[ulPlayer].cmd.ucmd.buttons & BT_ATTACK )
@@ -340,6 +338,18 @@ void SERVERCOMMANDS_MovePlayer( ULONG ulPlayer, ULONG ulPlayerExtra, ServerComma
 	// the floor of whatever sector they end up in, making them not appeary jittery on lifts moving downward.
 	if (( players[ulPlayer].mo->z <= players[ulPlayer].mo->floorz ) && ( players[ulPlayer].mo->floorsector->floordata ))
 		ulPlayerFlags |= PLAYER_ONLIFT;
+
+	return ulPlayerFlags;
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_MovePlayer( ULONG ulPlayer, ULONG ulPlayerExtra, ServerCommandFlags flags )
+{
+	if ( PLAYER_IsValidPlayerWithMo( ulPlayer ) == false )
+		return;
+
+	const ULONG ulPlayerFlags = server_GetMovePlayerFlags( ulPlayer );
 
 	ServerCommands::MovePlayer fullCommand;
 	fullCommand.SetPlayer ( &players[ulPlayer] );
@@ -869,7 +879,10 @@ void SERVERCOMMANDS_SetPlayerPSprite( ULONG ulPlayer, FState *pState, LONG lPosi
 	if ( players[ulPlayer].ReadyWeapon == NULL )
 		return;
 
-	const PClass *stateOwner = FState::StaticFindStateOwner( pState );
+	// It's almost always a state of the weapon's own class. Searching all classes takes much longer.
+	const PClass *stateOwner = FState::StaticFindStateOwner( pState, players[ulPlayer].ReadyWeapon->GetClass( )->ActorInfo );
+	if ( stateOwner == NULL )
+		stateOwner = FState::StaticFindStateOwner( pState );
 
 	if ( stateOwner && stateOwner->ActorInfo && stateOwner->ActorInfo->OwnsState( pState ))
 	{
@@ -1030,6 +1043,162 @@ void SERVERCOMMANDS_UpdatePlayerTime( ULONG ulPlayer, ULONG ulPlayerExtra, Serve
 	command.SetPlayer( &players[ulPlayer] );
 	command.SetTime(( players[ulPlayer].ulTime / ( TICRATE * 60 )));
 	command.sendCommandToClients( ulPlayerExtra, flags );
+}
+
+//*****************************************************************************
+// [Compact updates] The positions of all players in the last tics, and what each client got from them.
+struct SentPlayerUpdate_s
+{
+	int		tic;
+	bool	own;
+	ULONG	clientTic;
+	QWORD	visible;
+};
+
+static PlayerUpdate_s		g_PlayerStates[PLAYERUPDATE_TICS][MAXPLAYERS];
+static int					g_PlayerStateTics[PLAYERUPDATE_TICS];
+static SentPlayerUpdate_s	g_SentPlayerUpdates[MAXPLAYERS][PLAYERUPDATE_TICS];
+static int					g_ConfirmedPlayerUpdate[MAXPLAYERS];
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_ResetPlayerUpdates( ULONG ulClient )
+{
+	g_ConfirmedPlayerUpdate[ulClient] = -1;
+	for ( int i = 0; i < PLAYERUPDATE_TICS; i++ )
+		g_SentPlayerUpdates[ulClient][i].tic = -1;
+}
+
+//*****************************************************************************
+// The client only sends the lower 8 bits.
+void SERVERCOMMANDS_ConfirmPlayerUpdate( ULONG ulClient, int tic )
+{
+	tic = gametic - (( gametic - tic ) & 255 );
+
+	if (( tic > g_ConfirmedPlayerUpdate[ulClient] ) && ( tic >= 0 ) && ( g_SentPlayerUpdates[ulClient][tic % PLAYERUPDATE_TICS].tic == tic ))
+		g_ConfirmedPlayerUpdate[ulClient] = tic;
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_PlayerUpdates( ULONG ulClient, bool others, bool own )
+{
+	if ( SERVER_IsValidClient( ulClient ) == false )
+		return;
+	if ( players[ulClient].mo == NULL )
+		own = false;
+
+	const int slot = gametic % PLAYERUPDATE_TICS;
+	PlayerUpdate_s *states = g_PlayerStates[slot];
+
+	// All clients get their updates at the same time, so this has to be done only once.
+	if (( g_PlayerStateTics[slot] != gametic ) || ( gametic == 0 ))
+	{
+		g_PlayerStateTics[slot] = gametic;
+		for ( ULONG i = 0; i < MAXPLAYERS; i++ )
+		{
+			if ( PLAYER_IsValidPlayerWithMo( i ) == false )
+				continue;
+
+			const AActor *mo = players[i].mo;
+			states[i].x = mo->x;
+			states[i].y = mo->y;
+			states[i].z = mo->z;
+			states[i].velx = mo->velx;
+			states[i].vely = mo->vely;
+			states[i].velz = mo->velz;
+			states[i].angle = mo->angle;
+			states[i].flags = static_cast<BYTE>(( server_GetMovePlayerFlags( i ) & ~PLAYERUPDATE_VELFLAGS ) | PLAYER_VISIBLE );
+		}
+	}
+
+	// What does the client already have?
+	const int confirmed = g_ConfirmedPlayerUpdate[ulClient];
+	const SentPlayerUpdate_s *base = NULL;
+	const PlayerUpdate_s *baseStates = NULL;
+	int age = 0;
+	if (( confirmed >= 0 ) && ( confirmed < gametic ) && ( gametic - confirmed <= PLAYERUPDATE_MAXAGE ))
+	{
+		base = &g_SentPlayerUpdates[ulClient][confirmed % PLAYERUPDATE_TICS];
+		baseStates = g_PlayerStates[confirmed % PLAYERUPDATE_TICS];
+		if ( base->tic == confirmed )
+			age = gametic - confirmed;
+		else
+			base = NULL;
+	}
+
+	SentPlayerUpdate_s sent = { gametic, own, 0, 0 };
+	const PlayerUpdate_s nothing;
+	NetCommand command( SVC_PLAYERUPDATES );
+	command.setUnreliable( true );
+	command.addByte( age | ( own ? PLAYERUPDATE_OWN : 0 ));
+	if ( age > 0 )
+		command.addByte( confirmed & 255 );
+	else
+		command.addLong( gametic );
+
+	if ( own )
+	{
+		const bool known = base && base->own;
+		sent.clientTic = SERVER_GetClient( ulClient )->ulClientGameTic;
+		PLAYERUPDATE_Write( command, PLAYERUPDATE_Difference( sent.clientTic, known ? base->clientTic : 0 ));
+
+		// The client doesn't need these for its own player.
+		PlayerUpdate_s now = states[ulClient];
+		PlayerUpdate_s old = known ? baseStates[ulClient] : nothing;
+		now.angle = old.angle = 0;
+		now.flags = old.flags = 0;
+		PLAYERUPDATE_WriteChanges( command, now, old, known ? age : 0, false );
+	}
+
+	bool any = own;
+	if ( others )
+	{
+		const int maxSize = static_cast<int>( SERVER_GetMaxPacketSize( )) - 64;
+
+		for ( ULONG i = 0; i < MAXPLAYERS; i++ )
+		{
+			if (( playeringame[i] == false ) || players[i].bSpectating || ( i == ulClient ) || ( PLAYER_IsValidPlayerWithMo( i ) == false ))
+				continue;
+
+			// With very many players it can get too big while the client doesn't know anything yet.
+			if ( command.calcSize( ) >= maxSize )
+			{
+				SERVERCOMMANDS_MovePlayer( i, ulClient, SVCF_ONLYTHISCLIENT );
+				continue;
+			}
+
+			any = true;
+			if ( SERVER_IsPlayerVisible( ulClient, i ) == false )
+			{
+				command.addByte( i | PLAYERUPDATE_HIDDEN );
+				command.addByte( states[i].flags & ~PLAYER_VISIBLE );
+				continue;
+			}
+
+			const QWORD bit = static_cast<QWORD>( 1 ) << i;
+			const bool known = base && ( base->visible & bit );
+			PlayerUpdate_s now = states[i];
+			PlayerUpdate_s old = known ? baseStates[i] : nothing;
+			now.ToSteps( );
+			old.ToSteps( );
+			sent.visible |= bit;
+
+			if ( PLAYERUPDATE_WriteChanges( command, now, old, known ? age : 0, true ))
+			{
+				command.addByte( i | PLAYERUPDATE_CHANGED );
+				PLAYERUPDATE_WriteChanges( command, now, old, known ? age : 0, false );
+			}
+			else
+				command.addByte( i );
+		}
+	}
+	if ( any == false )
+		return;
+
+	command.addByte( PLAYERUPDATE_END );
+	g_SentPlayerUpdates[ulClient][slot] = sent;
+	command.sendCommandToClients( ulClient, SVCF_ONLYTHISCLIENT );
 }
 
 //*****************************************************************************
@@ -1559,6 +1728,388 @@ void SERVERCOMMANDS_LevelSpawnThing( AActor *pActor, ULONG ulPlayerExtra, Server
 
 //*****************************************************************************
 //
+// Delayed movements
+//
+// Clients don't need to know at once where monsters and projectiles are that
+// they can't see or that are far away. For each client, such movements are
+// held back for some tics. If the thing moves again in the meantime, only its
+// latest position is sent. When it comes near or into view, it's sent right
+// away. The clients keep moving the thing on their own until then, like they
+// always do between two updates.
+//
+// This only changes when something is sent. The game on the server is the same.
+//
+//*****************************************************************************
+
+CUSTOM_CVAR( Int, sv_maxmovedelay, 35, CVAR_ARCHIVE|CVAR_NOSETBYACS )
+{
+	if ( self < 0 )
+		self = 0;
+	else if ( self > TICRATE )
+		self = TICRATE;
+}
+
+// Things that are nearer than this (in map units) are always sent at once.
+static const float MOVEDELAY_NEAR = 512.f;
+// Farther away, they have to wait one tic for each time this distance. So
+// unless they're faster than that, they can't get that near unnoticed.
+static const float MOVEDELAY_UNITSPERTIC = 32.f;
+// Things in the direction the player is looking are sent at once up to here.
+static const float MOVEDELAY_NEARINVIEW = 2048.f;
+// But this is the most tics that they have to wait.
+static const int MOVEDELAY_MAXINVIEW = 12;
+// "In view" is anything less than 75 degrees off: this is the square of the cosine.
+static const float MOVEDELAY_VIEWCONE = 0.067f;
+
+struct DelayedMove
+{
+	unsigned short netID;
+	int dueTic;
+};
+static TArray<DelayedMove> g_DelayedMoves[MAXPLAYERS];
+
+struct MoveViewpoint
+{
+	float x, y, dirX, dirY;
+};
+struct MoveViewpoints
+{
+	int tic;
+	unsigned int count;
+	MoveViewpoint views[3];
+};
+static MoveViewpoints g_MoveViewpoints[MAXPLAYERS];
+
+//*****************************************************************************
+//
+static void server_AddMoveViewpoint( MoveViewpoints &viewpoints, const AActor *viewer )
+{
+	if ( viewer == NULL )
+		return;
+
+	MoveViewpoint &view = viewpoints.views[viewpoints.count++];
+	view.x = FIXED2FLOAT( viewer->x );
+	view.y = FIXED2FLOAT( viewer->y );
+	view.dirX = FIXED2FLOAT( finecosine[viewer->angle >> ANGLETOFINESHIFT] );
+	view.dirY = FIXED2FLOAT( finesine[viewer->angle >> ANGLETOFINESHIFT] );
+}
+
+//*****************************************************************************
+//
+// How many tics can the client wait for news of this thing?
+static int server_GetMoveDelay( ULONG client, const AActor *actor )
+{
+	if ( sv_maxmovedelay <= 0 )
+		return 0;
+
+	MoveViewpoints &viewpoints = g_MoveViewpoints[client];
+	if ( viewpoints.tic != gametic )
+	{
+		// The client may look through somebody else's eyes, or through a camera.
+		const ULONG display = SERVER_GetClient( client )->ulDisplayPlayer;
+		viewpoints.tic = gametic;
+		viewpoints.count = 0;
+		server_AddMoveViewpoint( viewpoints, players[client].mo );
+		if (( display != client ) && PLAYER_IsValidPlayer( display ))
+			server_AddMoveViewpoint( viewpoints, players[display].mo );
+		if ( players[client].camera != players[client].mo )
+			server_AddMoveViewpoint( viewpoints, players[client].camera );
+	}
+
+	// We don't know where the client is, or it isn't completely in the game yet.
+	if (( viewpoints.count == 0 ) || ( SERVER_GetClient( client )->State != CLS_SPAWNED ))
+		return 0;
+
+	const float x = FIXED2FLOAT( actor->x );
+	const float y = FIXED2FLOAT( actor->y );
+	int delay = sv_maxmovedelay;
+
+	for ( unsigned int i = 0; i < viewpoints.count; i++ )
+	{
+		const MoveViewpoint &view = viewpoints.views[i];
+		const float dx = x - view.x;
+		const float dy = y - view.y;
+		const float distSquared = dx * dx + dy * dy;
+
+		if ( distSquared < MOVEDELAY_NEAR * MOVEDELAY_NEAR )
+			return 0;
+
+		const float dist = sqrtf( distSquared );
+		delay = MIN( delay, static_cast<int>(( dist - MOVEDELAY_NEAR ) / MOVEDELAY_UNITSPERTIC ));
+
+		const float ahead = dx * view.dirX + dy * view.dirY;
+		if (( ahead > 0.f ) && ( ahead * ahead > MOVEDELAY_VIEWCONE * distSquared ))
+		{
+			if ( distSquared < MOVEDELAY_NEARINVIEW * MOVEDELAY_NEARINVIEW )
+				return 0;
+
+			// The farther away, the less it's noticed.
+			const int viewDelay = 3 + static_cast<int>(( dist - MOVEDELAY_NEARINVIEW ) / 256.f );
+			delay = MIN( delay, MIN( viewDelay, MOVEDELAY_MAXINVIEW ));
+		}
+	}
+
+	return delay;
+}
+
+//*****************************************************************************
+//
+template <typename CommandType>
+static void server_FillMoveCommand( CommandType &command, AActor *actor, ULONG bits )
+{
+	command.SetActor( actor );
+	command.SetBits( bits );
+	command.SetNewX( actor->x );
+	command.SetNewY( actor->y );
+	command.SetNewZ( actor->z );
+	command.SetLastX( actor->lastX );
+	command.SetLastY( actor->lastY );
+	command.SetLastZ( actor->lastZ );
+	command.SetAngle( actor->angle );
+	command.SetVelX( actor->velx );
+	command.SetVelY( actor->vely );
+	command.SetVelZ( actor->velz );
+	command.SetPitch( actor->pitch );
+	command.SetMovedir( actor->movedir );
+}
+
+//*****************************************************************************
+//
+static void server_SendMoveCommand( AActor *actor, ULONG bits, bool exact, ULONG ulPlayerExtra, ServerCommandFlags flags )
+{
+	if ( exact )
+	{
+		ServerCommands::MoveThingExact command;
+		server_FillMoveCommand( command, actor, bits );
+		command.sendCommandToClients( ulPlayerExtra, flags );
+	}
+	else
+	{
+		ServerCommands::MoveThing command;
+		server_FillMoveCommand( command, actor, bits );
+		command.sendCommandToClients( ulPlayerExtra, flags );
+	}
+}
+
+//*****************************************************************************
+//
+// Movements may tell clients to use the last position they got. So that one
+// must be the same for clients that had to wait as for those that didn't.
+static void server_SetDelayedAxis( ULONG &bits, ULONG newBits, ULONG stale, ULONG axis, ULONG reuse, ULONG last, bool atLast )
+{
+	if (( bits & axis ) == 0 )
+		return;
+
+	if ( atLast && (( stale & axis ) == 0 ))
+	{
+		// It's there, and the client knows that position.
+		bits &= ~axis;
+		bits |= reuse;
+	}
+	else if (( atLast == false ) && (( newBits & axis ) == 0 ))
+	{
+		// This position isn't sent to the others, so tell the client which one they know.
+		bits |= last;
+	}
+}
+
+//*****************************************************************************
+//
+// Sends everything about the thing that was held back for this client,
+// together with a new movement if there is one (newBits).
+static void server_SendDelayedMove( AActor *actor, ULONG client, ULONG newBits, bool newExact )
+{
+	ULONG bits = actor->DelayedMoveBits | newBits;
+
+	// The client didn't move the thing with this velocity so far, so it
+	// needs to know where that has led to.
+	if ( bits & ( CM_VELX|CM_VELY|CM_VELZ ))
+		bits |= CM_X|CM_Y|CM_Z;
+
+	server_SetDelayedAxis( bits, newBits, actor->DelayedMoveStale, CM_X, CM_REUSE_X, CM_LAST_X, actor->x == actor->lastX );
+	server_SetDelayedAxis( bits, newBits, actor->DelayedMoveStale, CM_Y, CM_REUSE_Y, CM_LAST_Y, actor->y == actor->lastY );
+	server_SetDelayedAxis( bits, newBits, actor->DelayedMoveStale, CM_Z, CM_REUSE_Z, CM_LAST_Z, actor->z == actor->lastZ );
+
+	server_SendMoveCommand( actor, bits, actor->DelayedMoveExact || newExact, client, SVCF_ONLYTHISCLIENT );
+
+	actor->DelayedMoveClients &= ~( static_cast<QWORD>( 1 ) << client );
+}
+
+//*****************************************************************************
+//
+static void server_MoveNotDelayed( AActor *actor )
+{
+	if ( actor->DelayedMoveClients == 0 )
+	{
+		actor->DelayedMoveBits = 0;
+		actor->DelayedMoveStale = 0;
+		actor->DelayedMoveExact = false;
+	}
+}
+
+//*****************************************************************************
+//
+// Sends what was held back about this thing to everyone who's waiting for it.
+static void server_SendDelayedMovesOf( AActor *actor )
+{
+	if ( actor->DelayedMoveClients == 0 )
+		return;
+
+	for ( ULONG client = 0; client < MAXPLAYERS; client++ )
+	{
+		if ((( actor->DelayedMoveClients >> client ) & 1 ) && SERVER_IsValidClient( client ))
+			server_SendDelayedMove( actor, client, 0, false );
+	}
+
+	actor->DelayedMoveClients = 0;
+	server_MoveNotDelayed( actor );
+}
+
+//*****************************************************************************
+//
+// Can news of this thing wait? Otherwise, everything that was held back so far is sent now.
+static bool server_CanDelayMove( AActor *actor, ULONG ulPlayerExtra, ServerCommandFlags flags )
+{
+	if (( sv_maxmovedelay > 0 ) && ( flags == 0 ) && ( ulPlayerExtra == MAXPLAYERS ) && ( gamestate == GS_LEVEL ) && ( actor->player == NULL ))
+	{
+		if (( actor->flags & MF_MISSILE ) || (( actor->flags3 & MF3_ISMONSTER ) && ( actor->health > 0 )))
+			return true;
+	}
+
+	server_SendDelayedMovesOf( actor );
+	return false;
+}
+
+//*****************************************************************************
+//
+// Sends the movement to the clients that need to know now, and holds it back for the others.
+// bits: what has changed, sendBits: the same after CheckPositionReuse.
+static void server_SendOrDelayMove( AActor *actor, ULONG bits, ULONG sendBits, bool exact )
+{
+	QWORD sendNow = 0;
+	QWORD delayed = 0;
+	bool all = true;
+
+	for ( ULONG client = 0; client < MAXPLAYERS; client++ )
+	{
+		if ( SERVER_IsValidClient( client ) == false )
+			continue;
+
+		const QWORD clientBit = static_cast<QWORD>( 1 ) << client;
+		const int delay = server_GetMoveDelay( client, actor );
+		if ( delay > 0 )
+		{
+			if (( actor->DelayedMoveClients & clientBit ) == 0 )
+			{
+				DelayedMove move;
+				move.netID = actor->NetID;
+				move.dueTic = gametic + delay;
+				g_DelayedMoves[client].Push( move );
+			}
+			delayed |= clientBit;
+			all = false;
+		}
+		else if ( actor->DelayedMoveClients & clientBit )
+		{
+			server_SendDelayedMove( actor, client, bits, exact );
+			all = false;
+		}
+		else
+		{
+			sendNow |= clientBit;
+		}
+	}
+
+	if ( all )
+	{
+		server_SendMoveCommand( actor, sendBits, exact, MAXPLAYERS, 0 );
+	}
+	else
+	{
+		for ( ULONG client = 0; sendNow != 0; client++, sendNow >>= 1 )
+		{
+			if ( sendNow & 1 )
+				server_SendMoveCommand( actor, sendBits, exact, client, SVCF_ONLYTHISCLIENT );
+		}
+	}
+
+	if ( delayed != 0 )
+	{
+		actor->DelayedMoveClients |= delayed;
+		actor->DelayedMoveBits |= bits;
+		// What isn't reused now has got a new last position.
+		actor->DelayedMoveStale |= sendBits & ( CM_X|CM_Y|CM_Z );
+		actor->DelayedMoveExact |= exact;
+	}
+	else
+	{
+		server_MoveNotDelayed( actor );
+	}
+}
+
+//*****************************************************************************
+//
+// Called every tic: sends the movements that were held back long enough, or that can be seen now.
+void SERVERCOMMANDS_SendDelayedMoves( void )
+{
+	for ( ULONG client = 0; client < MAXPLAYERS; client++ )
+	{
+		TArray<DelayedMove> &moves = g_DelayedMoves[client];
+		if ( moves.Size() == 0 )
+			continue;
+
+		if ( SERVER_IsValidClient( client ) == false )
+		{
+			SERVERCOMMANDS_ForgetDelayedMoves( client );
+			continue;
+		}
+
+		unsigned int kept = 0;
+		for ( unsigned int i = 0; i < moves.Size(); i++ )
+		{
+			const DelayedMove move = moves[i];
+			// Check a quarter of them for having come near or into view in each tic.
+			const bool due = ( move.dueTic - gametic <= 0 );
+			if ( due || ((( move.netID + gametic ) & 3 ) == 0 ))
+			{
+				AActor *actor = g_ActorNetIDList.findPointerByID( move.netID );
+
+				// Gone, or the client got it already.
+				if (( actor == NULL ) || ((( actor->DelayedMoveClients >> client ) & 1 ) == 0 ))
+					continue;
+
+				if ( due || ( server_GetMoveDelay( client, actor ) == 0 ))
+				{
+					server_SendDelayedMove( actor, client, 0, false );
+					server_MoveNotDelayed( actor );
+					continue;
+				}
+			}
+			moves[kept++] = move;
+		}
+		moves.Resize( kept );
+	}
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_ForgetDelayedMoves( ULONG ulClient )
+{
+	TArray<DelayedMove> &moves = g_DelayedMoves[ulClient];
+	for ( unsigned int i = 0; i < moves.Size(); i++ )
+	{
+		AActor *actor = g_ActorNetIDList.findPointerByID( moves[i].netID );
+		if ( actor != NULL )
+		{
+			actor->DelayedMoveClients &= ~( static_cast<QWORD>( 1 ) << ulClient );
+			server_MoveNotDelayed( actor );
+		}
+	}
+	moves.Clear( );
+}
+
+//*****************************************************************************
+//
 void SERVERCOMMANDS_LevelSpawnThingNoNetID( AActor *pActor, ULONG ulPlayerExtra, ServerCommandFlags flags )
 {
 	if ( pActor == NULL )
@@ -1629,6 +2180,9 @@ void SERVERCOMMANDS_MoveThing( AActor *actor, ULONG bits, ULONG ulPlayerExtra, S
 	else // [WS] This will inform clients not to set their lastX/Y/Z with the new position.
 		bits |= CM_NOLAST;
 
+	const bool canDelay = server_CanDelayMove( actor, ulPlayerExtra, flags );
+	const ULONG changedBits = bits;
+
 	// [WS] Check to see if the position can be re-used by the client.
 	CheckPositionReuse( actor, bits );
 
@@ -1636,22 +2190,10 @@ void SERVERCOMMANDS_MoveThing( AActor *actor, ULONG bits, ULONG ulPlayerExtra, S
 	if ( bits == 0 )
 		return;
 
-	ServerCommands::MoveThing command;
-	command.SetActor( actor );
-	command.SetBits( bits );
-	command.SetNewX( actor->x );
-	command.SetNewY( actor->y );
-	command.SetNewZ( actor->z );
-	command.SetLastX( actor->lastX );
-	command.SetLastY( actor->lastY );
-	command.SetLastZ( actor->lastZ );
-	command.SetAngle( actor->angle );
-	command.SetVelX( actor->velx );
-	command.SetVelY( actor->vely );
-	command.SetVelZ( actor->velz );
-	command.SetPitch( actor->pitch );
-	command.SetMovedir( actor->movedir );
-	command.sendCommandToClients( ulPlayerExtra, flags );
+	if ( canDelay )
+		server_SendOrDelayMove( actor, changedBits, bits, false );
+	else
+		server_SendMoveCommand( actor, bits, false, ulPlayerExtra, flags );
 
 	// [BB] Only mark something as updated, if it the update was sent to all players.
 	if ( flags == 0 )
@@ -1671,6 +2213,9 @@ void SERVERCOMMANDS_MoveThingExact( AActor *actor, ULONG bits, ULONG ulPlayerExt
 	else // [WS] This will inform clients not to set their lastX/Y/Z with the new position.
 		bits |= CM_NOLAST;
 
+	const bool canDelay = server_CanDelayMove( actor, ulPlayerExtra, flags );
+	const ULONG changedBits = bits;
+
 	// [WS] Check to see if the position can be re-used by the client.
 	CheckPositionReuse( actor, bits );
 
@@ -1678,22 +2223,10 @@ void SERVERCOMMANDS_MoveThingExact( AActor *actor, ULONG bits, ULONG ulPlayerExt
 	if ( bits == 0 )
 		return;
 
-	ServerCommands::MoveThingExact command;
-	command.SetActor( actor );
-	command.SetBits( bits );
-	command.SetNewX( actor->x );
-	command.SetNewY( actor->y );
-	command.SetNewZ( actor->z );
-	command.SetLastX( actor->lastX );
-	command.SetLastY( actor->lastY );
-	command.SetLastZ( actor->lastZ );
-	command.SetAngle( actor->angle );
-	command.SetVelX( actor->velx );
-	command.SetVelY( actor->vely );
-	command.SetVelZ( actor->velz );
-	command.SetPitch( actor->pitch );
-	command.SetMovedir( actor->movedir );
-	command.sendCommandToClients( ulPlayerExtra, flags );
+	if ( canDelay )
+		server_SendOrDelayMove( actor, changedBits, bits, true );
+	else
+		server_SendMoveCommand( actor, bits, true, ulPlayerExtra, flags );
 
 	// [BB] Only mark something as updated, if it the update was sent to all players.
 	if ( flags == 0 )
@@ -1706,6 +2239,9 @@ void SERVERCOMMANDS_KillThing( AActor *pActor, AActor *pSource, AActor *pInflict
 {
 	if ( !EnsureActorHasNetID (pActor) )
 		return;
+
+	// The corpse must fall where the monster died.
+	server_SendDelayedMovesOf( pActor );
 
 	ServerCommands::KillThing command;
 	command.SetVictim( pActor );
@@ -1760,6 +2296,19 @@ void SERVERCOMMANDS_SetThingAngle( AActor *pActor, ULONG ulPlayerExtra, ServerCo
 {
 	if ( !EnsureActorHasNetID (pActor) )
 		return;
+
+	if ( server_CanDelayMove( pActor, ulPlayerExtra, flags ))
+	{
+		bool delay = false;
+		for ( ULONG client = 0; ( client < MAXPLAYERS ) && ( delay == false ); client++ )
+			delay = SERVER_IsValidClient( client ) && ( server_GetMoveDelay( client, pActor ) > 0 );
+
+		if ( delay )
+		{
+			server_SendOrDelayMove( pActor, CM_ANGLE, CM_ANGLE, false );
+			return;
+		}
+	}
 
 	ServerCommands::SetThingAngle command;
 	command.SetActor( pActor );
@@ -2089,6 +2638,84 @@ void SERVERCOMMANDS_SetThingGravity( AActor *pActor, ULONG ulPlayerExtra, Server
 
 //*****************************************************************************
 //
+void SERVERCOMMANDS_WeaponJump( ULONG ulPlayer, FState *pState, LONG lPosition, FState *calling, int lost, int tics, int count )
+{
+	if (( SERVER_IsValidClient( ulPlayer ) == false ) || ( players[ulPlayer].ReadyWeapon == NULL ))
+		return;
+
+	AWeapon *weapon = players[ulPlayer].ReadyWeapon;
+	const PClass *stateOwner = FState::StaticFindStateOwner( pState, weapon->GetClass( )->ActorInfo );
+	if ( stateOwner == NULL )
+		stateOwner = FState::StaticFindStateOwner( pState );
+
+	if ( stateOwner && stateOwner->ActorInfo && stateOwner->ActorInfo->OwnsState( pState ))
+	{
+		ServerCommands::WeaponJump command;
+		command.SetClientTic( SERVER_GetClient( ulPlayer )->ulClientGameTic & 0xffff );
+		command.SetStateOwner( stateOwner );
+		command.SetOffset( pState - stateOwner->ActorInfo->OwnedStates );
+		command.SetCalling( calling && stateOwner->ActorInfo->OwnsState( calling ) ? static_cast<int>( calling - stateOwner->ActorInfo->OwnedStates ) : -1 );
+		command.SetPosition( lPosition );
+		command.SetLost( lost );
+		command.SetCount( count );
+		command.SetTics( tics );
+		command.SetAmmo1( weapon->Ammo1 ? weapon->Ammo1->Amount : 0 );
+		command.SetAmmo2( weapon->Ammo2 ? weapon->Ammo2->Amount : 0 );
+		command.sendCommandToClients( ulPlayer, SVCF_ONLYTHISCLIENT );
+	}
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_WeaponItemAmount( ULONG ulPlayer, const PClass *itemType, int amount )
+{
+	if ( SERVER_IsValidClient( ulPlayer ) == false )
+		return;
+
+	ServerCommands::WeaponItemAmount command;
+	command.SetClientTic( SERVER_GetClient( ulPlayer )->ulClientGameTic & 0xffff );
+	command.SetItemType( itemType );
+	command.SetAmount( amount );
+	command.sendCommandToClients( ulPlayer, SVCF_ONLYTHISCLIENT );
+}
+
+//*****************************************************************************
+//
+void SERVERCOMMANDS_SetStateChainJumps( ULONG ulPlayer, const PClass *itemType, int chain, const TArray<FStateChainJump> &jumps )
+{
+	if ( PLAYER_IsValidPlayer( ulPlayer ) == false )
+		return;
+
+	TArray<ServerCommands::StateChainJump> list;
+	for ( unsigned int i = 0; i < jumps.Size( ); i++ )
+	{
+		const PClass *stateOwner = FState::StaticFindStateOwner( jumps[i].State, itemType->ActorInfo );
+		if ( stateOwner == NULL )
+			stateOwner = FState::StaticFindStateOwner( jumps[i].State );
+		if (( stateOwner == NULL ) || ( stateOwner->ActorInfo->OwnsState( jumps[i].State ) == false ))
+			return;
+
+		ServerCommands::StateChainJump jump;
+		jump.step = jumps[i].Step;
+		jump.stateOwner = stateOwner;
+		jump.offset = jumps[i].State - stateOwner->ActorInfo->OwnedStates;
+		list.Push( jump );
+	}
+
+	ServerCommands::SetStateChainJumps command;
+	command.SetPlayer( &players[ulPlayer] );
+	command.SetItemType( itemType );
+	command.SetChain( chain );
+	command.SetJumps( list );
+	for ( ULONG ulIdx = 0; ulIdx < MAXPLAYERS; ulIdx++ )
+	{
+		if ( SERVER_IsValidClient( ulIdx ) && SERVER_GetClient( ulIdx )->bSyncsJumps )
+			command.sendCommandToClients( ulIdx, SVCF_ONLYTHISCLIENT );
+	}
+}
+
+//*****************************************************************************
+//
 void SERVERCOMMANDS_SetThingFrame( AActor *pActor, FState *pState, ULONG ulPlayerExtra, ServerCommandFlags flags, bool bCallStateFunction )
 {
 	if ( !EnsureActorHasNetID (pActor) || (pState == NULL) )
@@ -2123,7 +2750,10 @@ void SERVERCOMMANDS_SetThingFrame( AActor *pActor, FState *pState, ULONG ulPlaye
 		}
 	}
 
-	const PClass *stateOwner = FState::StaticFindStateOwner( pState );
+	// It's almost always a state of the actor's own class. Searching all classes takes much longer.
+	const PClass *stateOwner = FState::StaticFindStateOwner( pState, pActor->GetClass( )->ActorInfo );
+	if ( stateOwner == NULL )
+		stateOwner = FState::StaticFindStateOwner( pState );
 
 	if ( stateOwner && stateOwner->ActorInfo && stateOwner->ActorInfo->OwnsState( pState ))
 	{
@@ -2537,6 +3167,11 @@ void SERVERCOMMANDS_SetGameSkill( ULONG ulPlayerExtra, ServerCommandFlags flags 
 }
 
 //*****************************************************************************
+// Big fights only need less than half as much traffic with this. But the server has to do more for each client: in the
+// worst case that's a few percent of a CPU core. Clients that are already connected aren't affected when it's changed.
+CVAR( Bool, sv_compactcommands, true, CVAR_ARCHIVE|CVAR_NOSETBYACS )
+
+//*****************************************************************************
 //
 void SERVERCOMMANDS_SetGameDMFlags( ULONG ulPlayerExtra, ServerCommandFlags flags )
 {
@@ -2545,7 +3180,7 @@ void SERVERCOMMANDS_SetGameDMFlags( ULONG ulPlayerExtra, ServerCommandFlags flag
 	command.addLong ( dmflags2 );
 	command.addLong ( compatflags );
 	command.addLong ( compatflags2 );
-	command.addLong ( zacompatflags );
+	command.addLong ( zacompatflags | ZACOMPATF_SERVER_SYNCS_JUMPS | ZACOMPATF_SERVER_COMPACT_UPDATES | ( sv_compactcommands ? ZACOMPATF_SERVER_COMPACT_COMMANDS : 0 ));
 	command.addLong ( zadmflags );
 	command.addLong ( sv_forbidvoteflags );
 	command.sendCommandToClients( ulPlayerExtra, flags );
@@ -2922,6 +3557,16 @@ void SERVERCOMMANDS_MissileExplode( AActor *pMissile, line_t *pLine, ULONG ulPla
 	command.SetY( pMissile->y );
 	command.SetZ( pMissile->z );
 	command.sendCommandToClients( ulPlayerExtra, flags );
+
+	// This has told the clients where it is, so nothing has to be sent anymore
+	// that was held back. But they don't have the same last position now, so make
+	// sure that they aren't told to use it.
+	if (( pMissile->DelayedMoveClients != 0 ) && ( flags == 0 ) && ( ulPlayerExtra == MAXPLAYERS ))
+	{
+		pMissile->DelayedMoveClients = 0;
+		server_MoveNotDelayed( pMissile );
+		pMissile->lastX = pMissile->lastY = pMissile->lastZ = FIXED_MIN;
+	}
 }
 
 //*****************************************************************************

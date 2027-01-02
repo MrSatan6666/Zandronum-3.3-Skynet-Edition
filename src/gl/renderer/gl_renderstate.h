@@ -203,7 +203,23 @@ public:
 	}
 
 	bool CanPremultiply() const;
-	bool ShareBrightmapShader();
+	// The same for an ordinary texture with this shader (see FSpriteQuads)
+	bool CanPremultiplyShader(int shaderindex) const;
+	// If a premultiplied sprite without a brightmap can use the brightmap shader. This saves
+	// draw calls when both kinds are mixed.
+	bool CanShareBrightmapShader() const;
+	int GetShader() const { return mEffectState; }
+	void UseBrightmapShader() { mEffectState = 3; }
+
+	bool IsBrightmapEnabled() const { return mBrightmapEnabled; }
+
+	// The fog that the batch's current primitives are drawn with. False if there's no such state.
+	bool GetBatchFog(int &fogset, PalEntry &fogcolor) const
+	{
+		fogset = mBatchKey.FogSet;
+		fogcolor = mBatchKey.FogColor;
+		return mBatchKeyValid;
+	}
 
 	void SetCameraPos(float x, float y, float z)
 	{

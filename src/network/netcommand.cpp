@@ -55,6 +55,15 @@ ClientIterator::ClientIterator ( const ULONG ulPlayerExtra, const ServerCommandF
 		_flags ( flags ),
 		_current ( 0 )
 {
+	// If it's for one client only, there's no need to go through all the others.
+	if ( _flags & SVCF_ONLYTHISCLIENT )
+	{
+		_current = _ulPlayerExtra;
+		if ( isCurrentValid() == false )
+			_current = MAXPLAYERS;
+		return;
+	}
+
 	incremntCurrentTillValid();
 }
 
@@ -98,6 +107,12 @@ ULONG ClientIterator::operator* ( ) const {
 //*****************************************************************************
 //
 ULONG ClientIterator::operator++ ( ) {
+	if ( _flags & SVCF_ONLYTHISCLIENT )
+	{
+		_current = MAXPLAYERS;
+		return ( _current );
+	}
+
 	++_current;
 	incremntCurrentTillValid();
 	return ( _current );
@@ -326,7 +341,7 @@ void NetCommand::sendCommandToOneClient( ULONG i )
 
 	// [BB] 5 = 1 + 4 (SVC_HEADER + packet number)
 	const unsigned int estimateSize = getBufferForClient( i ).CalcSize() + _buffer.ulCurrentSize + 5;
-	if ( estimateSize >= SERVER_GetMaxPacketSize( ) )
+	if ( estimateSize >= SERVER_GetMaxBufferSize( i, _unreliable == false ) )
 	{
 		// [BB] This should never happen.
 		if ( getBufferForClient( i ).CalcSize() > 0 )
@@ -337,6 +352,8 @@ void NetCommand::sendCommandToOneClient( ULONG i )
 	}
 
 	writeCommandToStream( getBytestreamForClient( i ));
+	if ( _unreliable == false )
+		SERVER_ReliableCommandAdded( i, _buffer.CalcSize() );
 }
 
 //*****************************************************************************

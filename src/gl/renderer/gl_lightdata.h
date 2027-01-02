@@ -30,6 +30,16 @@ bool gl_CheckFog(sector_t *frontsector, sector_t *backsector);
 
 void gl_SetFog(int lightlevel, int rellight, const FColormap *cm, bool isadditive);
 
+// What gl_SetFog sets. gl_CalcFog changes nothing, so any thread can use it.
+struct FFogSettings
+{
+	bool enabled;
+	PalEntry color;
+	float density;
+	float lightfactor, lightdist;	// only if enabled
+};
+void gl_CalcFog(int lightlevel, int rellight, const FColormap *cm, bool isadditive, FFogSettings &fog);
+
 inline bool gl_isBlack(PalEntry color)
 {
 	return color.r + color.g + color.b == 0;

@@ -131,8 +131,6 @@ public:
 // The global shader manager
 //
 //==========================================================================
-bool gl_SpritesShareBrightmap();
-
 class FShaderManager
 {
 	enum 
@@ -151,12 +149,14 @@ class FShaderManager
 public:
 	// false if a mod's shaders don't know the light buffer
 	bool LightBufferOK() const;
+	bool NoBrightmapOK() const;	// the premultiplied brightmap shader can draw sprites without one
 
 	FShaderManager();
 	~FShaderManager();
 	int Find(const char *mame);
 	FShader *BindEffect(int effect);
 	void SetActiveShader(FShader *sh);
+	FShader *GetActiveShader() const { return mActiveShader; }
 
 	// The shaders for dynamic lights compiled. If they didn't, the multipass lights are used.
 	bool LightShadersOK() const

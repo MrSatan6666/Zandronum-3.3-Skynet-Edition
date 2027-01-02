@@ -109,6 +109,19 @@ class AActor;
 struct FState;
 
 void P_NewPspriteTick(player_t *player = NULL); // [EP] Add player parameter.
+// Keeping the jumps of weapon states in sync
+bool P_SyncsWeaponJumps (player_t *player);
+void P_SetServerSyncsJumps (bool on);
+bool P_CanPredictWeaponJump (player_t *player, FState *calling);
+void P_PredictedWeaponJump (player_t *player, int position, FState *calling, FState *jumpto);
+void P_ServerWeaponJump (int clientTic, int position, const PClass *stateOwner, FState *state, FState *calling, int lost, int tics, int count, int ammo1, int ammo2);
+void P_ServerWeaponItemAmount (int clientTic, const PClass *type, int amount);
+void P_ResetWeaponSync (player_t *player);
+int P_GetWeaponItemAmount (player_t *player, const PClass *type);
+void P_WeaponItemChanged (player_t *player, const PClass *type, int before);
+unsigned int P_WeaponJumpRandom (player_t *player, FState *calling);
+int P_WeaponJumpCount (player_t *player);
+
 void P_SetPsprite (player_t *player, int position, FState *state, bool nofunction=false);
 void P_CalcSwing (player_t *player);
 void P_BringUpWeapon (player_t *player);

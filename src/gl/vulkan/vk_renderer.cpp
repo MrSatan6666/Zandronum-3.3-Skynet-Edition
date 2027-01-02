@@ -1325,6 +1325,27 @@ void FVulkanRenderer::CopyScreen(int unit, int x, int y, int w, int h)
 	tex->used = d->serial;
 }
 
+void FVulkanRenderer::CopyTexture(int unit, unsigned int from, int w, int h)
+{
+	FVkTexture *tex = d->textures[d->bound[unit]], *source = d->textures[from];
+	d->BeginCommands();
+	d->EndPass();
+	d->commandsused = true;
+	const VkCommandBuffer cmd = d->current.commands;
+	d->Barrier(cmd, source->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, TEXTURE_STAGE, VK_PIPELINE_STAGE_TRANSFER_BIT);
+	d->Barrier(cmd, tex->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, TEXTURE_STAGE, VK_PIPELINE_STAGE_TRANSFER_BIT);
+	VkImageCopy region = {};
+	region.srcSubresource.aspectMask = region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.srcSubresource.layerCount = region.dstSubresource.layerCount = 1;
+	region.extent.width = w;
+	region.extent.height = h;
+	region.extent.depth = 1;
+	vkCmdCopyImage(cmd, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+	d->Barrier(cmd, tex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, TEXTURE_STAGE);
+	d->Barrier(cmd, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, TEXTURE_STAGE);
+	tex->used = source->used = d->serial;
+}
+
 int FVulkanRenderer::MaxTextureSize() const
 {
 	return d->device->PhysicalDevice.Properties.Properties.limits.maxImageDimension2D;

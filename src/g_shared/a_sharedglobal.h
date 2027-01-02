@@ -197,6 +197,7 @@ class AFastProjectile : public AActor
 public:
 	void Tick ();
 	virtual void Effect();
+	virtual bool HasEffect() const;		// if Effect does anything
 };
 
 // [BC/AK] Start of Skulltag/Zandronum actor classes.

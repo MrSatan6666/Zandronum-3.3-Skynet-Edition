@@ -17,11 +17,26 @@
 #include "v_video.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_convert.h"
+#include "gl/textures/gl_material.h"
+#include "gl/textures/gl_spriteatlas.h"
 
 
 glcycle_t RenderWall,SetupWall,ClipWall,SplitWall;
 glcycle_t RenderFlat,SetupFlat;
 glcycle_t RenderSprite,SetupSprite;
+glcycle_t SpriteSort, SpriteLight, SpriteMake, SpriteOrder, SpriteSingle, SpriteModel, SpriteFlush, SpriteSpace, SpriteCopy, SpriteCall;
+glcycle_t LightLinking;	// which surfaces the lights that moved reach now
+int sprite_runs, sprite_singles, sprite_models;
+int sprite_alone[NUM_SPRITEALONE];
+static const FMaterial *AloneImage;		// the most common one (if it's more than half of them)
+static int AloneImageCount;
+
+void gl_CountSpriteAlone(int why, const FMaterial *tex)
+{
+	sprite_alone[why]++;
+	if (AloneImageCount == 0) AloneImage = tex;
+	AloneImageCount += tex == AloneImage ? 1 : -1;
+}
 glcycle_t All, Finish, PortalAll, Bsp;
 glcycle_t ProcessAll;
 glcycle_t RenderAll;
@@ -136,6 +151,21 @@ void ResetProfilingData()
 	SetupFlat.Reset();
 	RenderSprite.Reset();
 	SetupSprite.Reset();
+	SpriteSort.Reset();
+	SpriteLight.Reset();
+	LightLinking.Reset();
+	SpriteMake.Reset();
+	SpriteOrder.Reset();
+	SpriteSingle.Reset();
+	SpriteModel.Reset();
+	SpriteFlush.Reset();
+	SpriteSpace.Reset();
+	SpriteCopy.Reset();
+	SpriteCall.Reset();
+	sprite_runs = sprite_singles = sprite_models = 0;
+	memset(sprite_alone, 0, sizeof(sprite_alone));
+	AloneImage = NULL;
+	AloneImageCount = 0;
 
 	batch_primitives=batch_drawcalls=batch_cached=0;
 	flatvertices=flatprimitives=vertexcount=0;
@@ -148,8 +178,14 @@ void ResetProfilingData()
 //
 //-----------------------------------------------------------------------------
 
+void gl_OcclusionStats(int &out, int &skipped, int &part, int &tested, bool &late);
+double gl_MissingTexturesMS();
+
 static void AppendRenderTimes(FString &str)
 {
+	int out, hidden, part, tested;
+	bool late;
+	gl_OcclusionStats(out, hidden, part, tested, late);
 	double setupwall = SetupWall.TimeMS() - SplitWall.TimeMS();
 	double clipwall = ClipWall.TimeMS() - SetupWall.TimeMS();
 	double bsp = Bsp.TimeMS() - ClipWall.TimeMS() - SetupFlat.TimeMS() - SetupSprite.TimeMS();
@@ -157,10 +193,21 @@ static void AppendRenderTimes(FString &str)
 	str.AppendFormat("W: Render=%2.3f, Split = %2.3f, Setup=%2.3f, Clip=%2.3f\n"
 		"F: Render=%2.3f, Setup=%2.3f\n"
 		"S: Render=%2.3f, Setup=%2.3f\n"
-		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Finish=%2.3f\n",
+		"S render parts: Lights=%2.3f, Make=%2.3f, Order=%2.3f, Single=%2.3f, Models=%2.3f, Flush=%2.3f, Space=%2.3f, Copy=%2.3f, Call=%2.3f (Sort=%2.3f)\n"
+		"S: %d sprites, %d big draws, %d drawn alone, %d models, %d draw calls in all, %d image sheets of %d\n"
+		"Alone: first of a draw: %d, new image: %d, special: %d, different: %d, whole list: %d (%s)\n"
+		"Map: %d walls, %d flats, areas out of view: %d, hidden: %d, in part: %d, tested: %d%s, missing textures=%2.3f\n"
+		"All=%2.3f, Render=%2.3f, Setup=%2.3f, BSP = %2.3f, Portal=%2.3f, Moved lights=%2.3f, Finish=%2.3f\n",
 	RenderWall.TimeMS(), SplitWall.TimeMS(), setupwall, clipwall, RenderFlat.TimeMS(), SetupFlat.TimeMS(),
-	RenderSprite.TimeMS(), SetupSprite.TimeMS(), All.TimeMS() + Finish.TimeMS(), RenderAll.TimeMS(),
-	ProcessAll.TimeMS(), bsp, PortalAll.TimeMS(), Finish.TimeMS());
+	RenderSprite.TimeMS(), SetupSprite.TimeMS(),
+	SpriteLight.TimeMS(), SpriteMake.TimeMS(), SpriteOrder.TimeMS(), SpriteSingle.TimeMS(), SpriteModel.TimeMS(), SpriteFlush.TimeMS(), SpriteSpace.TimeMS(), SpriteCopy.TimeMS(), SpriteCall.TimeMS(), SpriteSort.TimeMS(),
+	rendered_sprites, sprite_runs, sprite_singles, sprite_models, batch_drawcalls, gl_SpriteAtlas.NumPages(), gl_SpriteAtlas.PageSize(),
+	sprite_singles - sprite_alone[SPRITEALONE_NEWIMAGE] - sprite_alone[SPRITEALONE_SPECIAL] - sprite_alone[SPRITEALONE_DIFFERENT] - sprite_alone[SPRITEALONE_LIST],
+	sprite_alone[SPRITEALONE_NEWIMAGE], sprite_alone[SPRITEALONE_SPECIAL], sprite_alone[SPRITEALONE_DIFFERENT], sprite_alone[SPRITEALONE_LIST],
+	AloneImageCount > 0 && AloneImage != NULL ? AloneImage->tex->Name : "-",
+	rendered_lines, rendered_flats, out, hidden, part, tested, late ? " (late)" : "", gl_MissingTexturesMS(),
+	All.TimeMS() + Finish.TimeMS(), RenderAll.TimeMS(),
+	ProcessAll.TimeMS(), bsp, PortalAll.TimeMS(), LightLinking.TimeMS(), Finish.TimeMS());
 }
 
 static void AppendRenderStats(FString &out)

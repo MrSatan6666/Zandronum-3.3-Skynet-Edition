@@ -146,6 +146,8 @@ bool OpenGLFrameBuffer::WipeStartScreen(int type)
 		return false;
 	}
 
+	// This is the last frame that was shown. The wipe's own frames are corrected again.
+	RestoreFrame(false);
 	wipestartscreen = new FHardwareTexture(Width, Height, false, false, false, true);
 	wipestartscreen->CreateTexture(NULL, Width, Height, false, 0, CM_DEFAULT);
 	if (!gl.vulkan) glFinish();

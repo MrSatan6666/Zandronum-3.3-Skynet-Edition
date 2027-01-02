@@ -25,6 +25,7 @@
 #include "gl/utility/gl_clock.h"
 #include "gl/renderer/gl_pipelinestate.h"
 #include "gl/vulkan/vk_renderer.h"
+#include "prefetch.h"
 
 CVAR(Bool, gl_spritecache, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
@@ -34,7 +35,8 @@ FSpriteCache::FSpriteCache()
 {
 	mSerial = 1;
 	mView = mDrawSerial = 0;
-	mActive = mOnCard = false;
+	mActive = mOnCard = mAtlasMoved = false;
+	mAtlasGeneration = 0;
 	mCardRecords = mCardOthers = NULL;
 	mCardUsed = mCardSize = mNumCardOthers = mNumCardSprites = mRunStart = mCardState = 0;
 }
@@ -65,6 +67,7 @@ void FSpriteCache::BeginView(bool active)
 	const FKey key = { gl_SpriteLightFrame(), FBaseCVar::ChangeCount, gl_SpriteAtlas.Generation(), getExtraLight(), gl_fixedcolormap, GLRenderer->mViewActor, sectors };
 	if (key == last && mSectors.Size() == (unsigned)numsectors) return;
 	last = key;
+	mAtlasGeneration = key.atlas;
 	if (++mSerial == 0) mSerial = 1;
 	if (mSectors.Size() != (unsigned)numsectors)
 	{
@@ -83,7 +86,10 @@ void FSpriteCache::BeginView(bool active)
 
 int FSpriteCache::GetClass(const GLSprite *sprite, int mode)
 {
-	const FRenderClass wanted = { FSpriteGrouper::GetTexture(sprite, mode), mode, sprite->OverrideShader, sprite->Colormap.colormap, sprite->Colormap.FadeColor, 0, 0 };
+	// [Karto] On a page with brightmaps, images without one are drawn by the same shader.
+	const int page = mode >= 0 && gl_RenderState.CanShareBrightmapShader() ? sprite->gltexture->GetSpriteAtlasPage(sprite->Colormap.colormap, sprite->translation) : -1;
+	const void *texture = page >= 0 && gl_SpriteAtlas.HasBright(page) ? (const void *)(size_t)(page * 2 + 2) : FSpriteGrouper::GetTexture(sprite);
+	const FRenderClass wanted = { texture, mode, sprite->OverrideShader, sprite->Colormap.colormap, sprite->Colormap.FadeColor, 0, 0 };
 	for (unsigned i = 0; i < mClasses.Size(); i++)
 	{
 		const FRenderClass &c = mClasses[i];
@@ -179,8 +185,8 @@ void FSpriteCache::MakeEntries(FSectorEntries &se, sector_t *sector)
 		{
 			if (i + AHEAD < se.count)
 			{
-				PREFETCH(&entries[i + AHEAD].thing->SpriteRecord);
-				PREFETCH(&entries[i + AHEAD].thing->sprite);
+				PREFETCH_MEMORY(&entries[i + AHEAD].thing->SpriteRecord);
+				PREFETCH_MEMORY(&entries[i + AHEAD].thing->sprite);
 			}
 			AActor *thing = entries[i].thing;
 			if (thing->sprite == 0) continue;
@@ -197,7 +203,7 @@ void FSpriteCache::MakeEntries(FSectorEntries &se, sector_t *sector)
 	se.start = mEntries.Size();
 	for (AActor *thing = sector->thinglist; thing; thing = thing->snext)
 	{
-		if (thing->snext != NULL) PREFETCH(&thing->snext->SpriteRecord);
+		if (thing->snext != NULL) PREFETCH_MEMORY(&thing->snext->SpriteRecord);
 		if (thing->sprite == 0) continue;
 		if (thing->SpriteRecord.serial == mSerial)
 		{
@@ -274,6 +280,7 @@ void FSpriteCache::GetSprite(const FSpritePick &pick, GLSprite &sprite) const
 void FSpriteCache::BeginDraw(unsigned maxpicks, unsigned maxothers)
 {
 	mDrawSerial++;
+	mAtlasMoved = gl_SpriteAtlas.Generation() != mAtlasGeneration;
 	mOnCard = gl.vulkan && maxpicks > 0 && gl_State.mBits < STB_CLIPPLANE0;
 	mNumCardSprites = mRunStart = mNumCardOthers = 0;
 	if (!mOnCard) return;
@@ -324,6 +331,8 @@ void FSpriteCache::DrawNormally(GLSprite &sprite)
 {
 	EndRun();
 	sprite.Draw(GLPASS_TRANSLUCENT);
+	// [Karto] The records have the places from before.
+	if (gl_SpriteAtlas.Generation() != mAtlasGeneration) mAtlasMoved = true;
 	if (!mOnCard) return;
 	gl_Batch.Flush();
 	UpdateState();
@@ -351,7 +360,7 @@ void FSpriteCache::Draw(const FSpritePick &pick)
 {
 	const FSpriteRecord &r = mRecords[pick.record];
 	const FRenderClass &c = mClasses[r.renderclass];
-	if (c.drawserial != mDrawSerial || c.flushcount != State())
+	if (mAtlasMoved || c.drawserial != mDrawSerial || c.flushcount != State())
 	{
 		GLSprite sprite;
 		GetSprite(pick, sprite);

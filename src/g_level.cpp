@@ -1930,6 +1930,7 @@ void G_FinishTravel ()
 			pawn->vely = pawndup->vely;
 			pawn->velz = pawndup->velz;
 			pawn->Sector = pawndup->Sector;
+			pawn->InOneSector = false;
 			pawn->floorz = pawndup->floorz;
 			pawn->ceilingz = pawndup->ceilingz;
 			pawn->dropoffz = pawndup->dropoffz;

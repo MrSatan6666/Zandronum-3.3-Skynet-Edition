@@ -384,6 +384,12 @@ struct CLIENT_s
 	// [TP] Client doesn't want his account to be revealed to the other players.
 	bool			WantHideAccount;
 
+	// Does the client know how to keep the jumps of weapons and items in sync?
+	bool			bSyncsJumps;
+
+	// Does the client know SVC_PLAYERUPDATES and SVC_HEADERWITHUNRELIABLE?
+	bool			bCompactUpdates;
+
 	// [BB] Did the client not yet acknowledge receiving the last full update?
 	bool			bFullUpdateIncomplete;
 
@@ -593,6 +599,8 @@ LONG		SERVER_AdjustDoorDirection( LONG lDirection );
 LONG		SERVER_AdjustFloorDirection( LONG lDirection );
 LONG		SERVER_AdjustCeilingDirection( LONG lDirection );
 LONG		SERVER_AdjustElevatorDirection( LONG lDirection );
+ULONG		SERVER_GetMaxBufferSize( ULONG ulClient, bool bReliable );
+void		SERVER_ReliableCommandAdded( ULONG ulClient, ULONG ulSize );
 ULONG		SERVER_GetMaxPacketSize( void );
 const char	*SERVER_GetMapMusic( void );
 int			SERVER_GetMapMusicOrder( void );

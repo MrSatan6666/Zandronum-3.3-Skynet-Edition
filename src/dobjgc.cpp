@@ -106,6 +106,12 @@
 #define GCSWEEPCOST		10
 #define GCFINALIZECOST	100
 
+// See GC::StartTic. A whole collection looks at each object twice, and that takes
+// a few tics at least. Removing one counts as looking at this many.
+#define GCTICMINWORK	20000
+#define GCTICPARTS		4
+#define GCTICREMOVECOST	2
+
 // TYPES -------------------------------------------------------------------
 
 // This object is responsible for marking sectors during the propagate
@@ -150,6 +156,13 @@ int Pause = DEFAULT_GCPAUSE;
 int StepMul = DEFAULT_GCMUL;
 int StepCount;
 size_t Dept;
+int TicWork;
+
+// The number of objects that were left after the last collection, and that the
+// current one has left so far.
+static int NumObjects, NumSwept;
+// The memory that was in use when the current collection started.
+static size_t StartBytes;
 
 // PRIVATE DATA DEFINITIONS ------------------------------------------------
 
@@ -168,6 +181,30 @@ static DSectorMarker *SectorMarker;
 void SetThreshold()
 {
 	Threshold = (Estimate / 100) * Pause;
+}
+
+//==========================================================================
+//
+// StartTic
+//
+// Steps are paced by how much memory gets allocated, so that a collection is
+// finished before too much of it is used. That can mean doing all of it in a
+// single tic if thousands of actors are spawned at once. This limits what may
+// be done in this one, which still is enough to finish it in half a second.
+// If too much memory is used nevertheless, there's no limit.
+//
+//==========================================================================
+
+void StartTic()
+{
+	if (State != GCS_Pause && AllocBytes / 3 > StartBytes / 2)
+	{
+		TicWork = INT_MAX;
+	}
+	else
+	{
+		TicWork = MAX(GCTICMINWORK, NumObjects / GCTICPARTS);
+	}
 }
 
 //==========================================================================
@@ -229,6 +266,7 @@ static DObject **SweepList(DObject **p, size_t count, size_t *finalize_count)
 			assert(!curr->IsDead() || (curr->ObjectFlags & OF_Fixed));
 			curr->MakeWhite();	// make it white (for next cycle)
 			p = &curr->ObjNext;
+			NumSwept++;
 		}
 		else	// must erase 'curr'
 		{
@@ -360,6 +398,7 @@ static void MarkRoot()
 	// Time to propagate the marks.
 	State = GCS_Propagate;
 	StepCount = 0;
+	StartBytes = AllocBytes;
 }
 
 //==========================================================================
@@ -378,6 +417,7 @@ static void Atomic()
 	SweepPos = &Root;
 	State = GCS_Sweep;
 	Estimate = AllocBytes;
+	NumSwept = 0;
 }
 
 //==========================================================================
@@ -399,6 +439,7 @@ static size_t SingleStep()
 	case GCS_Propagate:
 		if (Gray != NULL)
 		{
+			TicWork--;
 			return PropagateMark();
 		}
 		else
@@ -411,9 +452,11 @@ static size_t SingleStep()
 		size_t old = AllocBytes;
 		size_t finalize_count;
 		SweepPos = SweepList(SweepPos, GCSWEEPMAX, &finalize_count);
+		TicWork -= GCSWEEPMAX + (int)finalize_count * GCTICREMOVECOST;
 		if (*SweepPos == NULL)
 		{ // Nothing more to sweep?
 			State = GCS_Finalize;
+			NumObjects = NumSwept;
 		}
 		assert(old >= AllocBytes);
 		Estimate -= old - AllocBytes;

@@ -53,7 +53,8 @@ class FSpriteCache
 	};
 
 	unsigned mSerial, mView, mDrawSerial;
-	bool mActive;
+	bool mActive, mAtlasMoved;
+	int mAtlasGeneration;
 	float mViewVector[2];
 	TArray<FSectorEntries> mSectors;
 	TArray<FEntry> mEntries;

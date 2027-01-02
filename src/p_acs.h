@@ -123,7 +123,7 @@ public:
 	void UnlockStringArray(const int *strnum, unsigned int count);
 	void MarkStringArray(const int *strnum, unsigned int count);
 	void MarkStringMap(const FWorldGlobalArray &array);
-	void PurgeStrings();
+	unsigned int PurgeStrings();		// returns the number of strings that are left
 	void Clear();
 	void Dump() const;
 	void ReadStrings(PNGHandle *png, DWORD id);
@@ -134,10 +134,11 @@ private:
 	int InsertString(FString &str, unsigned int h, unsigned int bucketnum);
 	void FindFirstFreeEntry(unsigned int base);
 
-	enum { NUM_BUCKETS = 251 };
+	enum { NUM_BUCKETS = 4093 };
 	enum { FREE_ENTRY = 0xFFFFFFFE };	// Stored in PoolEntry's Next field
 	enum { NO_ENTRY = 0xFFFFFFFF };
 	enum { MIN_GC_SIZE = 100 };			// Don't auto-collect until there are this many strings
+	enum { MIN_FREE_AFTER_GC = 512 };	// Make room for this many new strings after an automatic collection
 	struct PoolEntry
 	{
 		FString Str;
@@ -151,7 +152,7 @@ private:
 };
 extern ACSStringPool GlobalACSStrings;
 
-void P_CollectACSGlobalStrings();
+unsigned int P_CollectACSGlobalStrings();
 void P_ReadACSVars(PNGHandle *);
 void P_WriteACSVars(FILE*);
 void P_ClearACSVars(bool);
@@ -1201,5 +1202,7 @@ AActor	*ACS_GetScriptDamagePointers( unsigned int pointer ); // [AK]
 
 // [BB] Export DoGiveInv
 bool	DoGiveInv(AActor *actor, const PClass *info, int amount);
+
+FString ACS_GetScriptName(int script);	// for messages
 
 #endif //__P_ACS_H__

@@ -1,6 +1,7 @@
 #ifndef __GL_BATCH_H
 #define __GL_BATCH_H
 
+#include <math.h>
 #include <string.h>
 #include "tarray.h"
 #include "gl/system/gl_interface.h"
@@ -189,6 +190,10 @@ class FRenderBatch
 		// Space that's reserved for the new vertices of one batch. A batch is flushed
 		// once it has MAX_BATCH_VERTICES, this leaves room for the last primitive.
 		RESERVED_VERTICES = 2*MAX_BATCH_VERTICES,
+		// Quads that are drawn with DrawQuads
+		QUAD_SIZE = 4*sizeof(FBatchVertex),
+		MANY_QUADS = 256,				// with less, they're added to the batch
+		MAX_QUADS = 32768,				// for one draw call
 	};
 
 	struct FBlendState
@@ -220,6 +225,7 @@ class FRenderBatch
 
 	unsigned int mVertexBuffer, mIndexBuffer;
 	unsigned int mVertexPos, mIndexPos;		// Write positions inside the buffers
+	unsigned int mQuadIndexBuffer;			// Never changes: indices for a vertex buffer full of quads (see DrawQuads)
 
 	TArray<FBatchVertex> mVertices;
 	TArray<unsigned int> mIndices;
@@ -319,6 +325,8 @@ class FRenderBatch
 	void UploadStatic();
 	void GrowVertexArray();
 	void PrepareVertexSpace();
+	void RestartVertexBuffer();
+	void DrawQuads(const FBatchVertex *vertices, unsigned int count);
 	void AddIndices(unsigned int first, unsigned int count);
 	const FBatchKey &FinishKey(const FBatchKey &inkey, int type);
 
@@ -439,6 +447,31 @@ public:
 	// Changes when the render state has changed since a primitive was added, but not only then.
 	unsigned int FlushCount() const { return mFlushCount; }
 	const float *CurrentFogParams() const { return mCurrent.fogparams; }
+	// Finished quads, 4 vertices each in the order of a triangle strip. Everything else
+	// must be the same as for the last primitive (see FSpriteQuads).
+	void AddQuads(const FBatchVertex *vertices, unsigned int count);
+	// Whether the last primitive is this quad, and if so, whether it's the only one in the batch.
+	// The same value, worked out in two places. With /fp:fast the last bits can be different.
+	static bool SameQuad(const FBatchVertex *a, const FBatchVertex *b)
+	{
+		const float *fa = (const float *)a, *fb = (const float *)b;
+		for (unsigned i = 0; i < 4 * sizeof(FBatchVertex) / sizeof(float); i++)
+		{
+			if (fa[i] != fb[i] && !(fabsf(fa[i] - fb[i]) <= 0.00001f + 0.000002f * fabsf(fa[i]))) return false;
+		}
+		return true;
+	}
+	bool IsLastQuad(const FBatchVertex *vertices, bool &only) const
+	{
+		if (!mActive || mVertexCount < 4 || !SameQuad(&mVertices[mVertexCount - 4], vertices)) return false;
+		only = mVertexCount == 4 && mIndexCount == 6;
+		return true;
+	}
+	void RemoveOnlyQuad()
+	{
+		mVertexCount = mIndexCount = 0;
+	}
+	const FBatchVertex &GetCurrent() const { return mCurrent; }
 
 	// Render state. These are only called by FRenderState and return false if the caller has to set the state itself.
 	bool BlendFunc(int src, int dst);

@@ -718,6 +718,8 @@ bool AWeapon::DepleteAmmo (bool altFire, bool checkEnough, int ammouse)
 		{
 			return false;
 		}
+		const int before1 = Ammo1 != NULL ? Ammo1->Amount : 0;
+		const int before2 = Ammo2 != NULL ? Ammo2->Amount : 0;
 		if (!altFire)
 		{
 			if (Ammo1 != NULL)
@@ -751,6 +753,8 @@ bool AWeapon::DepleteAmmo (bool altFire, bool checkEnough, int ammouse)
 			Ammo1->Amount = 0;
 		if (Ammo2 != NULL && Ammo2->Amount < 0)
 			Ammo2->Amount = 0;
+		if (Ammo1 != NULL) P_WeaponItemChanged (Owner->player, Ammo1->GetClass(), before1);
+		if (Ammo2 != NULL && Ammo2 != Ammo1) P_WeaponItemChanged (Owner->player, Ammo2->GetClass(), before2);
 	}
 	return true;
 }

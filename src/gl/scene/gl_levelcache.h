@@ -94,7 +94,7 @@ public:
 	// [Karto] These can be called by any thread.
 	void Prefetch(int side) const
 	{
-		if (mActive) PREFETCH(&mSides[side]);
+		if (mActive) PREFETCH_MEMORY(&mSides[side]);
 	}
 	bool HasWall(seg_t *seg, int side);
 	bool BeginWall(seg_t *seg);

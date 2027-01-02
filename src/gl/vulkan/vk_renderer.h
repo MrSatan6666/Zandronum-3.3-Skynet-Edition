@@ -79,6 +79,7 @@ public:
 	void TexSubImage(int unit, int x, int y, int w, int h, const void *data);
 	void TexParameter(int unit, int parameter, int value);
 	void CopyScreen(int unit, int x, int y, int w, int h);
+	void CopyTexture(int unit, unsigned int from, int w, int h);
 	int MaxTextureSize() const;
 
 	unsigned int NewStreamBuffer(EBufferKind kind, unsigned int size, unsigned int oldbuffer, char *&map);

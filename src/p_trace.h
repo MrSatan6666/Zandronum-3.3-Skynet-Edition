@@ -86,6 +86,7 @@ enum
 	TRACE_NoSky			= 1,	// Hitting the sky returns TRACE_HitNone
 	TRACE_PCross		= 2,	// Trigger SPAC_PCROSS lines
 	TRACE_Impact		= 4,	// Trigger SPAC_IMPACT lines
+	TRACE_OnlyLooks		= 8,	// The callback doesn't change anything, and doesn't look for anything in the map
 };
 
 // return values from callback
