@@ -141,6 +141,7 @@ public:
 	SortNode * SortSpriteList(SortNode * head);
 	SortNode * DoSort(SortNode * head);
 	
+	void PrefetchItem(const GLDrawItem &item);
 	void DoDraw(int pass, int index);
 	void DoDrawSorted(SortNode * node);
 	void DrawSortedItem(int index);

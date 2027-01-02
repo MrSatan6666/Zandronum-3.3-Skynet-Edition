@@ -153,6 +153,8 @@ public:
 	seg_t * seg;			// this gives the easiest access to all other structs involved
 	subsector_t * sub;		// For polyobjects
 	FLightNode * dlightlist[2];	// for the light passes, set when the wall is put into a light list
+
+	void PrefetchSlot() const;
 private:
 
 	void CheckGlowing();

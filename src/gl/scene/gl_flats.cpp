@@ -40,6 +40,7 @@
 
 #include "gl/system/gl_system.h"
 #include "a_sharedglobal.h"
+#include "prefetch.h"
 #include "r_defs.h"
 #include "r_sky.h"
 #include "r_utility.h"
@@ -586,6 +587,12 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 			for (int i=0; i<sector->subsectorcount; i++)
 			{
 				subsector_t * sub = sector->subsectors[i];
+				if (i + 4 < sector->subsectorcount)
+				{
+					const subsector_t *next = sector->subsectors[i + 4];
+					PREFETCH_MEMORY(&next->lighthead[0]);
+					if (pkey != NULL) PREFETCH_MEMORY(&FlatCacheSlots[(next - subsectors) * FLAT_SLOTS_PER_SUBSECTOR + ownslot]);
+				}
 				if (gl_drawinfo->ss_renderflags[sub-subsectors]&renderflags || istrans)
 				{
 					if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, sub);

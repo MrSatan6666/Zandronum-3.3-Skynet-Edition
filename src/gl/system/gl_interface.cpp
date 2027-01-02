@@ -314,6 +314,16 @@ void gl_LoadExtensions()
 		gl.flags|=RFL_MAP_BUFFER_RANGE;
 	}
 
+	// Buffers that stay mapped (see FRenderBatch::CreateBuffers)
+	if ((gl.flags & RFL_MAP_BUFFER_RANGE) && CheckExtension("GL_ARB_buffer_storage") && CheckExtension("GL_ARB_sync") && !Args->CheckParm("-nobufferstorage"))
+	{
+		glBufferStorage		= (PFNGLBUFFERSTORAGEPROC)myGetProcAddress("glBufferStorage");
+		glFenceSync			= (PFNGLFENCESYNCPROC)myGetProcAddress("glFenceSync");
+		glDeleteSync		= (PFNGLDELETESYNCPROC)myGetProcAddress("glDeleteSync");
+		glClientWaitSync	= (PFNGLCLIENTWAITSYNCPROC)myGetProcAddress("glClientWaitSync");
+		if (glBufferStorage != NULL && glFenceSync != NULL && glDeleteSync != NULL && glClientWaitSync != NULL) gl.flags |= RFL_BUFFER_STORAGE;
+	}
+
 	if (CheckExtension("GL_ARB_framebuffer_object"))
 	{
 		glGenFramebuffers			= (PFNGLGENFRAMEBUFFERSPROC)myGetProcAddress("glGenFramebuffers");

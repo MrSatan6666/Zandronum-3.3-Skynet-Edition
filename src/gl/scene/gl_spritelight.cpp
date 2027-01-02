@@ -202,7 +202,32 @@ static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl, FSpriteLightStore &s
 	sl.y0 = y0;
 	sl.cellsize = cellsize;
 }
-unsigned gl_spritelightframe = 1;	// FGLRenderer::RenderViewpoint counts it up
+static unsigned gl_spritelightframe = 1;	// see gl_UpdateSpriteLights
+
+//==========================================================================
+//
+// [Karto] Sprites are lit at their real position, not the interpolated one,
+// so between two tics nothing changes and frames can use the lists of the
+// last one. Clients also move things when a packet arrives.
+//
+//==========================================================================
+
+void gl_UpdateSpriteLights(bool relinked)
+{
+	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
+
+	extern unsigned CLIENT_PacketsParsed;
+	static int lasttic = -1;
+	static unsigned lastpackets;
+	static float lastsize, lastintensity;
+
+	if (!relinked && lasttic == gametic && lastpackets == CLIENT_PacketsParsed && lastsize == gl_lights_size && lastintensity == gl_lights_intensity) return;
+	lasttic = gametic;
+	lastpackets = CLIENT_PacketsParsed;
+	lastsize = gl_lights_size;
+	lastintensity = gl_lights_intensity;
+	gl_spritelightframe++;
+}
 
 // Forgets everything if there's a new viewpoint.
 static void StartSpriteLights()
@@ -312,7 +337,7 @@ static void DesaturateSpriteLight(int desaturation, float *out)
 }
 
 // Adds up the lights in the subsector that reach this position. Changes nothing, so any thread can use it.
-static bool AddSpriteLights(const FSubsectorSpriteLights &sl, const AActor *self, fixed_t x, fixed_t y, fixed_t z, int desaturation, float *out)
+static bool AddSpriteLights(const FSubsectorSpriteLights &sl, const AActor *self, fixed_t x, fixed_t y, fixed_t z, int desaturation, float *out, const line_t *line = NULL, int side = 0)
 {
 	bool changed = false;
 	out[0] = out[1] = out[2] = 0;
@@ -347,6 +372,7 @@ static bool AddSpriteLights(const FSubsectorSpriteLights &sl, const AActor *self
 		// than the radius (with room to spare for rounding).
 		const float reach = SpriteLightReach(e->radius);
 		if (fabsf(dx) > reach || fabsf(dy) > reach || fabsf(dz) > reach) continue;
+		if (line != NULL && P_PointOnLineSide(e->x, e->y, line) != side) continue;
 		float dist = FVector3(dx, dy, dz).Length();
 		float radius = e->radius;
 		if (dist < radius)
@@ -370,73 +396,7 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 	// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
 	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
 
-	if (line == NULL)
-	{
-		return AddSpriteLights(GetSubsectorSpriteLights(subsec, gl_lights_size), self, x, y, z, desaturation, out);
-	}
-
-	ADynamicLight *light;
-	float frac, lr, lg, lb;
-	float radius;
-	bool changed = false;
-	
-	out[0]=out[1]=out[2]=0;
-
-	for(int j=0;j<2;j++)
-	{
-		// Go through both light lists
-		FLightNode * node = subsec->lighthead[j];
-		while (node)
-		{
-			light=node->lightsource;
-			//if (!light->owned || light->target == NULL || light->target->IsVisibleToPlayer())
-			{
-				if (!(light->flags2&MF2_DORMANT) &&
-					(!(light->flags4&MF4_DONTLIGHTSELF) || light->target != self))
-				{
-					float dist = FVector3(FIXED2FLOAT(x - light->x), FIXED2FLOAT(y - light->y), FIXED2FLOAT(z - light->z)).Length();
-					radius = light->GetRadius() * gl_lights_size;
-
-					if (dist < radius)
-					{
-						frac = 1.0f - (dist / radius);
-
-						if (frac > 0)
-						{
-							if (line != NULL)
-							{
-								if (P_PointOnLineSide(light->x, light->y, line) != side)
-								{
-									node = node->nextLight;
-									continue;
-								}
-							}
-							lr = light->GetRed() / 255.0f * gl_lights_intensity;
-							lg = light->GetGreen() / 255.0f * gl_lights_intensity;
-							lb = light->GetBlue() / 255.0f * gl_lights_intensity;
-							if (light->IsSubtractive())
-							{
-								float bright = FVector3(lr, lg, lb).Length();
-								FVector3 lightColor(lr, lg, lb);
-								lr = (bright - lr) * -1;
-								lg = (bright - lg) * -1;
-								lb = (bright - lb) * -1;
-							}
-
-							out[0] += lr * frac;
-							out[1] += lg * frac;
-							out[2] += lb * frac;
-							changed = true;
-						}
-					}
-				}
-			}
-			node = node->nextLight;
-		}
-	}
-
-	DesaturateSpriteLight(desaturation, out);
-	return changed;
+	return AddSpriteLights(GetSubsectorSpriteLights(subsec, gl_lights_size), self, x, y, z, desaturation, out, line, side);
 }
 
 

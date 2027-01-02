@@ -1235,16 +1235,17 @@ void ADynamicLight::DequeueRelink()
 	m_relinkSlot = 0;
 }
 
-void gl_LinkQueuedLights()
+bool gl_LinkQueuedLights()
 {
 	// With lights off, nothing reads the lists. They're updated when lights are turned on again.
 	const unsigned count = gl_lights ? RelinkQueue.Size() : 0;
-	if (count == 0 && DestroyedSlots.Size() == 0) return;
+	if (count == 0 && DestroyedSlots.Size() == 0) return false;
 	LightLinking.Clock();
 	for (unsigned i = 0; i < count; i++) RelinkQueue[i]->m_relinkSlot = 0;
 	LinkLights(count > 0 ? &RelinkQueue[0] : NULL, count);
 	if (count > 0) RelinkQueue.Clear();
 	LightLinking.Unclock();
+	return true;
 }
 
 void ADynamicLight::Destroy()

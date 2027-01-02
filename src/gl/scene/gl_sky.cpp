@@ -150,7 +150,11 @@ void GLWall::SkyPlane(sector_t *sector, int plane, bool allowreflect)
 			else skyinfo.fadecolor=0;
 
 			type=RENDERWALL_SKY;
-			gl_SetupHelperCheck();
+			if (gl_insetuphelper)
+			{
+				gl_setupretry = true;
+				return;
+			}
 			sky=UniqueSkies.Get(&skyinfo);
 		}
 	}

@@ -14,6 +14,8 @@
 // stops with FSetupHelperAbort and the setup thread makes it again.
 struct FSetupHelperAbort {};
 extern thread_local bool gl_insetuphelper;
+// [Karto] The same without the exception. Some maps have hundreds of sky walls in view, and throwing took longer than making them.
+extern thread_local bool gl_setupretry;
 inline void gl_SetupHelperCheck()
 {
 	if (gl_insetuphelper) throw FSetupHelperAbort();

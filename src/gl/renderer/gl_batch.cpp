@@ -36,6 +36,7 @@
 */
 
 #include "gl/system/gl_system.h"
+#include "prefetch.h"
 #include "gl/system/gl_interface.h"
 #include "gl/data/gl_vertexbuffer.h"
 #include "gl/renderer/gl_batch.h"
@@ -89,6 +90,9 @@ FRenderBatch::FRenderBatch()
 	mStaticMarked = false;
 	mMarkVertex = mMarkIndex = mMarkFlushCount = mMarkGeneration = 0;
 
+	memset(mMappedVertices, 0, sizeof(mMappedVertices));
+	memset(mMappedIndices, 0, sizeof(mMappedIndices));
+
 	memset(&mCurrent, 0, sizeof(mCurrent));
 	mCurrent.color[0] = mCurrent.color[1] = mCurrent.color[2] = mCurrent.color[3] = 1.f;
 	mCurrent.lightindex = -1.f;
@@ -122,6 +126,17 @@ void FRenderBatch::CreateBuffers()
 	// The attributes for fog and light only exist in the shaders for shader model 4.
 	if (gl.shadermodel == 4 && (gl.flags & RFL_VBO))
 	{
+		if ((gl.flags & RFL_BUFFER_STORAGE) && CreateMappedBuffers(GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE, mMappedVertices))
+		{
+			if (CreateMappedBuffers(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, mMappedIndices))
+			{
+				mVertexBuffer = mMappedVertices[0].buffer;
+				mIndexBuffer = mMappedIndices[0].buffer;
+				mVertexPos = mIndexPos = 0;
+				return;
+			}
+			DeleteMappedBuffers(mMappedVertices);
+		}
 		glGenBuffers(1, &mVertexBuffer);
 		glGenBuffers(1, &mIndexBuffer);
 		// Allocate the buffers before they are used for the first time.
@@ -130,8 +145,79 @@ void FRenderBatch::CreateBuffers()
 	}
 }
 
+bool FRenderBatch::CreateMappedBuffers(unsigned int target, unsigned int size, FMappedBuffer *buffers)
+{
+	const GLbitfield flags = GL_MAP_WRITE_BIT|GL_MAP_PERSISTENT_BIT|GL_MAP_COHERENT_BIT;
+	for (int i = 0; i < 2; i++)
+	{
+		glGenBuffers(1, &buffers[i].buffer);
+		glBindBuffer(target, buffers[i].buffer);
+		glBufferStorage(target, size, NULL, flags);
+		buffers[i].map = (char *)glMapBufferRange(target, 0, size, flags);
+		buffers[i].fence = NULL;
+	}
+	glBindBuffer(target, 0);
+	if (buffers[0].map != NULL && buffers[1].map != NULL) return true;
+	DeleteMappedBuffers(buffers);
+	return false;
+}
+
+void FRenderBatch::DeleteMappedBuffers(FMappedBuffer *buffers)
+{
+	for (int i = 0; i < 2; i++)
+	{
+		if (buffers[i].fence != NULL) glDeleteSync(buffers[i].fence);
+		if (buffers[i].buffer != 0) glDeleteBuffers(1, &buffers[i].buffer);
+		buffers[i].buffer = 0;
+		buffers[i].map = NULL;
+		buffers[i].fence = NULL;
+	}
+}
+
+// The bound buffer is full, so continue at the start of one that isn't used by any draw call that isn't done yet.
+void FRenderBatch::RestartBuffer(unsigned int target)
+{
+	const bool vertices = target == GL_ARRAY_BUFFER;
+	FMappedBuffer *buffers = vertices ? mMappedVertices : mMappedIndices;
+	if (vertices) mVertexPos = 0;
+	else mIndexPos = 0;
+
+	if (buffers[0].map == NULL)
+	{
+		glBufferData(target, vertices ? VERTEX_BUFFER_SIZE : INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+		return;
+	}
+
+	buffers[0].fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	swapvalues(buffers[0], buffers[1]);
+	if (buffers[0].fence != NULL)
+	{
+		GLenum result;
+		do
+		{
+			result = glClientWaitSync(buffers[0].fence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000);
+		}
+		while (result == GL_TIMEOUT_EXPIRED);
+		glDeleteSync(buffers[0].fence);
+		buffers[0].fence = NULL;
+	}
+	glBindBuffer(target, buffers[0].buffer);
+	if (vertices)
+	{
+		mVertexBuffer = buffers[0].buffer;
+		SetArrayPointers();
+	}
+	else mIndexBuffer = buffers[0].buffer;
+}
+
 void FRenderBatch::DeleteBuffers()
 {
+	if (mMappedVertices[0].map != NULL)
+	{
+		DeleteMappedBuffers(mMappedVertices);
+		DeleteMappedBuffers(mMappedIndices);
+		mVertexBuffer = mIndexBuffer = 0;
+	}
 	if (mVertexBuffer != 0) glDeleteBuffers(1, &mVertexBuffer);
 	if (mIndexBuffer != 0) glDeleteBuffers(1, &mIndexBuffer);
 	if (mQuadIndexBuffer != 0) glDeleteBuffers(1, &mQuadIndexBuffer);
@@ -182,8 +268,7 @@ void FRenderBatch::PrepareVertexSpace()
 void FRenderBatch::RestartVertexBuffer()
 {
 	BindArrays();
-	glBufferData(GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
-	mVertexPos = 0;
+	RestartBuffer(GL_ARRAY_BUFFER);
 	InvalidateCache();
 }
 
@@ -358,6 +443,11 @@ void FRenderBatch::UnbindArrays()
 
 void FRenderBatch::Upload(unsigned int target, unsigned int offset, unsigned int size, const void *data)
 {
+	if (mMappedVertices[0].map != NULL)
+	{
+		memcpy((target == GL_ARRAY_BUFFER ? mMappedVertices : mMappedIndices)[0].map + offset, data, size);
+		return;
+	}
 	if (gl.flags & RFL_MAP_BUFFER_RANGE)
 	{
 		// This part of the buffer has never been used, so there's no need to synchronize.
@@ -394,8 +484,7 @@ void FRenderBatch::DoFlushStream()
 
 	if (mIndexPos + indexsize > INDEX_BUFFER_SIZE)
 	{
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
-		mIndexPos = 0;
+		RestartBuffer(GL_ELEMENT_ARRAY_BUFFER);
 	}
 
 	// The indices are already absolute. PrepareVertexSpace made sure that the
@@ -625,10 +714,20 @@ void FRenderBatch::QueueStaticRange(unsigned int ifirst, unsigned int icount)
 //
 //==========================================================================
 
+static inline unsigned int WallSlotHash(unsigned int id, unsigned int piece)
+{
+	return ((id + piece * 0x85EBCA77u) * 0x9E3779B1u) >> 8;
+}
+
+void FRenderBatch::PrefetchStatic(unsigned int id) const
+{
+	if (mWallSlots.Size() != 0) PREFETCH_MEMORY(&mWallSlots[WallSlotHash(id, 0) & (mWallSlots.Size() - 1)]);
+}
+
 FBatchWallSlot *FRenderBatch::FindWallSlot(unsigned int id, unsigned int piece)
 {
 	const unsigned int mask = mWallSlots.Size() - 1;
-	unsigned int i = ((id + piece * 0x85EBCA77u) * 0x9E3779B1u) >> 8 & mask;
+	unsigned int i = WallSlotHash(id, piece) & mask;
 	while (true)
 	{
 		FBatchWallSlot &slot = mWallSlots[i];
@@ -827,8 +926,7 @@ void FRenderBatch::DrawStatic()
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mIndexBuffer);
 		if (mIndexPos + size > INDEX_BUFFER_SIZE)
 		{
-			glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
-			mIndexPos = 0;
+			RestartBuffer(GL_ELEMENT_ARRAY_BUFFER);
 		}
 		Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, size, &mStaticGathered[0]);
 		glDrawElements(GL_TRIANGLES, mStaticGathered.Size(), GL_UNSIGNED_INT, (const char *)NULL + mIndexPos);
@@ -1198,7 +1296,12 @@ void FRenderBatch::DrawQuads(const FBatchVertex *vertices, unsigned int count)
 		if (mVertexPos + size > VERTEX_BUFFER_SIZE) RestartVertexBuffer();
 
 		void *map = NULL;
-		if (gl.flags & RFL_MAP_BUFFER_RANGE)
+		const bool mapped = mMappedVertices[0].map != NULL;
+		if (mapped)
+		{
+			map = mMappedVertices[0].map + mVertexPos;
+		}
+		else if (gl.flags & RFL_MAP_BUFFER_RANGE)
 		{
 			// As in Upload
 			map = glMapBufferRange(GL_ARRAY_BUFFER, mVertexPos, size, GL_MAP_WRITE_BIT|GL_MAP_INVALIDATE_RANGE_BIT|GL_MAP_UNSYNCHRONIZED_BIT);
@@ -1211,7 +1314,7 @@ void FRenderBatch::DrawQuads(const FBatchVertex *vertices, unsigned int count)
 			gl_RunParallel(n, 512, CopyQuads, &copy);
 			SpriteCopy.Unclock();
 			SpriteSpace.Clock();
-			glUnmapBuffer(GL_ARRAY_BUFFER);
+			if (!mapped) glUnmapBuffer(GL_ARRAY_BUFFER);
 		}
 		else
 		{

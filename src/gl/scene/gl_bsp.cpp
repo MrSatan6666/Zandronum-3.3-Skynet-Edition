@@ -358,6 +358,7 @@ enum
 };
 
 thread_local bool gl_insetuphelper;	// this thread is a helper thread
+thread_local bool gl_setupretry;
 
 static void MakeManyThings(sector_t *sec, sector_t *front);
 
@@ -753,6 +754,7 @@ class FSetupThread
 	{
 		r.helper = (unsigned short)h->mIndex;
 		r.start = h->mWalls.mCount;
+		gl_setupretry = false;
 		try
 		{
 			sector_t *front = JobFront(job, h->mContext);
@@ -768,8 +770,9 @@ class FSetupThread
 			GLWall wall;
 			wall.sub = job.sub;
 			wall.Process((seg_t *)job.data, front, back);
+			if (gl_setupretry) h->mWalls.mCount = r.start;
 			r.count = h->mWalls.mCount - r.start;
-			r.state.store(RESULT_KEPT, std::memory_order_release);
+			r.state.store(gl_setupretry ? RESULT_RETRY : RESULT_KEPT, std::memory_order_release);
 		}
 		catch (...)
 		{
@@ -2345,8 +2348,7 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 //   the view that cut the box has moved further out over the box since then.
 //   If the near plane cut the box, only its back was tested, so the result
 //   is not used at all.
-// - Results are read when the card has them. The renderer waits at most
-//   OCC_WAIT_US for the last frame's results.
+// - Results are read when the card has them.
 // - Regions with polyobjects, 3D floors or sector portals are never skipped.
 // - Outdoors, the sky is above everything, so a box that reaches up to it can
 //   nearly always be seen. These regions have a second, lower box (see
@@ -2378,7 +2380,6 @@ namespace
 		OCC_RETEST = 4,				// frames
 		OCC_POOLS = 4,				// frames whose queries can be on the way at the same time
 		OCC_MIN_SUBSECTORS = 256,	// smaller maps don't need it
-		OCC_WAIT_US = 500,			// longest wait for the last frame's results
 	};
 	const double OCC_MOVE = 64;		// units
 	const double OCC_JUMP = 32;		// a move of more than this in one frame is a jump
@@ -2512,8 +2513,8 @@ namespace
 		unsigned long long polykey;	// of the polyobjects' positions
 		bool changed;				// view or level moved since the last walk
 		int lastchange;				// frame when that last happened
-		int latestreak;				// frames in a row in which the last frame's results were late
 		unsigned int readyframes, resultframes;	// for gl_occlusion_info
+		bool late;					// the last frame's results weren't there in time
 		int scantic;				// gametic when the sectors were last looked at
 		bool planesmoved;			// result of that
 	};
@@ -3136,21 +3137,13 @@ static void Occ_ReadResults()
 {
 	// While the view moves, only the last frame's results are used. They
 	// were sent to the card in the middle of that frame, so they are normally
-	// done by now. If the card is that far behind, wait for them a little.
-	// If they keep being late, don't wait anymore, but try again now and then.
+	// done by now.
+	// [Karto] Late results are not waited for: the wait took longer than what they saved.
 	FOccPool &last = Occ.pools[(Occ.frame + OCC_POOLS - 1) % OCC_POOLS];
 	if (last.issued.Size() > 0)
 	{
-		bool ready = Occ_PoolReady(last);
-		if (!ready && (Occ.latestreak < 8 || (Occ.frame & 63) == 0))
-		{
-			const auto start = std::chrono::steady_clock::now();
-			while (!(ready = Occ_PoolReady(last)) && std::chrono::steady_clock::now() - start < std::chrono::microseconds(OCC_WAIT_US))
-			{
-			}
-		}
-		Occ.latestreak = ready ? 0 : Occ.latestreak + 1;
-		Occ.readyframes += ready;
+		Occ.late = !Occ_PoolReady(last);
+		Occ.readyframes += !Occ.late;
 		Occ.resultframes++;
 	}
 	for (int k = 1; k <= OCC_POOLS; k++)
@@ -3824,7 +3817,7 @@ void gl_OcclusionStats(int &out, int &skipped, int &part, int &tested, bool &lat
 	skipped = Occ.active ? Occ.skipped : 0;
 	part = Occ.active ? Occ.part : 0;
 	tested = Occ.active ? Occ.tested : 0;
-	late = Occ.active && Occ.latestreak > 0;
+	late = Occ.active && Occ.late;
 }
 
 CCMD(gl_occlusion_info)
