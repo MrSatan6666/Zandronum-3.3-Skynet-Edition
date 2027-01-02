@@ -106,8 +106,8 @@ static	void				clientdemo_CheckDemoBuffer( ULONG ulSize );
 static	bool				g_bDemoRecording;
 
 // Are we playing a demo?
-static	bool				g_bDemoPlaying;
-static	bool				g_bDemoPlayingHonest;
+bool						g_bDemoPlaying;
+bool						g_bDemoPlayingHonest;
 
 // [BB] Is the demo we are playing paused?
 static	bool				g_bDemoPaused = false;

@@ -361,6 +361,7 @@ void AActor::LinkToWorld (sector_t *sec, bool touchesNoLines)
 		LinkToWorld ();
 		return;
 	}
+	NoCarrySerial = 0;
 	const bool samesector = InOneSector && Sector == sec;
 	Sector = sec;
 	InOneSector = false;

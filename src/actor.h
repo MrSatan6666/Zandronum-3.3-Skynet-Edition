@@ -1099,6 +1099,7 @@ public:
 	angle_t			roll;	// This was fixed_t before, which is probably wrong
 	FBlockNode		*BlockNode;			// links in blocks (if needed)
 	struct msecnode_t	*touching_sectorlist;	// phares 3/14/98: a linked list of sectors where this object appears
+	unsigned int	NoCarrySerial;	// touches no sector that carries things, if this is CarrySerial
 	line_t			*BlockingLine;	// Line that blocked the last move
 	subsector_t *		subsector;
 	FState *SpawnState;

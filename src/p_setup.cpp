@@ -3876,6 +3876,7 @@ void P_FreeLevelData ()
 		delete[] level.Scrolls;
 		level.Scrolls = NULL;
 	}
+	level.Has3DFloors = false;
 	P_ClearUDMFKeys();
 
 	// [BC] Clear the bots' nodes.

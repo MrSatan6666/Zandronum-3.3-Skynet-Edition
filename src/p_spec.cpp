@@ -1828,6 +1828,8 @@ static void RotationComp(const sector_t *sec, int which, fixed_t dx, fixed_t dy,
 	}
 }
 
+unsigned int CarrySerial = 1;
+
 void DScroller::Tick ()
 {
 	fixed_t dx = m_dx, dy = m_dy, tdx, tdy;
@@ -1887,6 +1889,11 @@ void DScroller::Tick ()
 
 		// [RH] Don't actually carry anything here. That happens later.
 		case sc_carry:
+			if (!sectors[m_Affectee].Carries)
+			{
+				sectors[m_Affectee].Carries = true;
+				CarrySerial++;
+			}
 			level.Scrolls[m_Affectee].ScrollX += dx;
 			level.Scrolls[m_Affectee].ScrollY += dy;
 			break;
