@@ -77,6 +77,7 @@ enum ServerCommandFlag
 };
 
 typedef TFlags<ServerCommandFlag, unsigned int> ServerCommandFlags;
+struct FStateChainJump;
 DEFINE_TFLAGS_OPERATORS (ServerCommandFlags)
 
 //*****************************************************************************
@@ -139,6 +140,9 @@ void	SERVERCOMMANDS_SetPlayerPendingWeapon( ULONG ulPlayer, ULONG ulPlayerExtra 
 // [BB] Does not work with the latest ZDoom changes. Check if it's still necessary.
 //void	SERVERCOMMANDS_SetPlayerPieces( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_SetPlayerPSprite( ULONG ulPlayer, FState *pState, LONG lPosition, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
+void	SERVERCOMMANDS_WeaponJump( ULONG ulPlayer, FState *pState, LONG lPosition, FState *calling, int lost, int tics, int count );
+void	SERVERCOMMANDS_WeaponItemAmount( ULONG ulPlayer, const PClass *itemType, int amount );
+void	SERVERCOMMANDS_SetStateChainJumps( ULONG ulPlayer, const PClass *itemType, int chain, const TArray<FStateChainJump> &jumps );
 void	SERVERCOMMANDS_SetPlayerBlend( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_SetPlayerMaxHealth( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_SetPlayerLivesLeft( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
@@ -147,6 +151,9 @@ void	SERVERCOMMANDS_SyncPlayerAmmoAmount( ULONG ulPlayer, ULONG ulPlayerExtra = 
 void	SERVERCOMMANDS_UpdatePlayerPing( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_UpdatePlayerExtraData( ULONG ulPlayer, ULONG ulDisplayPlayer );
 void	SERVERCOMMANDS_UpdatePlayerTime( ULONG ulPlayer, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
+void	SERVERCOMMANDS_PlayerUpdates( ULONG ulClient, bool others, bool own );
+void	SERVERCOMMANDS_ResetPlayerUpdates( ULONG ulClient );
+void	SERVERCOMMANDS_ConfirmPlayerUpdate( ULONG ulClient, int tic );
 void	SERVERCOMMANDS_MoveLocalPlayer( ULONG ulPlayer );
 void	SERVERCOMMANDS_SetLocalPlayerJumpTics( ULONG ulPlayer );
 void	SERVERCOMMANDS_SetLocalPlayerRespawnDelayTime( unsigned int player );
@@ -183,6 +190,8 @@ void	SERVERCOMMANDS_MoveThing( AActor *pActor, ULONG ulBits, ULONG ulPlayerExtra
 void	SERVERCOMMANDS_MoveThingIfChanged( AActor *pActor, const MoveThingData &oldData, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_MoveThingExact( AActor *pActor, ULONG ulBits, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_KillThing( AActor *pActor, AActor *pSource, AActor *pInflictor );
+void	SERVERCOMMANDS_SendDelayedMoves( void );
+void	SERVERCOMMANDS_ForgetDelayedMoves( ULONG ulClient );
 void	SERVERCOMMANDS_SetThingState( AActor *pActor, NetworkActorState state, ULONG ulPlayerExtra = MAXPLAYERS, ServerCommandFlags flags = 0 );
 void	SERVERCOMMANDS_SetThingTarget( AActor *pActor );
 void	SERVERCOMMANDS_DestroyThing( AActor *pActor );

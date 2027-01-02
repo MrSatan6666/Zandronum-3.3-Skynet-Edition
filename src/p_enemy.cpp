@@ -526,8 +526,11 @@ bool P_Move (AActor *actor)
 
 	tm.FromPMove = true;
 
-	try_ok = true;
-	for(int i=1; i < steps; i++)
+	// If the first step is certainly blocked, it's not necessary to try.
+	try_ok = !P_ChaseDirBlocked(actor, steps > 1 ? origx + Scale(deltax, 1, steps) : tryx,
+		steps > 1 ? origy + Scale(deltay, 1, steps) : tryy);
+	if (!try_ok) tm.floatok = false;
+	for(int i=1; i < steps && try_ok; i++)
 	{
 		try_ok = P_TryMove(actor, origx + Scale(deltax, i, steps), origy + Scale(deltay, i, steps), dropoff, NULL, tm);
 		if (!try_ok) break;
@@ -617,6 +620,7 @@ bool P_Move (AActor *actor)
 		}
 
 		// open any specials
+		P_ForgetChaseDirActors();
 		actor->movedir = DI_NODIR;
 
 		// [BC] Set the thing's movement direction. Also, update the thing's
@@ -708,6 +712,8 @@ void P_DoNewChaseDir (AActor *actor, fixed_t deltax, fixed_t deltay)
 	dirtype_t	d[3];
 	int			tdir;
 	dirtype_t	olddir, turnaround;
+
+	FChaseDirTries tries(actor);
 
 	olddir = (dirtype_t)actor->movedir;
 	turnaround = opposite[olddir];

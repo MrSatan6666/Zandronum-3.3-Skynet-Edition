@@ -32,9 +32,15 @@ class FSpriteAtlas
 {
 	enum
 	{
-		PAGE_SIZE = 2048,
-		MAX_PAGES = 8,			// 16 MB each with RGBA8
+		PAGE_SIZE = 4096,		// 64 MB with RGBA8
+		SMALL_PAGE_SIZE = 2048,	// for older cards, 16 MB
+		HUGE_PAGE_SIZE = 8192,	// when PAGE_SIZE isn't enough, 256 MB
+		MAX_PAGES = 8,			// with SMALL_PAGE_SIZE
+		MAX_LARGE_PAGES = 4,
 		MAX_IMAGE = 512,		// larger images keep their own texture
+		MAX_BIG_IMAGE = 1024,	// unless there's enough space for them (see MayAddBig)
+		BIG_IMAGE_PAGES = 8,	// so many more large pages, and only this much for images larger than MAX_IMAGE.
+								// They'd need the same memory as textures of their own.
 		BORDER = 1,
 		SHELF_ROUND = 4,
 	};
@@ -72,7 +78,15 @@ class FSpriteAtlas
 	int mFilter;
 	bool mResetPending;
 	bool mFull;
+	FSpriteAtlasEntry mWhite;	// a white spot, for sprites without an image
+	int mWhiteGen;
+	double mBigArea;			// used by images larger than MAX_IMAGE
+	int mPlaces;				// changes whenever an image's place does
+	bool mHuge;					// it was needed before, so start with HUGE_PAGE_SIZE
 
+	bool Grow();
+
+	bool MayAddBig(int w, int h) const;
 	int Add(FGLTexture *tex, int translation);
 	bool Allocate(int w, int h, int &page, int &x, int &y);
 	unsigned int CreatePageTexture();
@@ -89,6 +103,18 @@ public:
 	bool Get(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry);
 	bool GetBright(FGLTexture *tex, int translation, FGLTexture *brightmap, FSpriteAtlasEntry &entry);
 	void Bind(int page, bool bright);
+	// If anything in this page has a brightmap
+	bool HasBright(int page) const { return mPages[page].brighttexture != 0; }
+	// Like Get and GetBright, but false if the image isn't there yet. Changes nothing.
+	bool Find(const FGLTexture *tex, int translation, bool bright, FSpriteAtlasEntry &entry) const;
+	// If it was tried to put the image there, but it has to keep its own texture
+	bool IsOut(const FGLTexture *tex, int translation, bool bright) const;
+	// The white spot can be used for sprites without an image, so that they can be drawn together with others.
+	// MakeWhite must be called before.
+	void MakeWhite();
+	bool FindWhite(FSpriteAtlasEntry &entry) const;
+	// All places are valid as long as this is the same and not -1.
+	int Generation() const { return mResetPending ? -1 : mPlaces; }
 
 	void Invalidate(FGLTexture *tex);
 	void Reset();
@@ -96,6 +122,12 @@ public:
 
 	int PageSize() const { return mPageSize; }
 	int NumPages() const { return mPages.Size(); }
+	int MaxPages() const
+	{
+		if (mPageSize <= SMALL_PAGE_SIZE) return MAX_PAGES;
+		// One huge page is as much as four large ones.
+		return (MAX_LARGE_PAGES + (mBigArea > 0 ? BIG_IMAGE_PAGES : 0)) / (mPageSize == HUGE_PAGE_SIZE ? 4 : 1);
+	}
 	int NumImages() const { return mEntries.Size(); }
 	bool IsFull() const { return mFull; }
 };

@@ -39,6 +39,8 @@
 #include "g_game.h"
 #include "p_tick.h"
 #include "cl_main.h"
+#include "cl_commands.h"
+#include "sv_main.h"
 
 
 // MACROS ------------------------------------------------------------------
@@ -171,6 +173,627 @@ TVector2<fixed_t> pspdef_t::HandleInterpolation (fixed_t bobSX, fixed_t bobSY)
 
 //---------------------------------------------------------------------------
 //
+// Keeping the jumps of weapon states in sync
+//
+// A client doesn't wait for the server to fire its weapon, so it's always
+// ahead of the server by the time that packets need. States that depend on
+// random numbers (A_Jump) used to be up to the server alone: the client went
+// on without the jump, did what the weapon doesn't do in this case, and was
+// moved to the right state too late.
+//
+// Now both sides know the result at the same point:
+// - The server handles the player's commands one by one, and moves the weapon
+//   once for each. So "the client's tic" is the same number for both when
+//   the weapon gets to a certain state, and random numbers are made from it.
+// - The client does the jump at once and remembers it.
+// - The server has the last word. It still tells the client about each jump.
+//   Only if the client didn't do the same, its weapon is corrected.
+// - If a packet with the player's commands is lost, the server's weapon is
+//   late from then on. The server tells the client so that it can wait.
+//
+//---------------------------------------------------------------------------
+
+void P_CheckWeaponFire (player_t *player);
+
+struct FPredictedJump
+{
+	unsigned int Tic, Count, Changes;
+	int Position;
+	FState *Calling, *JumpTo;
+};
+
+// What the weapon of this client did in the last tics
+struct FWeaponTic
+{
+	unsigned int Tic;
+	const PClass *Weapon;
+	FState *State[NUMPSPRITES];
+	int Tics[NUMPSPRITES];
+	DWORD Buttons;
+	bool Ready;
+};
+
+// The states that were entered, and the items that the weapon gave or took (actions of weapons do that on both
+// sides). If the client's weapon went the wrong way, these changes are taken back.
+struct FWeaponCall
+{
+	unsigned int Tic, Changes;
+	FState *State;
+};
+
+struct FWeaponItemChange
+{
+	unsigned int Tic;
+	const PClass *Type;
+	int Change;
+};
+
+struct FWeaponSync
+{
+	unsigned int Tic, Count;		// for random numbers: how many were made in this tic
+	unsigned int LastTic;			// server: the last one that the weapon was moved in
+	unsigned int CheckUntil;
+	unsigned int NextAmounts;
+	unsigned int SwitchTic;			// the last one that it was raised or lowered in
+	bool Random, Changed;
+	TArray<const PClass *> Items;	// server: the ones that the weapon gave or took
+	TArray<const PClass *> Changes;	// server: the same, but only those that the client wasn't told about since then
+	TMap<FState *, bool> Jumped;	// server: whether there was a jump the last time
+};
+
+#define WEAPON_TICS		128
+
+static bool ServerSyncsJumps;						// The server knows about this
+static TArray<FPredictedJump> PredictedJumps;		// Those that the server didn't confirm yet, oldest first
+static TMap<FState *, int> JumpScores;				// How well the jumps from a state were predicted
+static FWeaponTic WeaponTics[WEAPON_TICS];
+static FWeaponSync WeaponSync[MAXPLAYERS];
+static TArray<FWeaponCall> WeaponCalls;
+static TArray<FWeaponItemChange> ItemChanges;
+static unsigned int NumOldChanges;					// how many were already deleted from ItemChanges
+static bool ReplayingWeapon;
+static unsigned int ReplayTic;
+
+#define JUMP_MIN_SCORE			-6
+#define JUMP_MAX_SCORE			6
+
+static unsigned int P_GetClientTic (player_t *player)
+{
+	if (NETWORK_GetState() == NETSTATE_SERVER)
+		return SERVER_GetClient(player - players)->ulClientGameTic;
+
+	return ReplayingWeapon ? ReplayTic : gametic - CLIENTDEMO_GetGameticOffset();
+}
+
+void P_SetServerSyncsJumps (bool on)
+{
+	// This comes again whenever the server changes a flag.
+	if (!on || !ServerSyncsJumps || CLIENT_GetConnectionState() != CTS_ACTIVE)
+	{
+		PredictedJumps.Clear();
+		JumpScores.Clear();
+		WeaponCalls.Clear();
+		ItemChanges.Clear();
+		memset(WeaponTics, 0, sizeof(WeaponTics));
+	}
+	ServerSyncsJumps = on;
+}
+
+bool P_SyncsWeaponJumps (player_t *player)
+{
+	if (NETWORK_GetState() == NETSTATE_SERVER)
+	{
+		const ULONG client = player - players;
+		return player->bIsBot == false && SERVER_IsValidClient(client) && SERVER_GetClient(client)->bSyncsJumps;
+	}
+	return ServerSyncsJumps && NETWORK_InClientMode() && player - players == consoleplayer && !CLIENT_PREDICT_IsPredicting();
+}
+
+// Some jumps depend on things that this client doesn't know. It's better not to guess these.
+bool P_CanPredictWeaponJump (player_t *player, FState *calling)
+{
+	if (!P_SyncsWeaponJumps(player)) return false;
+	const int *score = JumpScores.CheckKey(calling);
+	return score == NULL || *score > JUMP_MIN_SCORE;
+}
+
+static void P_ScoreWeaponJump (const FPredictedJump &jump, int change)
+{
+	// Random numbers are only wrong if something else was wrong before.
+	if (jump.Count > 0) return;
+
+	int *const known = JumpScores.CheckKey(jump.Calling);
+	const int score = known != NULL ? *known : 0;
+	if (score > JUMP_MIN_SCORE) JumpScores[jump.Calling] = clamp(score + change, JUMP_MIN_SCORE, JUMP_MAX_SCORE);
+}
+
+static void P_StartWeaponTic (FWeaponSync &sync, unsigned int tic)
+{
+	if (sync.Tic != tic)
+	{
+		sync.Tic = tic;
+		sync.Count = 0;
+		sync.Random = false;
+	}
+}
+
+// The same on the client and on the server if the weapon is in the same state.
+unsigned int P_WeaponJumpRandom (player_t *player, FState *calling)
+{
+	const unsigned int playernum = (unsigned int)(player - players);
+	const unsigned int tic = P_GetClientTic(player);
+	FWeaponSync &sync = WeaponSync[playernum];
+
+	P_StartWeaponTic(sync, tic);
+	sync.Random = true;
+
+	unsigned int state = 0;
+	if (player->ReadyWeapon != NULL)
+	{
+		FActorInfo *info = player->ReadyWeapon->GetClass()->ActorInfo;
+		if (info->OwnsState(calling)) state = (unsigned int)(calling - info->OwnedStates) + 1;
+	}
+
+	// These steps (from MurmurHash3) make sure that nearby tics have nothing in common.
+	unsigned int h = 0x9747b28c;
+	const unsigned int values[3] = { tic, (state << 16) | (sync.Count++ & 0xffff), playernum };
+	for (int i = 0; i < 3; i++)
+	{
+		unsigned int k = values[i] * 0xcc9e2d51;
+		k = (k << 15) | (k >> 17);
+		h ^= k * 0x1b873593;
+		h = (h << 13) | (h >> 19);
+		h = h * 5 + 0xe6546b64;
+	}
+	h ^= h >> 16;
+	h *= 0x85ebca6b;
+	h ^= h >> 13;
+	h *= 0xc2b2ae35;
+	h ^= h >> 16;
+	return h;
+}
+
+// How many random numbers this player's weapon used in this tic
+int P_WeaponJumpCount (player_t *player)
+{
+	const FWeaponSync &sync = WeaponSync[player - players];
+	return sync.Tic == P_GetClientTic(player) ? MIN<unsigned int>(sync.Count, 255) : 0;
+}
+
+void P_PredictedWeaponJump (player_t *player, int position, FState *calling, FState *jumpto)
+{
+	FPredictedJump jump = { P_GetClientTic(player), (unsigned int)P_WeaponJumpCount(player), NumOldChanges + ItemChanges.Size(), position, calling, jumpto };
+	PredictedJumps.Push(jump);
+	if (PredictedJumps.Size() > 256) PredictedJumps.Delete(0);
+}
+
+void P_ResetWeaponSync (player_t *player)
+{
+	FWeaponSync &sync = WeaponSync[player - players];
+	sync.LastTic = 0;
+	sync.CheckUntil = 0;
+	sync.Changed = false;
+	sync.Items.Clear();
+	sync.Changes.Clear();
+	sync.Jumped.Clear();
+}
+
+int P_GetWeaponItemAmount (player_t *player, const PClass *type)
+{
+	const AInventory *item = player->mo != NULL && type != NULL ? player->mo->FindInventory(type) : NULL;
+	return item != NULL ? item->Amount : 0;
+}
+
+static void P_SetWeaponItemAmount (player_t *player, const PClass *type, int amount)
+{
+	AInventory *item = player->mo->FindInventory(type);
+	if (amount <= 0)
+	{
+		if (item == NULL) return;
+		if (item->ItemFlags & IF_KEEPDEPLETED) item->Amount = 0;
+		else item->Destroy();
+	}
+	else
+	{
+		if (item == NULL) item = player->mo->GiveInventoryType(type);
+		if (item != NULL) item->Amount = amount;
+	}
+}
+
+// Called after an action of the weapon gave or took something, or used ammo.
+void P_WeaponItemChanged (player_t *player, const PClass *type, int before)
+{
+	const int change = P_GetWeaponItemAmount(player, type) - before;
+	if (change == 0 || !P_SyncsWeaponJumps(player)) return;
+
+	// Only plain items and ammo. The others do something when they are given or removed.
+	const PClass *native = type;
+	while (native->bRuntimeClass) native = native->ParentClass;
+	if (native != RUNTIME_CLASS(AInventory) && native != RUNTIME_CLASS(AAmmo)) return;
+
+	if (NETWORK_GetState() == NETSTATE_SERVER)
+	{
+		FWeaponSync &sync = WeaponSync[player - players];
+		unsigned int i;
+
+		for (i = 0; i < sync.Changes.Size() && sync.Changes[i] != type; i++) { }
+		if (i == sync.Changes.Size()) sync.Changes.Push(type);
+		for (i = 0; i < sync.Items.Size() && sync.Items[i] != type; i++) { }
+		if (i == sync.Items.Size()) sync.Items.Push(type);
+	}
+	else
+	{
+		FWeaponItemChange entry = { P_GetClientTic(player), type, change };
+		ItemChanges.Push(entry);
+	}
+}
+
+// Takes back all but the first ones.
+static void P_UndoItemChanges (player_t *player, unsigned int keep)
+{
+	while (ItemChanges.Size() > 0 && (int)(NumOldChanges + ItemChanges.Size() - keep) > 0)
+	{
+		FWeaponItemChange entry;
+		ItemChanges.Pop(entry);
+		P_SetWeaponItemAmount(player, entry.Type, P_GetWeaponItemAmount(player, entry.Type) - entry.Change);
+	}
+}
+
+// How many item changes there were up to the end of a tic, or up to a certain state in it
+static unsigned int P_CountItemChanges (unsigned int tic, FState *calling)
+{
+	if (calling != NULL)
+	{
+		for (unsigned int i = WeaponCalls.Size(); i-- > 0; )
+		{
+			if (WeaponCalls[i].Tic == tic && WeaponCalls[i].State == calling) return WeaponCalls[i].Changes;
+		}
+	}
+	unsigned int count = ItemChanges.Size();
+	while (count > 0 && (int)(ItemChanges[count - 1].Tic - tic) > 0) count--;
+	return NumOldChanges + count;
+}
+
+static FWeaponTic *P_GetWeaponTic (unsigned int tic)
+{
+	FWeaponTic *entry = &WeaponTics[tic % WEAPON_TICS];
+	return entry->Tic == tic && entry->Weapon != NULL ? entry : NULL;
+}
+
+// Called for each state of the weapon that does something.
+static void P_BeforeWeaponAction (player_t *player, FState *calling)
+{
+	if (NETWORK_GetState() == NETSTATE_SERVER) return;
+
+	FWeaponCall call = { P_GetClientTic(player), NumOldChanges + ItemChanges.Size(), calling };
+	WeaponCalls.Push(call);
+	if (WeaponCalls.Size() > 1024) WeaponCalls.Delete(0, 512);
+	if (ItemChanges.Size() > 1024)
+	{
+		ItemChanges.Delete(0, 512);
+		NumOldChanges += 512;
+	}
+}
+
+static void P_AfterWeaponAction (player_t *player, FState *calling, bool jumped, bool random)
+{
+	if (NETWORK_GetState() != NETSTATE_SERVER || random) return;
+
+	// Many jumps depend on something that both sides know, but the client can get to know it later. Such
+	// jumps are often done again and again with the same result. It's enough to check when it's another one.
+	FWeaponSync &sync = WeaponSync[player - players];
+	const bool *const before = sync.Jumped.CheckKey(calling);
+	if (before != NULL ? *before != jumped : jumped)
+	{
+		sync.Jumped[calling] = jumped;
+		sync.Changed = true;
+	}
+}
+
+static void P_SwitchingWeapon (player_t *player)
+{
+	if (player != NULL && P_SyncsWeaponJumps(player)) WeaponSync[player - players].SwitchTic = P_GetClientTic(player);
+}
+
+static void P_RecordWeaponTic (player_t *player, bool overwrite)
+{
+	const unsigned int tic = P_GetClientTic(player);
+	FWeaponTic &entry = WeaponTics[tic % WEAPON_TICS];
+
+	if (entry.Tic == tic && entry.Weapon != NULL && !overwrite) return;	// see P_DelayWeapon
+	entry.Tic = tic;
+	entry.Weapon = player->ReadyWeapon != NULL ? player->ReadyWeapon->GetClass() : NULL;
+	for (int i = 0; i < NUMPSPRITES; i++)
+	{
+		entry.State[i] = player->psprites[i].state;
+		entry.Tics[i] = player->psprites[i].tics;
+	}
+	entry.Buttons = player->cmd.ucmd.buttons;
+	entry.Ready = !!(player->WeaponState & (WF_WEAPONREADY | WF_WEAPONREADYALT));
+}
+
+// The newest tic in which the weapon was moved
+static unsigned int P_GetLastWeaponTic (player_t *player)
+{
+	const unsigned int now = P_GetClientTic(player);
+	return WeaponSync[player - players].LastTic == now ? now : now - 1;
+}
+
+static void P_ForgetPredictedJumps (int position)
+{
+	for (unsigned int i = PredictedJumps.Size(); i-- > 0; )
+	{
+		if (PredictedJumps[i].Position == position) PredictedJumps.Delete(i);
+	}
+}
+
+// The weapon just got the state that it had on the server in an earlier tic. Now do what the server does
+// (or already did) with it up to the current tic, so that it doesn't stay behind.
+static void P_ReplayWeapon (player_t *player, int position, unsigned int tic, unsigned int last)
+{
+	const DWORD buttons = player->cmd.ucmd.buttons;
+	bool active[NUMPSPRITES] = { false };
+	active[position] = true;
+
+	for (;;)
+	{
+		if (position == ps_weapon && (player->WeaponState & (WF_WEAPONREADY | WF_WEAPONREADYALT))) P_CheckWeaponFire(player);
+		P_RecordWeaponTic(player, true);
+		if ((int)(last - tic) <= 0) break;
+
+		ReplayTic = ++tic;
+		if (const FWeaponTic *entry = P_GetWeaponTic(tic)) player->cmd.ucmd.buttons = entry->Buttons;
+		for (int i = 0; i < NUMPSPRITES; i++)
+		{
+			pspdef_t *psp = &player->psprites[i];
+			if (!psp->processPending) active[i] = true;		// started by the weapon
+			psp->processPending = true;
+		}
+		for (int i = 0; i < NUMPSPRITES; i++)
+		{
+			pspdef_t *psp = &player->psprites[i];
+			if (!active[i] || !psp->processPending || psp->state == NULL || psp->tics == -1) continue;
+
+			psp->tics--;
+			if (psp->tics && (player->cheats & CF_DOUBLEFIRINGSPEED)) psp->tics--;
+			if (!psp->tics) P_SetPsprite(player, i, psp->state->GetNextState());
+		}
+	}
+	player->cmd.ucmd.buttons = buttons;
+}
+
+// Puts the weapon in a state that it had on the server in an earlier tic. The state is just starting if tics is 0.
+static void P_CorrectWeapon (player_t *player, int position, unsigned int tic, FState *state, int tics, int count, unsigned int changes)
+{
+	const unsigned int last = P_GetLastWeaponTic(player);
+	const bool replay = (int)(last - tic) >= 0 && (int)(last - tic) <= 2*TICRATE;
+	bool pending[NUMPSPRITES];
+
+	P_ForgetPredictedJumps(position);
+	if (replay) P_UndoItemChanges(player, changes);
+
+	for (int i = 0; i < NUMPSPRITES; i++)
+	{
+		pending[i] = player->psprites[i].processPending;
+		player->psprites[i].processPending = true;
+	}
+	if (replay)
+	{
+		ReplayingWeapon = true;
+		ReplayTic = tic;
+	}
+	if (tics == 0)
+	{
+		P_StartWeaponTic(WeaponSync[player - players], P_GetClientTic(player));
+		WeaponSync[player - players].Count = count;
+		P_SetPsprite(player, position, state);
+	}
+	else
+	{
+		P_SetPsprite(player, position, state, true);
+		player->psprites[position].tics = tics;
+		if (position == ps_weapon) player->WeaponState = count;
+	}
+	if (replay) P_ReplayWeapon(player, position, tic, last);
+	ReplayingWeapon = false;
+
+	for (int i = 0; i < NUMPSPRITES; i++) player->psprites[i].processPending = pending[i];
+}
+
+// The weapon does the same on the server, but some tics later (because a packet with the player's
+// commands was lost). Just wait for it.
+static void P_DelayWeapon (player_t *player, unsigned int tic, unsigned int last, unsigned int delay)
+{
+	for (unsigned int t = last + delay; (int)(t - tic) >= 0; t--)
+	{
+		const FWeaponTic *from = P_GetWeaponTic(t - delay);
+		FWeaponTic &to = WeaponTics[t % WEAPON_TICS];
+		if (from == NULL)
+		{
+			to.Weapon = NULL;
+			continue;
+		}
+		const DWORD buttons = to.Tic == t ? to.Buttons : from->Buttons;
+		to = *from;
+		to.Tic = t;
+		to.Buttons = buttons;
+	}
+	for (unsigned int i = PredictedJumps.Size(); i-- > 0; )
+	{
+		if ((int)(PredictedJumps[i].Tic + delay - tic) > 0) PredictedJumps[i].Tic += delay;
+		else PredictedJumps.Delete(i);
+	}
+	for (unsigned int i = ItemChanges.Size(); i-- > 0 && (int)(ItemChanges[i].Tic + delay - tic) > 0; ) ItemChanges[i].Tic += delay;
+	for (unsigned int i = WeaponCalls.Size(); i-- > 0 && (int)(WeaponCalls[i].Tic + delay - tic) > 0; ) WeaponCalls[i].Tic += delay;
+	player->psprites[ps_weapon].tics += delay;
+}
+
+// Called each tic, before the weapon is moved.
+static void P_CheckPredictedWeaponJumps (player_t *player)
+{
+	// If the message about a jump was lost it's sent again, and that takes a while.
+	const int wait = 5 + MIN<int>(player->ulPing * TICRATE / 1000, TICRATE);
+
+	if ((int)(CLIENT_GetLastConsolePlayerUpdateTick() - PredictedJumps[0].Tic) <= wait) return;
+
+	// The server didn't jump. Go on from there as it did, unless the weapon is already doing something else.
+	const FPredictedJump jump = PredictedJumps[0];
+	const FWeaponTic *entry = P_GetWeaponTic(jump.Tic);
+	PredictedJumps.Delete(0);
+	P_ScoreWeaponJump(jump, -3);
+
+	if (entry != NULL && player->ReadyWeapon != NULL && entry->Weapon == player->ReadyWeapon->GetClass() &&
+		!(player->WeaponState & (WF_WEAPONREADY | WF_WEAPONREADYALT)) && player->PendingWeapon == WP_NOCHANGE)
+	{
+		if (jump.Calling->GetTics() != 0)
+			P_CorrectWeapon(player, jump.Position, jump.Tic, jump.Calling, jump.Calling->GetTics(), 0, jump.Changes);
+		else if (jump.Calling->GetNextState() != NULL)
+			P_CorrectWeapon(player, jump.Position, jump.Tic, jump.Calling->GetNextState(), 0, jump.Count, jump.Changes);
+	}
+}
+
+// Called each tic, after the weapon was moved.
+static void P_FinishWeaponTic (player_t *player)
+{
+	const unsigned int tic = P_GetClientTic(player);
+	FWeaponSync &sync = WeaponSync[player - players];
+
+	if (NETWORK_GetState() == NETSTATE_SERVER)
+	{
+		// If some of the player's commands were lost, the weapon is behind of what the client has. Tell the
+		// client where it is, and also for a while when it could have jumped, but didn't.
+		const pspdef_t &psp = player->psprites[ps_weapon];
+		const unsigned int lost = MIN<unsigned int>(tic - sync.LastTic - 1, 255);
+
+		P_StartWeaponTic(sync, tic);
+		if (lost > 0)
+		{
+			sync.CheckUntil = tic + 2*TICRATE;
+			sync.Changes = sync.Items;
+		}
+		if ((lost > 0 || sync.Changed || (sync.Random && (int)(sync.CheckUntil - tic) > 0)) &&
+			psp.state != NULL && psp.tics > 0 && sync.SwitchTic != tic && player->PendingWeapon == WP_NOCHANGE)
+		{
+			SERVERCOMMANDS_WeaponJump(player - players, psp.state, ps_weapon, NULL, lost, psp.tics, player->WeaponState & 255);
+		}
+		sync.Changed = false;
+
+		// Make sure that the numbers of the items don't get different over time.
+		if (sync.Changes.Size() > 0 && (int)(tic - sync.NextAmounts) >= 0)
+		{
+			for (unsigned int i = 0; i < sync.Changes.Size(); i++)
+				SERVERCOMMANDS_WeaponItemAmount(player - players, sync.Changes[i], P_GetWeaponItemAmount(player, sync.Changes[i]));
+			sync.Changes.Clear();
+			sync.NextAmounts = tic + TICRATE;
+		}
+	}
+	else P_RecordWeaponTic(player, false);
+	sync.LastTic = tic;
+}
+
+void P_ServerWeaponJump (int clientTic, int position, const PClass *stateOwner, FState *state, FState *calling, int lost, int tics, int count, int ammo1, int ammo2)
+{
+	player_t *player = &players[consoleplayer];
+
+	if (position < 0 || position >= NUMPSPRITES || !P_SyncsWeaponJumps(player)) return;
+
+	// Only the lower 16 bits were sent.
+	const unsigned int now = P_GetClientTic(player);
+	const unsigned int tic = now - ((now - clientTic) & 0xffff);
+	const unsigned int last = P_GetLastWeaponTic(player);
+
+	// The weapon may have been changed since then.
+	AWeapon *weapon = player->ReadyWeapon;
+	const FWeaponTic *entry = P_GetWeaponTic(tic);
+	if (weapon == NULL || !weapon->GetClass()->IsDescendantOf(stateOwner) || (entry != NULL && entry->Weapon != weapon->GetClass()))
+	{
+		P_ForgetPredictedJumps(position);
+		return;
+	}
+
+	if (tics == 0)
+	{
+		for (unsigned int i = 0; i < PredictedJumps.Size(); )
+		{
+			const FPredictedJump jump = PredictedJumps[i];
+			if (jump.Position != position || (int)(jump.Tic - tic) > 0)
+			{
+				i++;
+				continue;
+			}
+			PredictedJumps.Delete(i);
+			if (jump.Tic == tic && jump.JumpTo == state)
+			{
+				P_ScoreWeaponJump(jump, 1);
+				return;		// just as predicted
+			}
+			// The server didn't do this one, or it went to another state.
+			P_ScoreWeaponJump(jump, -1);
+			if (jump.Tic == tic) break;
+		}
+	}
+	else
+	{
+		if (entry == NULL || (int)(last - tic) < 0) return;
+
+		// These don't have a fixed position. It's in sync again as soon as the weapon is ready.
+		if ((int)(WeaponSync[consoleplayer].SwitchTic - tic) >= 0) return;
+
+		if (entry->State[position] == state && entry->Tics[position] == tics)
+		{
+			for (unsigned int i = PredictedJumps.Size(); i-- > 0; )
+			{
+				if (PredictedJumps[i].Position == position && (int)(PredictedJumps[i].Tic - tic) <= 0) PredictedJumps.Delete(i);
+			}
+			return;		// all right
+		}
+
+		// It's ready to fire again, and on the server it will be soon.
+		if ((player->WeaponState & (WF_WEAPONREADY | WF_WEAPONREADYALT)) || player->PendingWeapon != WP_NOCHANGE) return;
+
+		bool ready = false;
+		for (unsigned int t = tic; (int)(last - t) >= 0; t++)
+		{
+			const FWeaponTic *check = P_GetWeaponTic(t);
+			if (check == NULL || check->Ready) ready = true;
+		}
+		if (!ready && lost > 0 && lost <= TICRATE/2 && player->psprites[position].tics > 0)
+		{
+			const FWeaponTic *check = P_GetWeaponTic(tic - lost);
+			if (check != NULL && !check->Ready && check->Weapon == entry->Weapon && check->State[position] == state && check->Tics[position] == tics)
+			{
+				P_DelayWeapon(player, tic, last, lost);
+				return;
+			}
+		}
+	}
+
+	const unsigned int changes = P_CountItemChanges(tic, calling);
+	if ((int)(last - tic) >= 0) P_UndoItemChanges(player, changes);
+	if (weapon->Ammo1 != NULL) weapon->Ammo1->Amount = ammo1;
+	if (weapon->Ammo2 != NULL) weapon->Ammo2->Amount = ammo2;
+	P_CorrectWeapon(player, position, tic, state, tics, count, changes);
+}
+
+void P_ServerWeaponItemAmount (int clientTic, const PClass *type, int amount)
+{
+	player_t *player = &players[consoleplayer];
+
+	if (player->mo == NULL || !P_SyncsWeaponJumps(player)) return;
+
+	const unsigned int now = P_GetClientTic(player);
+	const unsigned int tic = now - ((now - clientTic) & 0xffff);
+
+	// The server will do these later.
+	for (unsigned int i = ItemChanges.Size(); i-- > 0 && (int)(ItemChanges[i].Tic - tic) > 0; )
+	{
+		if (ItemChanges[i].Type == type) amount += ItemChanges[i].Change;
+	}
+	if (amount != P_GetWeaponItemAmount(player, type)) P_SetWeaponItemAmount(player, type, amount);
+}
+
+//---------------------------------------------------------------------------
+//
 // PROC P_NewPspriteTick
 //
 //---------------------------------------------------------------------------
@@ -254,8 +877,14 @@ void P_SetPsprite (player_t *player, int position, FState *state, bool nofunctio
 		// [BB] Some action functions rely on the fact that ReadyWeapon is not NULL.
 		if (!nofunction && player->mo != NULL && player->ReadyWeapon)
 		{
+			const bool sync = state->ActionFunc != NULL && P_SyncsWeaponJumps(player);
+			const int random = sync ? P_WeaponJumpCount(player) : 0;
+			FState *const calling = state;
+			if (sync) P_BeforeWeaponAction(player, calling);
+
 			if (state->CallAction(player->mo, player->ReadyWeapon))
 			{
+				if (sync) P_AfterWeaponAction(player, calling, psp->state != calling, P_WeaponJumpCount(player) != random);
 				if (!psp->state)
 				{
 					break;
@@ -1126,6 +1755,7 @@ DEFINE_ACTION_FUNCTION(AInventory, A_Lower)
 	{
 		return;
 	}
+	P_SwitchingWeapon(self->player);
 	psp = &player->psprites[ps_weapon];
 
 	// [BC] If we're a spectator, lower weapon completely and do not raise it.
@@ -1173,6 +1803,7 @@ DEFINE_ACTION_FUNCTION(AInventory, A_Raise)
 	{
 		return;
 	}
+	P_SwitchingWeapon(self->player);
 	player_t *player = self->player;
 	pspdef_t *psp;
 
@@ -1421,7 +2052,18 @@ void P_SetupPsprites(player_t *player, bool startweaponup)
 //
 //------------------------------------------------------------------------
 
+static void P_DoMovePsprites (player_t *player);
+
 void P_MovePsprites (player_t *player)
+{
+	const bool sync = P_SyncsWeaponJumps(player);
+
+	if (sync && PredictedJumps.Size() > 0) P_CheckPredictedWeaponJumps(player);
+	P_DoMovePsprites(player);
+	if (sync) P_FinishWeaponTic(player);
+}
+
+static void P_DoMovePsprites (player_t *player)
 {
 	int i;
 	pspdef_t *psp;

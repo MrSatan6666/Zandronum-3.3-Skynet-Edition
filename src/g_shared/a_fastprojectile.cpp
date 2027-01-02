@@ -66,8 +66,37 @@ void AFastProjectile::Tick ()
 		zfrac = velz >> shift;
 		changexy = xfrac || yfrac;
 		int ripcount = count >> 3;
+		int nextlook = changexy && count > 8 ? 0 : count, wait = 4;
 		for (i = 0; i < count; i++)
 		{
+			// Skip all steps that don't do anything but move it. The last one is always done, it links the actor.
+			if (i >= nextlook)
+			{
+				int skip = count - 1 - i;
+				if (HasEffect ()) skip = MIN(skip, ripcount - 1);
+				if (skip > 1) skip = P_CountFreeSteps (this, xfrac, yfrac, zfrac, skip);
+				if (skip > 1)
+				{
+					x += xfrac * skip;
+					y += yfrac * skip;
+					z += zfrac * skip;
+					oldz = z;
+					BlockingMobj = NULL;
+					BlockingLine = NULL;
+					i += skip;
+					// Count down as below.
+					if (skip >= ripcount)
+					{
+						tm.LastRipped = NULL;
+						ripcount = (count >> 3) - (skip - ripcount) % (count >> 3);
+					}
+					else ripcount -= skip;
+					wait = 4;
+				}
+				else if (wait < 32) wait *= 2;
+				nextlook = i + wait;
+			}
+
 			if (changexy)
 			{
 				if (--ripcount <= 0)
@@ -166,6 +195,11 @@ void AFastProjectile::Tick ()
 	}
 }
 
+
+bool AFastProjectile::HasEffect() const
+{
+	return GetClass()->Meta.GetMetaInt (ACMETA_MissileName, NAME_None) != NAME_None;
+}
 
 void AFastProjectile::Effect()
 {

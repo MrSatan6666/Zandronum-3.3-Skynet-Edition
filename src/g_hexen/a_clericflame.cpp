@@ -32,6 +32,7 @@ class ACFlameMissile : public AFastProjectile
 public:
 	void BeginPlay ();
 	void Effect ();
+	bool HasEffect () const { return true; }
 };
 
 IMPLEMENT_CLASS (ACFlameMissile)

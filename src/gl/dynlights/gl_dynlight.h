@@ -92,6 +92,11 @@ public:
 	void Deactivate(AActor *activator);
 	void SetOffset(fixed_t x, fixed_t y, fixed_t z);
 	void UpdateLocation();
+	// Creates a light for gl_AttachLight. Its position always comes from the owner.
+	static ADynamicLight *SpawnAttached(AActor *owner);
+	// Ask for the memory that Tick needs. The light's must be there for PrefetchTarget.
+	void PrefetchLight() const;
+	void PrefetchTarget() const;
 	bool IsOwned() const { return owned; }
 	bool IsActive() const { return !(flags2&MF2_DORMANT); }
 	bool IsSubtractive() { return !!(flags4&MF4_SUBTRACTIVE); }

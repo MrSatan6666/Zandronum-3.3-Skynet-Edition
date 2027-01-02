@@ -529,7 +529,7 @@ bool gl_CheckFog(sector_t *frontsector, sector_t *backsector)
 //
 //==========================================================================
 
-void gl_SetShaderLight(float level, float olight)
+static void gl_CalcShaderLight(float level, float olight, float &factor, float &dist)
 {
 #if 1 //ndef _DEBUG
 	const float MAXDIST = 256.f;
@@ -554,12 +554,21 @@ void gl_SetShaderLight(float level, float olight)
 
 		lightfactor = 1.f + ((olight/level) - 1.f) * FACTOR;
 		if (lightfactor == 1.f) lightdist = 0.f;	// save some code in the shader
-		gl_RenderState.SetLightParms(lightfactor, lightdist);
+		factor = lightfactor;
+		dist = lightdist;
 	}
 	else
 	{
-		gl_RenderState.SetLightParms(1.f, 0.f);
+		factor = 1.f;
+		dist = 0.f;
 	}
+}
+
+void gl_SetShaderLight(float level, float olight)
+{
+	float factor, dist;
+	gl_CalcShaderLight(level, olight, factor, dist);
+	gl_RenderState.SetLightParms(factor, dist);
 }
 
 
@@ -569,7 +578,7 @@ void gl_SetShaderLight(float level, float olight)
 //
 //==========================================================================
 
-void gl_SetFog(int lightlevel, int rellight, const FColormap *cmap, bool isadditive)
+void gl_CalcFog(int lightlevel, int rellight, const FColormap *cmap, bool isadditive, FFogSettings &fog)
 {
 	// [BB/EP] Take care of gl_fogmode and ZADF_FORCE_VIDEO_DEFAULTS.
 	OVERRIDE_FOGMODE_IF_NECESSARY
@@ -601,19 +610,21 @@ void gl_SetFog(int lightlevel, int rellight, const FColormap *cmap, bool isaddit
 	// no fog in enhanced vision modes!
 	if (fogdensity==0 || gl_fogmode == 0)
 	{
-		gl_RenderState.EnableFog(false);
-		gl_RenderState.SetFog(0,0);
+		fog.enabled = false;
+		fog.color = 0;
+		fog.density = 0;
 	}
 	else
 	{
 		if (glset.lightmode == 2 && fogcolor == 0)
 		{
 			float light = gl_CalcLightLevel(lightlevel, rellight, false);
-			gl_SetShaderLight(light, lightlevel);
+			gl_CalcShaderLight(light, lightlevel, fog.lightfactor, fog.lightdist);
 		}
 		else
 		{
-			gl_RenderState.SetLightParms(1.f, 0.f);
+			fog.lightfactor = 1.f;
+			fog.lightdist = 0.f;
 		}
 
 		// For additive rendering using the regular fog color here would mean applying it twice
@@ -626,13 +637,24 @@ void gl_SetFog(int lightlevel, int rellight, const FColormap *cmap, bool isaddit
 		if (cmap->colormap != CM_DEFAULT)
 			gl_ModifyColor(fogcolor.r, fogcolor.g, fogcolor.b, cmap->colormap);
 
-		gl_RenderState.EnableFog(true);
-		gl_RenderState.SetFog(fogcolor, fogdensity);
-
-		// Korshun: fullbright fog like in software renderer.
-		if (glset.lightmode == 8 && glset.brightfog && fogdensity != 0 && fogcolor != 0)
-			gl_Batch.LightLevel(1.0);
+		fog.enabled = true;
+		fog.color = fogcolor;
+		fog.density = fogdensity;
 	}
+}
+
+void gl_SetFog(int lightlevel, int rellight, const FColormap *cmap, bool isadditive)
+{
+	FFogSettings fog;
+
+	gl_CalcFog(lightlevel, rellight, cmap, isadditive, fog);
+	if (fog.enabled) gl_RenderState.SetLightParms(fog.lightfactor, fog.lightdist);
+	gl_RenderState.EnableFog(fog.enabled);
+	gl_RenderState.SetFog(fog.color, fog.density);
+
+	// Korshun: fullbright fog like in software renderer.
+	if (fog.enabled && glset.lightmode == 8 && glset.brightfog && fog.density != 0 && fog.color != 0)
+		gl_Batch.LightLevel(1.0);
 }
 
 //==========================================================================

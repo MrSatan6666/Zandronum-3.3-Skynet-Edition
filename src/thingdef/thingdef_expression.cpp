@@ -1708,11 +1708,11 @@ ExpVal FxRandom::EvalExpression (AActor *self)
 			swapvalues (maxval, minval);
 		}
 
-		val.Int = (*rng)(maxval - minval + 1) + minval;
+		val.Int = (FSyncedRandom::IsActive() ? int(FSyncedRandom::Get() % unsigned(maxval - minval + 1)) : (*rng)(maxval - minval + 1)) + minval;
 	}
 	else
 	{
-		val.Int = (*rng)();
+		val.Int = FSyncedRandom::IsActive() ? int(FSyncedRandom::Get() & 255) : (*rng)();
 	}
 	return val;
 }
@@ -1743,7 +1743,7 @@ ExpVal FxFRandom::EvalExpression (AActor *self)
 {
 	ExpVal val;
 	val.Type = VAL_Float;
-	int random = (*rng)(0x40000000);
+	int random = FSyncedRandom::IsActive() ? int(FSyncedRandom::Get() & 0x3fffffff) : (*rng)(0x40000000);
 	double frandom = random / double(0x40000000);
 
 	if (min != NULL && max != NULL)
@@ -1816,7 +1816,12 @@ ExpVal FxRandom2::EvalExpression (AActor *self)
 	int imaskval = maskval.GetInt();
 
 	maskval.Type = VAL_Int;
-	maskval.Int = rng->Random2(imaskval);
+	if (FSyncedRandom::IsActive())
+	{
+		const unsigned int random = FSyncedRandom::Get();
+		maskval.Int = int(random & imaskval & 255) - int((random >> 8) & imaskval & 255);
+	}
+	else maskval.Int = rng->Random2(imaskval);
 	return maskval;
 }
 

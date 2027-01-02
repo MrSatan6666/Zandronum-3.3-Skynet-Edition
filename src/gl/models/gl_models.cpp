@@ -59,6 +59,7 @@
 #include "gl/utility/gl_geometric.h"
 #include "gl/utility/gl_convert.h"
 #include "gl/renderer/gl_renderstate.h"
+#include "gl/renderer/gl_batch.h"
 
 // [BB] New #includes. 
 #include "r_main.h"
@@ -627,6 +628,11 @@ void gl_InitModels()
 //===========================================================================
 EXTERN_CVAR (Bool, r_drawvoxels)
 
+bool gl_HasModels()
+{
+	return gl_use_models && SpriteModelFrames.Size() > 0;
+}
+
 FSpriteModelFrame * gl_FindModelFrame(const PClass * ti, int sprite, int frame, bool dropped)
 {
 	// [BB] The user doesn't want to use models, so just pretend that there is no model for this frame.
@@ -763,19 +769,180 @@ float gl_RollAgainstAngleHelper ( const AActor *actor )
 	return angleDiff;
 }
 
+const FModelMatrix *gl_ModelMatrix;
+
+void FModelMatrix::Identity()
+{
+	memset(m, 0, sizeof(m));
+	m[0][0] = m[1][1] = m[2][2] = 1;
+}
+
+void FModelMatrix::Translate(double x, double y, double z)
+{
+	for (int i = 0; i < 3; i++) m[i][3] += m[i][0] * x + m[i][1] * y + m[i][2] * z;
+}
+
+void FModelMatrix::Scale(double x, double y, double z)
+{
+	for (int i = 0; i < 3; i++)
+	{
+		m[i][0] *= x;
+		m[i][1] *= y;
+		m[i][2] *= z;
+	}
+}
+
+void FModelMatrix::Rotate(double angle, double x, double y, double z)
+{
+	const double length = sqrt(x*x + y*y + z*z);
+	if (angle == 0 || length == 0) return;
+	x /= length;
+	y /= length;
+	z /= length;
+	const double s = sin(angle * (M_PI / 180)), c = cos(angle * (M_PI / 180)), k = 1 - c;
+	const double rot[3][3] = {
+		{ x*x*k + c,	x*y*k - z*s,	x*z*k + y*s },
+		{ y*x*k + z*s,	y*y*k + c,		y*z*k - x*s },
+		{ x*z*k - y*s,	y*z*k + x*s,	z*z*k + c } };
+	for (int i = 0; i < 3; i++)
+	{
+		const double a = m[i][0], b = m[i][1], d = m[i][2];
+		for (int j = 0; j < 3; j++) m[i][j] = a * rot[0][j] + b * rot[1][j] + d * rot[2][j];
+	}
+}
+
+void gl_ModelVertex(const float *v)
+{
+	if (gl_ModelMatrix == NULL)
+	{
+		glVertex3fv(v);
+		return;
+	}
+	const double (*m)[4] = gl_ModelMatrix->m;
+	gl_Batch.Vertex(float(m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2] + m[0][3]),
+					float(m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2] + m[1][3]),
+					float(m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2] + m[2][3]));
+}
+
+// The matrix for the next model, either here or in OpenGL.
+struct FModelPlace
+{
+	FModelMatrix matrix;
+	bool batched;
+
+	void Translate(double x, double y, double z)
+	{
+		if (batched) matrix.Translate(x, y, z);
+		else glTranslatef(float(x), float(y), float(z));
+	}
+	void Rotate(double angle, double x, double y, double z)
+	{
+		if (batched) matrix.Rotate(angle, x, y, z);
+		else glRotatef(float(angle), float(x), float(y), float(z));
+	}
+	void Scale(double x, double y, double z)
+	{
+		if (batched) matrix.Scale(x, y, z);
+		else glScalef(float(x), float(y), float(z));
+	}
+};
+
+// The settings for models are kept while one comes after the other, so that they can be drawn together.
+enum
+{
+	MODELSTATE_NONE,
+	MODELSTATE_NORMAL,
+	MODELSTATE_CULL
+};
+static int ModelState;
+
+void gl_EndModels()
+{
+	if (ModelState == MODELSTATE_NONE) return;
+	gl_Batch.Flush();
+	glDepthFunc(GL_LESS);
+	if (ModelState == MODELSTATE_CULL) glDisable(GL_CULL_FACE);
+	ModelState = MODELSTATE_NONE;
+}
+
+static void StartModels(bool cull)
+{
+	const int state = cull ? MODELSTATE_CULL : MODELSTATE_NORMAL;
+	if (ModelState == state) return;
+	gl_EndModels();
+	gl_Batch.Flush();
+	glDepthFunc(GL_LEQUAL);
+	if (cull)
+	{
+		glEnable(GL_CULL_FACE);
+		glFrontFace(GL_CW);
+	}
+	ModelState = state;
+}
+
+float gl_GetModelRadius(const FSpriteModelFrame *smf, const AActor *actor)
+{
+	float radius = 0;
+	for (int i = 0; i < MAX_MODELS_PER_FRAME; i++)
+	{
+		if (smf->models[i] != NULL) radius = MAX(radius, smf->models[i]->GetRadius());
+	}
+	// See gl_RenderModel
+	const float ox = smf->xoffset / smf->xscale, oy = smf->yoffset / smf->yscale, oz = smf->zoffset / smf->zscale;
+	radius += sqrtf(ox*ox + oy*oy + oz*oz);
+	const float sx = fabsf(FIXED2FLOAT(actor->scaleX)), sy = fabsf(FIXED2FLOAT(actor->scaleY));
+	radius *= MAX(sx * MAX(fabsf(smf->xscale), fabsf(smf->yscale)), sy * fabsf(smf->zscale));
+	if (smf->flags & MDL_ROTATING)
+	{
+		const float cx = smf->rotationCenterX, cy = smf->rotationCenterY, cz = smf->rotationCenterZ;
+		radius += 2 * sqrtf(cx*cx + cy*cy + cz*cz);
+	}
+	return radius;
+}
+
+static bool CanBatchModel(const FSpriteModelFrame *smf)
+{
+	if (!gl_Batch.IsActive() || gl.shadermodel < 4) return false;
+	for (int i = 0; i < MAX_MODELS_PER_FRAME; i++)
+	{
+		if (smf->models[i] != NULL && !smf->models[i]->CanBatch()) return false;
+	}
+	return true;
+}
+
+static void RenderModel(GLSprite * spr, int cm, bool batched);
+
 void gl_RenderModel(GLSprite * spr, int cm)
 {
+	if (CanBatchModel(spr->modelframe))
+	{
+		StartModels(!(spr->actor->RenderStyle == LegacyRenderStyles[STYLE_Normal]));
+		RenderModel(spr, cm, true);
+		gl_ModelMatrix = NULL;
+	}
+	else
+	{
+		gl_EndModels();
+		FRenderBatchSuspender suspender;
+		RenderModel(spr, cm, false);
+	}
+}
+
+static void RenderModel(GLSprite * spr, int cm, bool batched)
+{
 	FSpriteModelFrame * smf = spr->modelframe;
+	FModelPlace place;
+	place.batched = batched;
 
 
 	// Setup transformation.
-	glDepthFunc(GL_LEQUAL);
+	if (!batched) glDepthFunc(GL_LEQUAL);	// else see StartModels
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.EnableTexture(true);
 	// [BB] In case the model should be rendered translucent, do back face culling.
 	// This solves a few of the problems caused by the lack of depth sorting.
 	// TO-DO: Implement proper depth sorting.
-	if (!( spr->actor->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
+	if (!batched && !( spr->actor->RenderStyle == LegacyRenderStyles[STYLE_Normal] ))
 	{
 		glEnable(GL_CULL_FACE);
 		glFrontFace(GL_CW);
@@ -825,7 +992,11 @@ void gl_RenderModel(GLSprite * spr, int cm)
 	if(smf->flags & MDL_INHERITACTORPITCH) pitch += float(static_cast<double>(spr->actor->pitch >> 16) / (1 << 13) * 45 + static_cast<double>(spr->actor->pitch & 0x0000FFFF) / (1 << 29) * 45);
 	if(smf->flags & MDL_INHERITACTORROLL) roll += float(static_cast<double>(spr->actor->roll >> 16) / (1 << 13) * 45 + static_cast<double>(spr->actor->roll & 0x0000FFFF) / (1 << 29) * 45);
 		
-	if (gl.shadermodel < 4)
+	if (batched)
+	{
+		place.matrix.Identity();
+	}
+	else if (gl.shadermodel < 4)
 	{
 		glMatrixMode(GL_MODELVIEW);
 		glPushMatrix();
@@ -838,54 +1009,55 @@ void gl_RenderModel(GLSprite * spr, int cm)
 	}
 
 	// Model space => World space
-	glTranslatef(spr->x, spr->z, spr->y );	
+	place.Translate(spr->x, spr->z, spr->y );	
 	
 	// Applying model transformations:
 	// 1) Applying actor angle, pitch and roll to the model
 	if ( !(smf->flags & MDL_ALIGNANGLE) )
-		glRotatef(-angle, 0, 1, 0);
+		place.Rotate(-angle, 0, 1, 0);
 	// [BB] Change the angle so that the object is exactly facing the camera in the x/y plane.
 	else
-		glRotatef( -ANGLE_TO_FLOAT ( R_PointToAngle ( spr->actor->x, spr->actor->y ) ), 0, 1, 0);
+		place.Rotate( -ANGLE_TO_FLOAT ( R_PointToAngle ( spr->actor->x, spr->actor->y ) ), 0, 1, 0);
 
 	// [BB] Change the pitch so that the object is vertically facing the camera (only makes sense combined with MDL_ALIGNANGLE).
 	if ( (smf->flags & MDL_ALIGNPITCH) )
 	{
 		const fixed_t distance = R_PointToDist2( spr->actor->x - viewx, spr->actor->y - viewy );
 		const float pitch = RAD2DEG ( atan2( FIXED2FLOAT ( spr->actor->z - viewz ), FIXED2FLOAT ( distance ) ) );
-		glRotatef(pitch, 0, 0, 1);
+		place.Rotate(pitch, 0, 0, 1);
 	}
 	else
-		glRotatef(pitch, 0, 0, 1);
+		place.Rotate(pitch, 0, 0, 1);
 
 	// [BB] Special flag for flat, beam like models.
 	if ( (smf->flags & MDL_ROLLAGAINSTANGLE) )
-		glRotatef( gl_RollAgainstAngleHelper ( spr->actor ), 1, 0, 0);
+		place.Rotate( gl_RollAgainstAngleHelper ( spr->actor ), 1, 0, 0);
 	else
-		glRotatef(-roll, 1, 0, 0);
+		place.Rotate(-roll, 1, 0, 0);
 	
 	// 2) Applying Doomsday like rotation of the weapon pickup models
 	// The rotation angle is based on the elapsed time.
 	
 	if( smf->flags & MDL_ROTATING )
 	{
-		glTranslatef(smf->rotationCenterX, smf->rotationCenterY, smf->rotationCenterZ);
-		glRotatef(rotateOffset, smf->xrotate, smf->yrotate, smf->zrotate);
-		glTranslatef(-smf->rotationCenterX, -smf->rotationCenterY, -smf->rotationCenterZ);
+		place.Translate(smf->rotationCenterX, smf->rotationCenterY, smf->rotationCenterZ);
+		place.Rotate(rotateOffset, smf->xrotate, smf->yrotate, smf->zrotate);
+		place.Translate(-smf->rotationCenterX, -smf->rotationCenterY, -smf->rotationCenterZ);
 	}
 
 	// 3) Scaling model.
-	glScalef(scaleFactorX, scaleFactorZ, scaleFactorY);
+	place.Scale(scaleFactorX, scaleFactorZ, scaleFactorY);
 
 	// 4) Aplying model offsets (model offsets do not depend on model scalings).
-	glTranslatef(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
+	place.Translate(smf->xoffset / smf->xscale, smf->zoffset / smf->zscale, smf->yoffset / smf->yscale);
 	
 	// 5) Applying model rotations.
-	glRotatef(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
-	glRotatef(smf->pitchoffset, 0, 0, 1);
-	glRotatef(-smf->rolloffset, 1, 0, 0);
+	place.Rotate(-ANGLE_TO_FLOAT(smf->angleoffset), 0, 1, 0);
+	place.Rotate(smf->pitchoffset, 0, 0, 1);
+	place.Rotate(-smf->rolloffset, 1, 0, 0);
 		
-	if (gl.shadermodel >= 4) glActiveTexture(GL_TEXTURE0);
+	if (batched) gl_ModelMatrix = &place.matrix;
+	else if (gl.shadermodel >= 4) glActiveTexture(GL_TEXTURE0);
 
 #if 0
 	if (gl_light_models)
@@ -903,6 +1075,7 @@ void gl_RenderModel(GLSprite * spr, int cm)
 #endif
 
 	gl_RenderFrameModels( smf, spr->actor->state, spr->actor->tics, RUNTIME_TYPE(spr->actor), cm, NULL, translation );
+	if (batched) return;
 
 	if (gl.shadermodel < 4)
 	{

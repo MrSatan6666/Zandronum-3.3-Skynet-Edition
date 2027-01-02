@@ -72,6 +72,31 @@ public:
 	FVector2 mViewVector;
 	FVector3 mCameraPos;
 
+	// The sides of the view, set by SetProjection and SetViewMatrix
+	bool mHasViewSides;
+	float mViewTanX, mViewTanY;
+	float mViewSides[4][4];
+
+	// How far a point is outside of the view. This is 0 if it's inside, or if that's not known.
+	float DistanceOutOfView(float x, float y, float z) const
+	{
+		if (!mHasViewSides) return 0.f;
+		float dist = 0.f;
+		for (int i = 0; i < 4; i++)
+		{
+			const float *side = mViewSides[i];
+			const float d = -(side[0] * x + side[1] * y + side[2] * z + side[3]);
+			if (d > dist) dist = d;
+		}
+		return dist;
+	}
+
+	// True if nothing of a sphere can be on the screen
+	bool IsOutOfView(float x, float y, float z, float radius) const
+	{
+		return DistanceOutOfView(x, y, z) > radius * 1.01f + 1.f;	// so that rounding doesn't matter
+	}
+
 	FFlatVertexBuffer *mVBO;
 	FLightBuffer *mLightBuffer;	// NULL without texture buffer support
 

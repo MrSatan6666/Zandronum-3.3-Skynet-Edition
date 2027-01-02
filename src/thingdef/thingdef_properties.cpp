@@ -102,6 +102,8 @@ static const PClass *FindClassTentative(const char *name, const char *ancestor)
 //==========================================================================
 void ModActorFlag(AActor *actor, FFlagDef *fd, bool set)
 {
+	const bool untouchable = actor->IsUntouchable();
+
 	// Little-Endian machines only need one case, because all field sizes
 	// start at the same address. (Unless the machine has unaligned access
 	// exceptions, in which case you'll need multiple cases for it too.)
@@ -146,6 +148,7 @@ void ModActorFlag(AActor *actor, FFlagDef *fd, bool set)
 		}
 	}
 #endif
+	if (untouchable) actor->LinkTouchable();
 }
 
 //==========================================================================

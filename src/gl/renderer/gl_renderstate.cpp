@@ -374,6 +374,18 @@ bool FRenderState::CanPremultiply() const
 	return shd != NULL && shd->HasPremultiplied(!!(glset.lightmode & 8));
 }
 
+bool FRenderState::CanPremultiplyShader(int shaderindex) const
+{
+	if (gl.shadermodel != 4 || m2D || mSpecialEffect != EFF_NONE || mGlowEnabled || mLightEnabled) return false;
+	FShaderContainer *shd = GLRenderer->mShaderManager->Get(shaderindex);
+	return shd != NULL && shd->HasPremultiplied(!!(glset.lightmode & 8));
+}
+
+bool FRenderState::CanShareBrightmapShader() const
+{
+	return GLRenderer->mShaderManager->NoBrightmapOK() && CanPremultiplyShader(3);
+}
+
 //==========================================================================
 //
 // Apply State

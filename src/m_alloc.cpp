@@ -230,3 +230,59 @@ void M_Free (void *block)
 }
 #endif
 
+//==========================================================================
+//
+// Memory for objects
+//
+//==========================================================================
+
+struct FObjectMemory
+{
+	union
+	{
+		void *memory;			// what malloc returned
+		FObjectMemory *next;	// only for free ones. They are never given back.
+	};
+	size_t size;				// of what comes after this
+};
+enum
+{
+	OBJECTMEM_ALIGN = 64,		// Actors are sorted by what's needed together, for cache lines of this size.
+	OBJECTMEM_MAX = 8192
+};
+static FObjectMemory *FreeObjectMemory[OBJECTMEM_MAX / OBJECTMEM_ALIGN + 1];
+
+void *M_AllocObject (size_t size)
+{
+	size = (size + OBJECTMEM_ALIGN - 1) & ~(size_t)(OBJECTMEM_ALIGN - 1);
+
+	FObjectMemory *mem = size <= OBJECTMEM_MAX ? FreeObjectMemory[size / OBJECTMEM_ALIGN] : NULL;
+	if (mem != NULL)
+	{
+		FreeObjectMemory[size / OBJECTMEM_ALIGN] = mem->next;
+	}
+	else
+	{
+		void *memory = malloc (sizeof(FObjectMemory) + OBJECTMEM_ALIGN - 1 + size);
+		if (memory == NULL) I_FatalError ("Could not malloc %zu bytes", size);
+		mem = (FObjectMemory *)(((size_t)memory + sizeof(FObjectMemory) + OBJECTMEM_ALIGN - 1) & ~(size_t)(OBJECTMEM_ALIGN - 1)) - 1;
+		mem->memory = memory;
+		mem->size = size;
+	}
+	AddAllocBytes (size);
+	return mem + 1;
+}
+
+void M_FreeObject (void *block)
+{
+	if (block == NULL) return;
+
+	FObjectMemory *mem = (FObjectMemory *)block - 1;
+	SubAllocBytes (mem->size);
+	if (mem->size <= OBJECTMEM_MAX)
+	{
+		mem->next = FreeObjectMemory[mem->size / OBJECTMEM_ALIGN];
+		FreeObjectMemory[mem->size / OBJECTMEM_ALIGN] = mem;
+	}
+	else free (mem->memory);
+}

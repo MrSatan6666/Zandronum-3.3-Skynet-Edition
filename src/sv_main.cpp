@@ -80,6 +80,7 @@
 #include "g_game.h"
 #include "p_local.h"
 #include "sv_main.h"
+#include "network/compactcommands.h"
 #include "sv_ban.h"
 #include "i_system.h"
 #include "c_console.h"
@@ -657,6 +658,7 @@ void SERVER_Destruct( void )
 
 void			SERVERCONSOLE_UpdateStatistics( void );
 void			SERVERCONSOLE_UpdateScoreboard( void );
+void			SERVERCONSOLE_ShowUpdates( void );
 
 //*****************************************************************************
 //
@@ -834,6 +836,9 @@ void SERVER_Tick( void )
 
 		server_RepeatReconnects( );
 
+		// Send the movements that were held back and are due now.
+		SERVERCOMMANDS_SendDelayedMoves( );
+
 		// Send out player's true position, etc.
 		SERVER_WriteCommands( );
 
@@ -918,6 +923,9 @@ void SERVER_Tick( void )
 
 		//DObject::EndFrame ();
 	}
+
+	// Show the new scores in the server's window, no matter how many there were.
+	SERVERCONSOLE_ShowUpdates( );
 /*
 	if ( 1 )
 	{
@@ -957,6 +965,103 @@ void SERVER_Tick( void )
 
 //*****************************************************************************
 //*****************************************************************************
+// [Compact commands] Clients that know SVC_COMPACTCOMMANDS have one of these, and the sizes of all commands
+// in the PacketBuffer.
+static CompactCommands	*g_CompactCommands[MAXPLAYERS];
+static bool				g_FirstCompactCommands[MAXPLAYERS];
+static TArray<WORD>		g_ReliableCommandSizes[MAXPLAYERS];
+
+//*****************************************************************************
+//
+static void server_SetCompactCommands( ULONG ulClient, bool on )
+{
+	if ( on && g_CompactCommands[ulClient] )
+		return;
+
+	delete g_CompactCommands[ulClient];
+	g_CompactCommands[ulClient] = on ? new CompactCommands : NULL;
+	g_FirstCompactCommands[ulClient] = true;
+	g_ReliableCommandSizes[ulClient].Clear( );
+}
+
+//*****************************************************************************
+//
+void SERVER_ReliableCommandAdded( ULONG ulClient, ULONG ulSize )
+{
+	if ( g_CompactCommands[ulClient] )
+		g_ReliableCommandSizes[ulClient].Push( static_cast<WORD>( ulSize ));
+}
+
+//*****************************************************************************
+// Compact commands are split into packets when they are encoded, so there's room for more of them.
+ULONG SERVER_GetMaxBufferSize( ULONG ulClient, bool bReliable )
+{
+	if ( bReliable && g_CompactCommands[ulClient] )
+		return MAX_UDP_PACKET - 64;
+
+	return SERVER_GetMaxPacketSize( );
+}
+
+//*****************************************************************************
+// Sends everything in the PacketBuffer. Returns true if the unreliable commands were in the last packet.
+static bool server_SendCompactCommands( ULONG ulClient, const NETBUFFER_s *pUnreliable )
+{
+	CLIENT_s *pClient = SERVER_GetClient( ulClient );
+	CompactCommands &compact = *g_CompactCommands[ulClient];
+	TArray<WORD> &sizes = g_ReliableCommandSizes[ulClient];
+	const BYTE *data = pClient->PacketBuffer.pbData;
+	const int maxSize = static_cast<int>( SERVER_GetMaxPacketSize( ));
+	const int total = pClient->PacketBuffer.CalcSize( );
+	int known = 0;
+
+	for ( unsigned int i = 0; i < sizes.Size( ); i++ )
+		known += sizes[i];
+
+	// Something was put there in another way (or removed). This only happens while connecting.
+	if ( known != total )
+	{
+		sizes.Clear( );
+		sizes.Push( static_cast<WORD>( total ));
+	}
+
+	NETBUFFER_s packet;
+	bool sent = false;
+	packet.Init( MAX_UDP_PACKET, BUFFERTYPE_WRITE );
+	for ( unsigned int i = 0; i < sizes.Size( ); )
+	{
+		packet.Clear( );
+		if (( known != total ) || ( sizes[i] > CompactCommands::MAX_COMMAND_SIZE ))
+		{
+			packet.ByteStream.WriteBuffer( data, sizes[i] );
+			data += sizes[i++];
+		}
+		else
+		{
+			compact.StartPacket( );
+			do
+			{
+				compact.AddCommand( data, sizes[i] );
+				data += sizes[i++];
+			} while (( i < sizes.Size( )) && ( sizes[i] <= CompactCommands::MAX_COMMAND_SIZE ) && ( compact.GetPacketSize( ) + sizes[i] + 16 < maxSize ));
+
+			const std::vector<BYTE> &encoded = compact.FinishPacket( );
+			packet.ByteStream.WriteByte( g_FirstCompactCommands[ulClient] ? SVC_FIRSTCOMPACTCOMMANDS : SVC_COMPACTCOMMANDS );
+			if ( encoded.size( ) > 0 )
+				packet.ByteStream.WriteBuffer( &encoded[0], static_cast<int>( encoded.size( )));
+			g_FirstCompactCommands[ulClient] = false;
+		}
+
+		const bool together = pUnreliable && ( i == sizes.Size( )) && ( pUnreliable->CalcSize( ) > 0 ) && ( packet.CalcSize( ) + pUnreliable->CalcSize( ) + 8 < maxSize );
+		sent = pClient->SavedPackets.ScheduleUnsentPacket( packet, together ? pUnreliable : NULL );
+	}
+	packet.Free( );
+
+	pClient->PacketBuffer.Clear( );
+	sizes.Clear( );
+	return sent;
+}
+
+//*****************************************************************************
 //
 void SERVER_SendOutPackets( void )
 {
@@ -966,6 +1071,24 @@ void SERVER_SendOutPackets( void )
 	{
 		if ( SERVER_IsValidClient( ulIdx ) == false )
 			continue;
+
+		// Each packet has 28 bytes that don't appear anywhere here, so it's better to send only one.
+		if ( g_CompactCommands[ulIdx] )
+		{
+			if (( g_aClients[ulIdx].PacketBuffer.CalcSize() > 0 ) &&
+				server_SendCompactCommands( ulIdx, g_aClients[ulIdx].bCompactUpdates ? &g_aClients[ulIdx].UnreliablePacketBuffer : NULL ))
+			{
+				g_aClients[ulIdx].UnreliablePacketBuffer.Clear();
+			}
+		}
+		else if ( g_aClients[ulIdx].bCompactUpdates && ( g_aClients[ulIdx].State >= CLS_CONNECTED ) &&
+			( g_aClients[ulIdx].PacketBuffer.CalcSize() > 0 ) && ( g_aClients[ulIdx].UnreliablePacketBuffer.CalcSize() > 0 ) &&
+			( g_aClients[ulIdx].PacketBuffer.CalcSize() + g_aClients[ulIdx].UnreliablePacketBuffer.CalcSize() + 8 < static_cast<LONG>( SERVER_GetMaxPacketSize( ))))
+		{
+			if ( g_aClients[ulIdx].SavedPackets.ScheduleUnsentPacket( g_aClients[ulIdx].PacketBuffer, &g_aClients[ulIdx].UnreliablePacketBuffer ))
+				g_aClients[ulIdx].UnreliablePacketBuffer.Clear();
+			g_aClients[ulIdx].PacketBuffer.Clear();
+		}
 
 		if ( g_aClients[ulIdx].PacketBuffer.CalcSize() > 0 )
 			SERVER_SendClientPacket( ulIdx, true );
@@ -989,6 +1112,12 @@ void SERVER_SendClientPacket( ULONG ulClient, bool bReliable )
 
 	if ( bReliable )
 	{
+		if ( g_CompactCommands[ulClient] )
+		{
+			server_SendCompactCommands( ulClient, NULL );
+			return;
+		}
+
 		pClient->SavedPackets.ScheduleUnsentPacket( pClient->PacketBuffer );
 		pClient->PacketBuffer.Clear();
 		return;
@@ -1034,7 +1163,7 @@ void SERVER_CheckClientBuffer( ULONG ulClient, ULONG ulSize, bool bReliable )
 	// Make sure we have enough room for the upcoming message. If not, send
 	// out the current buffer and clear the packet.
 	pBuffer->ulCurrentSize = pBuffer->ByteStream.pbStream - pBuffer->pbData;
-	if (( pBuffer->ulCurrentSize + ( ulSize + 5 )) >= SERVER_GetMaxPacketSize( ))
+	if (( pBuffer->ulCurrentSize + ( ulSize + 5 )) >= SERVER_GetMaxBufferSize( ulClient, bReliable ))
 	{
 		if ( debugfile )
 			fprintf( debugfile, "Launching premature packet: %d\n", bReliable );
@@ -2189,6 +2318,11 @@ void SERVER_SetupNewConnection( BYTESTREAM_s *pByteStream, bool bNewPlayer )
 	g_aClients[lClient].lOverMovementLevel = 0;
 	g_aClients[lClient].bRunEnterScripts = false;
 	g_aClients[lClient].bSuspicious = false;
+	g_aClients[lClient].bSyncsJumps = false;
+	g_aClients[lClient].bCompactUpdates = false;
+	server_SetCompactCommands( lClient, false );
+	SERVERCOMMANDS_ResetPlayerUpdates( lClient );
+	P_ResetWeaponSync( &players[lClient] );
 	g_aClients[lClient].ulNumConsistencyWarnings = 0;
 	g_aClients[lClient].numMissingPackets = 0;
 	g_aClients[lClient].numConsistentMoveCmdArrivals = 0;
@@ -2615,6 +2749,9 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 	AInventory					*pInventory;
 	TThinkerIterator<AActor>	Iterator;
 
+	// The client gets the current positions of everything now.
+	SERVERCOMMANDS_ForgetDelayedMoves( ulClient );
+
 	// Send active players to the client.
 	for ( ulIdx = 0; ulIdx < MAXPLAYERS; ulIdx++ )
 	{
@@ -2804,6 +2941,16 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 	if ( timelimit )
 		SERVERCOMMANDS_SetMapTime( ulClient, SVCF_ONLYTHISCLIENT );
 
+	// These are needed for every actor, so look them up only once.
+	FState *const pHoldAndDestroyState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HoldAndDestroy");
+	FState *const pHeldState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("Held");
+	FState *const pHideIndefinitelyState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideIndefinitely");
+	FState *const pHideDoomishState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideDoomish");
+	FState *const pHideSpecialState = RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideSpecial");
+	const PClass *const pSectorActionClass = PClass::FindClass( "SectorAction" );
+	const PClass *const pActorMoverClass = PClass::FindClass( "ActorMover" );
+	const PClass *const pInterpolationPointClass = PClass::FindClass( "InterpolationPoint" );
+
 	// Go through all the items on the map, and tell the client to spawn those of which
 	// are important.
 	while (( pActor = Iterator.Next( )))
@@ -2820,8 +2967,8 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 		// Don't spawn players, items about to be deleted, inventory items
 		// that have an owner, or items that the client spawns himself.
 		if (( pActor->IsKindOf( RUNTIME_CLASS( APlayerPawn ))) ||
-			( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HoldAndDestroy") ) ||	// S_HOLDANDDESTROY
-			( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("Held") ) || // S_HELD
+			( pActor->state == pHoldAndDestroyState ) ||	// S_HOLDANDDESTROY
+			( pActor->state == pHeldState ) || // S_HELD
 			( pActor->NetworkFlags & NETFL_ALLOWCLIENTSPAWN ))
 		{
 			continue;
@@ -2831,7 +2978,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 		// The clients don't need them at all, since the server will tell
 		// them to spawn a new actor during GAME_ResetMap anyway.
 		if ( !( pActor->IsKindOf( RUNTIME_CLASS( AInventory ) ) )
-		     && ( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideIndefinitely") ) // S_HIDEINDEFINITELY 
+		     && ( pActor->state == pHideIndefinitelyState ) // S_HIDEINDEFINITELY 
 		   )
 		{
 			continue;
@@ -2923,7 +3070,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 			// [BB] Clients need to know the SectorAction specials to predict them.
 			// [EP] Spectators need to know the allowed specials to use them.
 			if ( ( NETWORK_IsClientPredictedSpecial ( pActor->special ) || GAMEMODE_IsSpectatorAllowedSpecial ( pActor->special ) )
-				&& pActor->IsKindOf( PClass::FindClass( "SectorAction" ) ) )
+				&& pActor->IsKindOf( pSectorActionClass ) )
 				SERVERCOMMANDS_SetThingSpecial ( pActor, ulClient, SVCF_ONLYTHISCLIENT );
 
 			// [BB] Some things like AMovingCamera rely on the AActor tid.
@@ -2938,9 +3085,9 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 
 			// This item has been picked up, and is in its hidden, respawn state. Let
 			// the client know that.
-			if (( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideDoomish") ) ||	// S_HIDEDOOMISH
-				( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideSpecial") ) ||	// S_HIDESPECIAL
-				( pActor->state == RUNTIME_CLASS ( AInventory )->ActorInfo->FindState("HideIndefinitely") ))
+			if (( pActor->state == pHideDoomishState ) ||	// S_HIDEDOOMISH
+				( pActor->state == pHideSpecialState ) ||	// S_HIDESPECIAL
+				( pActor->state == pHideIndefinitelyState ))
 			{
 				SERVERCOMMANDS_HideThing( pActor, ulClient, SVCF_ONLYTHISCLIENT );
 			}
@@ -2950,7 +3097,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 				SERVERCOMMANDS_ThingDeactivate( pActor, NULL, ulClient, SVCF_ONLYTHISCLIENT );
 
 			// [BB] Active ActorMovers need to be synced with the client.
-			if ( pActor->IsKindOf( PClass::FindClass( "ActorMover" ) ) && pActor->IsActive( ) )
+			if ( pActor->IsKindOf( pActorMoverClass ) && pActor->IsActive( ) )
 			{
 				static_cast<APathFollower *> ( pActor )->SyncWithClient ( ulClient );
 				SERVERCOMMANDS_ThingActivate( pActor, NULL, ulClient, SVCF_ONLYTHISCLIENT );
@@ -2966,7 +3113,7 @@ void SERVER_SendFullUpdate( ULONG ulClient )
 			// If any of this actor's flags have changed during the course of the level, notify
 			// the client.
 			// [BB] InterpolationPoint abuses the MF_AMBUSH flag, so we have to exclude this class here.
-			if ( pActor->IsKindOf( PClass::FindClass( "InterpolationPoint" ) ) == false )
+			if ( pActor->IsKindOf( pInterpolationPointClass ) == false )
 				SERVERCOMMANDS_UpdateThingFlagsNotAtDefaults( pActor, ulClient, SVCF_ONLYTHISCLIENT );
 
 			// [BB] Now that the ammo amount from weapon pickups is handled on the server
@@ -3118,9 +3265,12 @@ void SERVER_WriteCommands( void )
 			SERVERCOMMANDS_UpdatePlayerExtraData( ulIdx, g_aClients[ulIdx].ulDisplayPlayer );
 		}
 
+		// This client gets all players in one command (see below).
+		const bool compact = SERVER_GetClient( ulIdx )->bCompactUpdates;
+
 		// See if any players need to be updated to clients.
 		// [BB] Only necessary if we are in a level.
-		if ( gamestate == GS_LEVEL )
+		if (( gamestate == GS_LEVEL ) && ( compact == false ))
 		{
 			for ( ULONG ulPlayer = 0; ulPlayer < MAXPLAYERS; ulPlayer++ )
 			{
@@ -3152,10 +3302,17 @@ void SERVER_WriteCommands( void )
 
 			// [BB] If it's not a spectator, we still have to move the local player.
 			if ( players[ulIdx].bSpectating )
+			{
+				if ( compact )
+					SERVERCOMMANDS_PlayerUpdates( ulIdx, gamestate == GS_LEVEL, false );
 				continue;
+			}
 		}
 
-		SERVERCOMMANDS_MoveLocalPlayer( ulIdx );
+		if ( compact )
+			SERVERCOMMANDS_PlayerUpdates( ulIdx, gamestate == GS_LEVEL, true );
+		else
+			SERVERCOMMANDS_MoveLocalPlayer( ulIdx );
 	}
 
 	// Once every four seconds, update each player's ping.
@@ -4915,7 +5072,8 @@ void SERVER_STATISTIC_AddToOutboundDataTransfer( ULONG ulNumBytes )
 	g_qwTotalOutboundDataTransferred += ulNumBytes;
 	g_lCurrentOutboundDataTransfer += ulNumBytes;
 
-	SERVERCONSOLE_UpdateStatistics( );
+	// This is called for every packet, so don't update the server's window here. It waits for
+	// another thread each time. SERVER_Tick updates it once per second.
 }
 
 //*****************************************************************************
@@ -4946,7 +5104,7 @@ void SERVER_STATISTIC_AddToInboundDataTransfer( ULONG ulNumBytes )
 	g_qwTotalInboundDataTransferred += ulNumBytes;
 	g_lCurrentInboundDataTransfer += ulNumBytes;
 
-	SERVERCONSOLE_UpdateStatistics( );
+	// See SERVER_STATISTIC_AddToOutboundDataTransfer.
 }
 
 //*****************************************************************************
@@ -5510,6 +5668,26 @@ bool SERVER_ProcessCommand( LONG lCommand, BYTESTREAM_s *pByteStream )
 			break;
 		}
 
+	case CLC_SYNCJUMPS:
+
+		g_aClients[g_lCurrentClient].bSyncsJumps = true;
+		return ( false );
+
+	case CLC_COMPACTUPDATES:
+
+		g_aClients[g_lCurrentClient].bCompactUpdates = true;
+		return ( false );
+
+	case CLC_COMPACTCOMMANDS:
+
+		server_SetCompactCommands( g_lCurrentClient, true );
+		return ( false );
+
+	case CLC_CONFIRMUPDATE:
+
+		SERVERCOMMANDS_ConfirmPlayerUpdate( g_lCurrentClient, pByteStream->ReadByte( ));
+		return ( false );
+
 	case CLC_CONVERSATIONCLOSE:
 		{
 			P_ConversationClose( g_lCurrentClient );
@@ -5588,6 +5766,14 @@ void SERVER_HandleWeaponStateJump( ULONG ulPlayer, FState *pState, LONG lPositio
 
 	if ( pReadyWeapon == NULL )
 		return;
+
+	// This client most likely already did the same jump. It only needs to correct its weapon if not.
+	if ( P_SyncsWeaponJumps( &players[ulPlayer] ))
+	{
+		SERVERCOMMANDS_WeaponJump( ulPlayer, pState, lPosition, players[ulPlayer].psprites[lPosition].state, 0, 0, P_WeaponJumpCount( &players[ulPlayer] ));
+		SERVERCOMMANDS_SetPlayerPSprite( ulPlayer, pState, lPosition, ulPlayer, SVCF_SKIPTHISCLIENT );
+		return;
+	}
 
 	// [BB] First set the weapon sprite of the player according to the jump.
 	SERVERCOMMANDS_SetPlayerPSprite( ulPlayer, pState, lPosition );

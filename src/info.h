@@ -48,6 +48,8 @@
 #include "m_random.h"
 
 struct Baggage;
+extern bool ThinkProfiling;	// see FThinkProfile
+void P_CallProfiled(actionf_p func, AActor *self, AActor *stateowner, FState *state, int parameters, StateCallData *statecall);
 class FScanner;
 struct FActorInfo;
 class FArchive;
@@ -141,7 +143,8 @@ struct FState
 	{
 		if (ActionFunc != NULL)
 		{
-			ActionFunc(self, stateowner, this, ParameterIndex-1, statecall);
+			if (ThinkProfiling) P_CallProfiled(ActionFunc, self, stateowner, this, ParameterIndex-1, statecall);
+			else ActionFunc(self, stateowner, this, ParameterIndex-1, statecall);
 			return true;
 		}
 		else

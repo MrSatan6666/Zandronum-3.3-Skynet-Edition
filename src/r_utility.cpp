@@ -505,82 +505,120 @@ CUSTOM_CVAR (Int, screenblocks, 11, CVAR_ARCHIVE)
 
 //==========================================================================
 //
+// FStartNodes
+//
+//==========================================================================
+
+FStartNodes GameStartNodes, RenderStartNodes;
+
+void FStartNodes::Free ()
+{
+	Root = NULL;
+	delete[] Starts;
+	Starts = NULL;
+	Width = Height = 0;
+}
+
+void FStartNodes::Init (node_t *root)
+{
+	Free ();
+	if (root != NULL && bmapwidth > 0 && bmapheight > 0)
+	{
+		Width = bmapwidth;
+		Height = bmapheight;
+		OrgX = bmaporgx;
+		OrgY = bmaporgy;
+		Starts = new node_t *[Width * Height];
+		memset (Starts, 0, Width * Height * sizeof(*Starts));
+		Root = root;
+	}
+}
+
+// Several threads may do this for the same square at the same time, but they all get the same.
+node_t *FStartNodes::Find (unsigned int bx, unsigned int by)
+{
+	const SQWORD left = (SQWORD)OrgX + ((SQWORD)bx << SHIFT);
+	const SQWORD bottom = (SQWORD)OrgY + ((SQWORD)by << SHIFT);
+	const SQWORD right = MIN<SQWORD> (left + (1 << SHIFT) - 1, FIXED_MAX);
+	const SQWORD top = MIN<SQWORD> (bottom + (1 << SHIFT) - 1, FIXED_MAX);
+
+	return Starts[by * Width + bx] = FindInRect (Root, left, bottom, right, top);
+}
+
+// The last node that all points of this rectangle get to
+node_t *FStartNodes::FindInRect (node_t *node, SQWORD left, SQWORD bottom, SQWORD right, SQWORD top)
+{
+	while (!((size_t)node & 1))
+	{
+		// R_PointOnSide is linear, so if all corners are on the same side, everything between
+		// them is, too. But that's only true if nothing overflows.
+		if (left - node->x < FIXED_MIN || right - node->x > FIXED_MAX || node->x - right < FIXED_MIN || node->x - left > FIXED_MAX ||
+			bottom - node->y < FIXED_MIN || top - node->y > FIXED_MAX)
+			break;
+
+		const int side = R_PointOnSide ((fixed_t)left, (fixed_t)bottom, node);
+		if (R_PointOnSide ((fixed_t)right, (fixed_t)bottom, node) != side ||
+			R_PointOnSide ((fixed_t)left, (fixed_t)top, node) != side ||
+			R_PointOnSide ((fixed_t)right, (fixed_t)top, node) != side)
+			break;
+
+		node = (node_t *)node->children[side];
+	}
+	return node;
+}
+
+//==========================================================================
+//
+// FMapSquares
+//
+//==========================================================================
+
+FMapSquares MapSquares;
+
+void FMapSquares::Free ()
+{
+	delete[] Squares;
+	Squares = NULL;
+	Width = Height = 0;
+}
+
+void FMapSquares::Init (const BYTE *dist, unsigned int width, unsigned int height)
+{
+	Free ();
+	Squares = new DWORD[width * height];
+	for (unsigned int i = 0; i < width * height; i++) Squares[i] = dist[i];		// and UNKNOWN
+	Width = width;
+	Height = height;
+	OrgX = bmaporgx;
+	OrgY = bmaporgy;
+}
+
+// Several threads may do this for the same square at the same time, but they all get the same.
+DWORD FMapSquares::FindSubsector (DWORD *square)
+{
+	DWORD result = NOTSINGLE;
+
+	if (numgamenodes > 0 && numgamesubsectors < 0xfffffd)
+	{
+		const size_t index = square - Squares;
+		const SQWORD left = (SQWORD)OrgX + ((SQWORD)(index % Width) << SHIFT);
+		const SQWORD bottom = (SQWORD)OrgY + ((SQWORD)(index / Width) << SHIFT);
+		const size_t node = (size_t)FStartNodes::FindInRect (gamenodes + numgamenodes - 1, left, bottom,
+			MIN<SQWORD> (left + (1 << SHIFT) - 1, FIXED_MAX), MIN<SQWORD> (bottom + (1 << SHIFT) - 1, FIXED_MAX));
+		if (node & 1) result = (DWORD)((subsector_t *)(node - 1) - gamesubsectors) + 2;
+	}
+	*square = (*square & 255) | (result << 8);
+	return result;
+}
+
+//==========================================================================
+//
 // R_PointInSubsector
 //
 //==========================================================================
 
 thread_local FPointInSubsectorCache PointInSubsectorCache;
 unsigned int PointInSubsectorGen = 1;
-FNodeGrid RenderNodeGrid, GameNodeGrid;
-
-bool FNodeGrid::SameSide(const node_t *node, unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1, int &side) const
-{
-	const SQWORD left = SQWORD(x) + (SQWORD(x0) << shift), right = SQWORD(x) + (SQWORD(x1) << shift) - 1;
-	const SQWORD bottom = SQWORD(y) + (SQWORD(y0) << shift), top = SQWORD(y) + (SQWORD(y1) << shift) - 1;
-
-	// [Karto] The corners only speak for the whole square while the 32 bit differences in R_PointOnSide don't overflow.
-	if (left < FIXED_MIN || right > FIXED_MAX || bottom < FIXED_MIN || top > FIXED_MAX) return false;
-	if (node->x - left > FIXED_MAX || node->x - right < FIXED_MIN || bottom - node->y < FIXED_MIN || top - node->y > FIXED_MAX) return false;
-
-	side = R_PointOnSide(fixed_t(left), fixed_t(bottom), node);
-	return R_PointOnSide(fixed_t(right), fixed_t(bottom), node) == side && R_PointOnSide(fixed_t(left), fixed_t(top), node) == side &&
-		R_PointOnSide(fixed_t(right), fixed_t(top), node) == side;
-}
-
-void FNodeGrid::Fill(void *node, unsigned int x0, unsigned int y0, unsigned int x1, unsigned int y1)
-{
-	while (!((size_t)node & 1))
-	{
-		int side;
-		if (SameSide((node_t *)node, x0, y0, x1, y1, side))
-		{
-			node = ((node_t *)node)->children[side];
-		}
-		else if (x1 - x0 == 1 && y1 - y0 == 1)
-		{
-			break;
-		}
-		else if (x1 - x0 >= y1 - y0)
-		{
-			const unsigned int mid = (x0 + x1) / 2;
-			Fill(node, x0, y0, mid, y1);
-			x0 = mid;
-		}
-		else
-		{
-			const unsigned int mid = (y0 + y1) / 2;
-			Fill(node, x0, y0, x1, mid);
-			y0 = mid;
-		}
-	}
-	for (unsigned int cy = y0; cy < y1; cy++)
-	{
-		for (unsigned int cx = x0; cx < x1; cx++) start[cy * width + cx] = node;
-	}
-}
-
-void FNodeGrid::Build(node_t *root)
-{
-	const unsigned int MAX_CELLS = 262144;
-	fixed_t maxx = FIXED_MIN, maxy = FIXED_MIN;
-
-	x = y = FIXED_MAX;
-	for (int i = 0; i < numvertexes; i++)
-	{
-		x = MIN(x, vertexes[i].x);
-		y = MIN(y, vertexes[i].y);
-		maxx = MAX(maxx, vertexes[i].x);
-		maxy = MAX(maxy, vertexes[i].y);
-	}
-	for (shift = FRACBITS + 6; ; shift++)
-	{
-		width = (((unsigned int)maxx - (unsigned int)x) >> shift) + 1;
-		height = (((unsigned int)maxy - (unsigned int)y) >> shift) + 1;
-		if ((QWORD)width * height <= MAX_CELLS) break;
-	}
-	start.Resize(width * height);
-	Fill(root, 0, 0, width, height);
-}
 
 subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 {
@@ -590,7 +628,12 @@ subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 	// single subsector is a special case
 	if (numnodes == 0)
 		return subsectors;
-				
+
+	if (nodes == gamenodes)
+	{
+		subsector_t *const sub = MapSquares.Subsector (x, y);
+		if (sub != NULL) return sub;
+	}
 	node = nodes + numnodes - 1;
 
 	FPointInSubsectorCache &cache = PointInSubsectorCache;
@@ -598,7 +641,7 @@ subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 		return cache.result;
 	cache.root = node;
 
-	node = (node_t *)RenderNodeGrid.Find(x, y, node);
+	node = (nodes == gamenodes ? GameStartNodes : RenderStartNodes).Get (x, y, node);
 	while (!((size_t)node & 1))
 	{
 		side = R_PointOnSide (x, y, node);

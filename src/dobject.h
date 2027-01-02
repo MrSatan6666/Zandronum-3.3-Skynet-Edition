@@ -304,6 +304,24 @@ namespace GC
 			Step();
 	}
 
+	// How many objects thinkers may still look at this tic.
+	extern int TicWork;
+
+	// Must be called before the thinkers of a tic run.
+	void StartTic();
+
+	// The same as CheckGC for thinkers. When a lot is spawned at once, this leaves
+	// some of the work for the next tics, so that no single one takes that much longer.
+	static inline bool NeedStepInTic()
+	{
+		return AllocBytes >= Threshold && TicWork > 0;
+	}
+	static inline void CheckGCInTic()
+	{
+		if (NeedStepInTic())
+			Step();
+	}
+
 	// Forces a collection to start now.
 	static inline void StartCollection()
 	{
@@ -493,12 +511,12 @@ public:
 
 	void *operator new(size_t len)
 	{
-		return M_Malloc(len);
+		return M_AllocObject(len);
 	}
 
 	void operator delete (void *mem)
 	{
-		M_Free(mem);
+		M_FreeObject(mem);
 	}
 
 	// GC fiddling
@@ -565,7 +583,7 @@ protected:
 
 	void operator delete (void *mem, EInPlace *)
 	{
-		M_Free (mem);
+		M_FreeObject (mem);
 	}
 };
 

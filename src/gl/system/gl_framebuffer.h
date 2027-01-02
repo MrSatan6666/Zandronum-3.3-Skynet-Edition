@@ -38,6 +38,8 @@ public:
 	bool SetBrightness(float bright);
 	bool SetContrast(float contrast);
 	void DoSetGamma();
+	bool ScreenshotHasGamma() { return mFrameCorrected; }
+	void RestoreBackground();
 
 	void UpdatePalette();
 	void GetFlashedPalette (PalEntry pal[256]);
@@ -87,8 +89,22 @@ private:
 	int cm;
 	int translation;
 	bool iscomplex;
-	bool needsetgamma;
 	bool swapped;
+
+	// Gamma, brightness and contrast are applied to the finished frame by a shader.
+	bool InitGammaShader();
+	bool CopyFrame();
+	void DrawFrameCopy(bool corrected);
+	void RestoreFrame(bool corrected);
+	bool NeedsCorrection();
+
+	unsigned int mGammaProgram, mGammaVertShader, mGammaFragShader;
+	int mGammaParms;			// uniform location
+	bool mGammaShaderFailed;
+	unsigned int mFrameCopy;	// texture with the last frame, before the correction
+	int mFrameCopyWidth, mFrameCopyHeight;
+	bool mFrameCorrected;		// the last frame that was shown went through the shader
+	bool mGammaRampSet;			// the gamma ramp of the monitor was changed
 
 	PalEntry SourcePalette[256];
 	BYTE *ScreenshotBuffer;

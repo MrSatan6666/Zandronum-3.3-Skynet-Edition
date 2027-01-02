@@ -320,7 +320,9 @@ bool DDrawFB::CreateResources ()
 		{
 			LOG1 ("SetWindowPos failed because %08lx\n", GetLastError());
 		}
+		I_FitWindow (Width << PixelDoubling, Height << PixelDoubling, false);
 		I_RestoreWindowedPos ();
+		I_FitWindow (Width << PixelDoubling, Height << PixelDoubling, false);
 		VidResizing = false;
 
 		// Create the clipper

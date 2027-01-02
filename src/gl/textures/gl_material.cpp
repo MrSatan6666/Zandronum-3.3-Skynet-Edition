@@ -939,8 +939,35 @@ bool FMaterial::SpriteAtlasUsable(int cm, int overrideshader) const
 //
 //===========================================================================
 
-bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry)
+// The same for the white spot. This is only for normal colors.
+bool FMaterial::BindSpriteAtlasWhite(FSpriteAtlasEntry &entry, bool &share)
 {
+	const bool wantshare = share;
+	share = false;
+	if (!gl_SpriteAtlas.FindWhite(entry)) return false;
+
+	int shaderindex = 0, cm = CM_DEFAULT;
+	gl_RenderState.SetupShader(false, shaderindex, cm, 1.f);
+	if (wantshare && gl_SpriteAtlas.HasBright(entry.page))
+	{
+		gl_RenderState.UseBrightmapShader();
+		share = true;
+	}
+	gl_SpriteAtlas.Bind(entry.page, share);
+
+	const int maxbound = share ? 1 : 0;
+	for(int i=maxbound+1; i<=mMaxBound;i++)
+	{
+		FHardwareTexture::Unbind(i);
+		mMaxBound = maxbound;
+	}
+	return true;
+}
+
+bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool &share)
+{
+	const bool wantshare = share;
+	share = false;
 	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
 
 	int shaderindex = mShaderIndex;
@@ -953,7 +980,7 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	if (translation <= 0) translation = -translation;
 	else translation = GLTranslationPalette::GetInternalTranslation(translation);
 
-	const bool bright = shaderindex == 3;
+	bool bright = shaderindex == 3;
 	if (bright)
 	{
 		if (!gl_SpriteAtlas.GetBright(mBaseLayer, translation, mTextureLayers[0].texture->gl_info.SystemTexture, entry)) return false;
@@ -961,6 +988,11 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 	else
 	{
 		if (!gl_SpriteAtlas.Get(mBaseLayer, translation, entry)) return false;
+	}
+	if (wantshare && shaderindex == 0 && gl_SpriteAtlas.HasBright(entry.page))
+	{
+		gl_RenderState.UseBrightmapShader();
+		share = bright = true;
 	}
 	gl_SpriteAtlas.Bind(entry.page, bright);
 
@@ -972,6 +1004,19 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 		mMaxBound = maxbound;
 	}
 	return true;
+}
+
+bool FMaterial::FindSpriteAtlas(int translation, int overrideshader, bool brightmap, FSpriteAtlasEntry &entry, int &shaderindex, float &warptime, bool &owntexture) const
+{
+	owntexture = false;
+	if (!SpriteAtlasUsable(CM_DEFAULT, overrideshader)) return false;
+	shaderindex = mShaderIndex == 3 && !brightmap ? 0 : mShaderIndex;
+	warptime = tex->gl_info.shaderspeed;
+	if (translation <= 0) translation = -translation;
+	else if (!GLTranslationPalette::FindInternalTranslation(translation, translation)) return false;
+	if (gl_SpriteAtlas.Find(mBaseLayer, translation, shaderindex == 3, entry)) return true;
+	owntexture = gl_SpriteAtlas.IsOut(mBaseLayer, translation, shaderindex == 3);
+	return false;
 }
 
 //===========================================================================

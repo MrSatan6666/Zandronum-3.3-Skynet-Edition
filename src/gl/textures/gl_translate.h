@@ -30,6 +30,8 @@ public:
 
 	static GLTranslationPalette *CreatePalette(FRemapTable *remap);
 	static int GetInternalTranslation(int trans);
+	// False if it hasn't been made yet. Changes nothing.
+	static bool FindInternalTranslation(int trans, int &index);
 	static PalEntry *GetPalette(unsigned int index)
 	{
 		return index > 0 && index <= AllPalettes.Size()? AllPalettes[index-1].pe : NULL;

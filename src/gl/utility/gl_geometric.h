@@ -177,6 +177,11 @@ class Matrix3x4	// used like a 4x4 matrix with the last row always being (0,0,0,
 
 public:
 
+	float Get(int row, int column) const
+	{
+		return m[row][column];
+	}
+
 	void MakeIdentity()
 	{
 		memset(m, 0, sizeof(m));

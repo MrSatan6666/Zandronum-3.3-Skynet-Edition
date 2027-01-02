@@ -43,6 +43,8 @@
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/dynlights/gl_lightbuffer.h"
+#include "gl/scene/gl_drawinfo.h"
+#include "gl/utility/gl_clock.h"
 
 // This can be turned off in case there are problems with a driver.
 CVAR(Bool, gl_batching, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
@@ -63,7 +65,7 @@ int batch_drawcalls, batch_primitives, batch_cached;
 FRenderBatch::FRenderBatch()
 {
 	mActive = mArraysBound = false;
-	mVertexBuffer = mIndexBuffer = 0;
+	mVertexBuffer = mIndexBuffer = mQuadIndexBuffer = 0;
 	mVertexPos = mIndexPos = 0;
 	mVertexCount = mIndexCount = 0;
 	mPrimType = 0;
@@ -113,7 +115,7 @@ void FRenderBatch::CreateBuffers()
 {
 	mActive = mArraysBound = false;
 	mVertexCount = mIndexCount = 0;
-	mVertexBuffer = mIndexBuffer = 0;
+	mVertexBuffer = mIndexBuffer = mQuadIndexBuffer = 0;
 	mCacheSlot = NULL;
 	InvalidateCache();
 
@@ -132,7 +134,8 @@ void FRenderBatch::DeleteBuffers()
 {
 	if (mVertexBuffer != 0) glDeleteBuffers(1, &mVertexBuffer);
 	if (mIndexBuffer != 0) glDeleteBuffers(1, &mIndexBuffer);
-	mVertexBuffer = mIndexBuffer = 0;
+	if (mQuadIndexBuffer != 0) glDeleteBuffers(1, &mQuadIndexBuffer);
+	mVertexBuffer = mIndexBuffer = mQuadIndexBuffer = 0;
 	if (mStaticVertexBuffer != 0) glDeleteBuffers(1, &mStaticVertexBuffer);
 	if (mStaticIndexBuffer != 0) glDeleteBuffers(1, &mStaticIndexBuffer);
 	mStaticVertexBuffer = mStaticIndexBuffer = 0;
@@ -171,17 +174,22 @@ void FRenderBatch::PrepareVertexSpace()
 	{
 		// Cached primitives in this batch use the old buffer contents.
 		if (mIndexCount > 0) DoFlush();
-		BindArrays();
-		glBufferData(GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
-		mVertexPos = 0;
-		InvalidateCache();
+		RestartVertexBuffer();
 	}
 	mBatchBase = mVertexPos / sizeof(FBatchVertex);
 }
 
+void FRenderBatch::RestartVertexBuffer()
+{
+	BindArrays();
+	glBufferData(GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+	mVertexPos = 0;
+	InvalidateCache();
+}
+
 void FRenderBatch::AddIndices(unsigned int first, unsigned int count)
 {
-	const unsigned int needed = (count - 2) * 3;
+	const unsigned int needed = mPrimType == GL_TRIANGLES ? count : (count - 2) * 3;
 	if (mIndexCount + needed > mIndices.Size()) mIndices.Reserve(MAX(4096u, mIndices.Size() + needed));
 
 	unsigned int *index = &mIndices[mIndexCount];
@@ -194,6 +202,10 @@ void FRenderBatch::AddIndices(unsigned int first, unsigned int count)
 			*index++ = first + i - 1 - (i & 1);
 			*index++ = first + i;
 		}
+	}
+	else if (mPrimType == GL_TRIANGLES)
+	{
+		for (unsigned int i = 0; i < count; i++) *index++ = first + i;
 	}
 	else
 	{
@@ -1068,6 +1080,156 @@ void FRenderBatch::EndPrimitive()
 	}
 
 	if (mVertexCount >= MAX_BATCH_VERTICES || mIndexCount >= MAX_BATCH_INDICES) DoFlush();
+}
+
+//==========================================================================
+//
+// The same two triangles for each quad as in AddIndices
+//
+//==========================================================================
+
+static void MakeQuadIndices(unsigned int *index, unsigned int first, unsigned int count)
+{
+	for (unsigned int i = 0; i < count; i++, first += 4, index += 6)
+	{
+		index[0] = first;
+		index[1] = first + 1;
+		index[2] = first + 2;
+		index[3] = first + 2;
+		index[4] = first + 1;
+		index[5] = first + 3;
+	}
+}
+
+//==========================================================================
+//
+// Many quads at once are sent from where they are. Few are added to the others.
+//
+//==========================================================================
+
+void FRenderBatch::AddQuads(const FBatchVertex *vertices, unsigned int count)
+{
+	if (count == 0) return;
+
+	// Leave the current attributes as if each had been added with BeginPrimitive and so on.
+	const float glow0 = mCurrent.glowdist[0], glow1 = mCurrent.glowdist[1];
+	mCurrent = vertices[count * 4 - 1];
+	mCurrent.glowdist[0] = glow0;
+	mCurrent.glowdist[1] = glow1;
+	mAttrKeyValid = false;
+
+	if (count >= MANY_QUADS)
+	{
+		SpriteFlush.Clock();
+		Flush();
+		SpriteFlush.Unclock();
+		DrawQuads(vertices, count);
+		return;
+	}
+
+	while (count > 0)
+	{
+		if (mVertexCount == 0) PrepareVertexSpace();
+
+		const unsigned int room = MIN<unsigned int>((MAX_BATCH_VERTICES + 3 - mVertexCount) / 4, (MAX_BATCH_INDICES + 5 - mIndexCount) / 6);
+		const unsigned int n = MIN(room, count);
+		while (mVertexCount + n * 4 > mVertices.Size()) GrowVertexArray();
+		memcpy(&mVertices[mVertexCount], vertices, n * QUAD_SIZE);
+
+		if (mIndexCount + n * 6 > mIndices.Size()) mIndices.Reserve(MAX(4096u, mIndices.Size() + n * 6));
+		MakeQuadIndices(&mIndices[mIndexCount], mBatchBase + mVertexCount, n);
+		mVertexCount += n * 4;
+		mIndexCount += n * 6;
+		batch_primitives += n;
+		vertices += n * 4;
+		count -= n;
+
+		if (mVertexCount >= MAX_BATCH_VERTICES || mIndexCount >= MAX_BATCH_INDICES) DoFlush();
+	}
+}
+
+//==========================================================================
+//
+// Draws many quads at once. Their vertices are copied on several threads,
+// and the indices are already on the graphics card: Quad number n in the
+// vertex buffer always has the same ones.
+//
+//==========================================================================
+
+struct FQuadCopy
+{
+	const FBatchVertex *from;
+	FBatchVertex *to;
+};
+
+static void CopyQuads(void *context, unsigned from, unsigned to)
+{
+	const FQuadCopy &copy = *(const FQuadCopy *)context;
+	memcpy(copy.to + from * 4, copy.from + from * 4, (to - from) * 4 * sizeof(FBatchVertex));
+}
+
+void FRenderBatch::DrawQuads(const FBatchVertex *vertices, unsigned int count)
+{
+	BindArrays();
+	if (mQuadIndexBuffer == 0)
+	{
+		const unsigned int quads = VERTEX_BUFFER_SIZE / QUAD_SIZE;
+		TArray<unsigned int> indices;
+		indices.Resize(quads * 6);
+		MakeQuadIndices(&indices[0], 0, quads);
+		glGenBuffers(1, &mQuadIndexBuffer);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mQuadIndexBuffer);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.Size() * sizeof(unsigned int), &indices[0], GL_STATIC_DRAW);
+	}
+	else
+	{
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mQuadIndexBuffer);
+	}
+	// The lights these primitives use must be in the GL buffer.
+	if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
+
+	while (count > 0)
+	{
+		const unsigned int n = MIN<unsigned int>(count, MAX_QUADS);
+		const unsigned int size = n * QUAD_SIZE;
+
+		mVertexPos = (mVertexPos + QUAD_SIZE - 1) / QUAD_SIZE * QUAD_SIZE;
+		SpriteSpace.Clock();
+		if (mVertexPos + size > VERTEX_BUFFER_SIZE) RestartVertexBuffer();
+
+		void *map = NULL;
+		if (gl.flags & RFL_MAP_BUFFER_RANGE)
+		{
+			// As in Upload
+			map = glMapBufferRange(GL_ARRAY_BUFFER, mVertexPos, size, GL_MAP_WRITE_BIT|GL_MAP_INVALIDATE_RANGE_BIT|GL_MAP_UNSYNCHRONIZED_BIT);
+		}
+		if (map != NULL)
+		{
+			SpriteSpace.Unclock();
+			FQuadCopy copy = { vertices, (FBatchVertex *)map };
+			SpriteCopy.Clock();
+			gl_RunParallel(n, 512, CopyQuads, &copy);
+			SpriteCopy.Unclock();
+			SpriteSpace.Clock();
+			glUnmapBuffer(GL_ARRAY_BUFFER);
+		}
+		else
+		{
+			glBufferSubData(GL_ARRAY_BUFFER, mVertexPos, size, vertices);
+		}
+		SpriteSpace.Unclock();
+		SpriteCall.Clock();
+		glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_INT, (const char *)NULL + mVertexPos / QUAD_SIZE * 6 * sizeof(unsigned int));
+		SpriteCall.Unclock();
+
+		mVertexPos += size;
+		mFlushCount++;
+		batch_drawcalls++;
+		batch_primitives += n;
+		vertices += n * 4;
+		count -= n;
+	}
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mIndexBuffer);
 }
 
 //==========================================================================

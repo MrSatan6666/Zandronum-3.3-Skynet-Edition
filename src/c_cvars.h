@@ -180,6 +180,7 @@ private:
 
 	void (*m_Callback)(FBaseCVar &);
 	FBaseCVar *m_Next;
+	FBaseCVar *m_HashNext;		// The next one in the same bucket of CVarHash
 
 	static bool m_UseCallback;
 	static bool m_DoNoSet;

@@ -98,11 +98,12 @@ class OutgoingPacketBuffer : public PacketArchive
 	TArray<unsigned int> _scheduledPacketIndices;
 	TArray<NETBUFFER_s> _unsentPackets;
 private:
-	bool SendPacket( unsigned int packetNumber, const NETADDRESS_s &Address ) const;
+	bool SendPacket( unsigned int packetNumber, const NETADDRESS_s &Address, const NETBUFFER_s *pUnreliable = NULL ) const;
 public:
 	OutgoingPacketBuffer ( );
 	void SetClientIndex ( const unsigned int ClientIdx );
-	void ScheduleUnsentPacket ( const NETBUFFER_s &Packet );
+	// Returns true if the packet was sent at once, together with the unreliable commands.
+	bool ScheduleUnsentPacket ( const NETBUFFER_s &Packet, const NETBUFFER_s *pUnreliable = NULL );
 	bool SchedulePacket( unsigned int packetNumber );
 	void ClearScheduling();
 	void ForceSendAll();

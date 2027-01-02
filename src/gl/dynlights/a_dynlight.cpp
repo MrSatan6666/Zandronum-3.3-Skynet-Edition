@@ -51,6 +51,11 @@
 #include "gl/dynlights/gl_dynlight.h"
 #include "gl/utility/gl_convert.h"
 #include "gl/utility/gl_templates.h"
+#include "r_data/colormaps.h"
+#include "prefetch.h"
+#include "gl/scene/gl_drawinfo.h"
+#include "gl/utility/gl_clock.h"
+#include <atomic>
 #include "r_utility.h"
 #include "po_man.h"
 #include "m_alloc.h"
@@ -241,6 +246,13 @@ void ADynamicLight::Tick()
 	{
 		return;
 	}
+	// A light that's off isn't shown, so there's nothing to do but to find out if its
+	// owner is gone. Doing that once in a while is enough. (There can be thousands of
+	// these, and it means waiting for the memory of each light and of its owner.)
+	if (!IsActive() && ((level.maptime + (unsigned int)((size_t)this >> 8)) & 15) != 0)
+	{
+		return;
+	}
 	if (IsOwned())
 	{
 		if (!target || !target->state)
@@ -422,6 +434,85 @@ void ADynamicLight::SetOffset(fixed_t x, fixed_t y, fixed_t z)
 
 //==========================================================================
 //
+// Nearly all the time for ticking a light is spent on waiting for the memory
+// of the light and of its owner, see DThinker::TickLights.
+//
+//==========================================================================
+
+void ADynamicLight::PrefetchLight() const
+{
+	PREFETCH_MEMORY(&ObjectFlags);
+	PREFETCH_MEMORY(&x);
+	PREFETCH_MEMORY(&flags2);
+	PREFETCH_MEMORY(&PrevX);
+	PREFETCH_MEMORY(&Sector);
+	PREFETCH_MEMORY(&target);
+	PREFETCH_MEMORY(&m_linkedRadius);
+	PREFETCH_MEMORY(&m_intensity[1]);
+	PREFETCH_MEMORY(&owned);
+}
+
+void ADynamicLight::PrefetchTarget() const
+{
+	// It isn't read, so it doesn't matter if it has been destroyed.
+	const AActor *owner = *(AActor *const *)&target;
+	if (owner == NULL) return;
+	PREFETCH_MEMORY(&owner->ObjectFlags);
+	PREFETCH_MEMORY(&owner->x);
+	PREFETCH_MEMORY(&owner->flags);
+	PREFETCH_MEMORY(&owner->state);
+}
+
+
+//==========================================================================
+//
+// Does what Spawn does, as far as it matters for a light that takes its
+// position from its owner. It isn't linked into a sector, because nothing
+// looks for it there, and all that goes through the sector's actors would
+// have to skip it. It has no network ID, either.
+//
+//==========================================================================
+
+ADynamicLight *ADynamicLight::SpawnAttached(AActor *owner)
+{
+	ADynamicLight *light = static_cast<ADynamicLight *>(RUNTIME_CLASS(ADynamicLight)->CreateNew());
+
+	light->EffectSlot = 0;
+	light->ConversationRoot = -1;
+	light->Conversation = NULL;
+	light->x = light->PrevX = light->lastX = light->SpawnPoint[0] = owner->x;
+	light->y = light->PrevY = light->lastY = light->SpawnPoint[1] = owner->y;
+	light->z = light->PrevZ = light->lastZ = owner->z;
+	light->picnum.SetInvalid();
+	light->health = light->SpawnHealth();
+	light->flags |= MF_NOGRAVITY | MF_NOSECTOR;
+
+	FState *st = light->SpawnState;
+	light->state = light->InitialState = st;
+	light->tics = st->GetTics();
+	light->sprite = st->sprite;
+	light->frame = st->GetFrame();
+	light->renderflags = (light->renderflags & ~RF_FULLBRIGHT) | st->GetFullbright();
+
+	light->touching_sectorlist = NULL;
+	light->Sector = light->floorsector = light->ceilingsector = owner->Sector;
+	light->AActor::subsector = owner->subsector;
+	light->floorz = light->dropoffz = owner->floorz;
+	light->ceilingz = owner->ceilingz;
+	light->floorpic = owner->Sector->GetTexture(sector_t::floor);
+	light->ceilingpic = owner->Sector->GetTexture(sector_t::ceiling);
+	light->floorclip = 0;
+	light->NetID = 0;
+	light->FixedColormap = NOFIXEDCOLORMAP;
+	light->target = owner;
+	light->owned = true;
+	light->BeginPlay();
+	return light;
+}
+
+
+//==========================================================================
+//
 // The target pointer in dynamic lights should never be substituted unless 
 // notOld is NULL (which indicates that the object was destroyed by force.)
 //
@@ -460,7 +551,6 @@ struct FLightList
 {
 	FLightNode *nodes;
 	unsigned count, size;
-	bool changed;				// in ChangedLists
 };
 
 struct FLightSlot
@@ -477,7 +567,17 @@ static TArray<unsigned> RemovedSlots;		// where SlotRemoved is set
 static TArray<unsigned> DestroyedSlots;		// slots of destroyed lights, can be used again when they're out of the lists
 static TArray<unsigned> FreeSlots;
 static TArray<unsigned> ChangedLists;
+static std::atomic<BYTE> *ListChanged;		// per list: in ChangedLists, or found by one of the threads
+static unsigned ListChangedSize;
 int gl_numadditivelightnodes;
+
+// M_Realloc counts for the garbage collector, which only the main thread may do.
+static void *LightRealloc(void *block, size_t size)
+{
+	block = realloc(block, size);
+	if (block == NULL) I_FatalError("Could not allocate %u bytes for the light lists", (unsigned)size);
+	return block;
+}
 
 // What the search for touched surfaces needs from the map, in the order it is
 // read. It doesn't change during a level, except for polyobject lines.
@@ -495,13 +595,33 @@ struct FLightSeg
 struct FLightSubsector
 {
 	unsigned firstseg, numsegs;
-	unsigned visited;
 };
 
 static TArray<FLightSeg> LightSegs;
 static TArray<FLightSubsector> LightSubsectors;
-static TArray<unsigned> LightLineVisited;
-static unsigned LightVisitCount;
+static unsigned LightMapCount;				// changes with the map
+
+// Which subsectors and lines the current light has been checked with. Each thread needs its own.
+struct FLightVisits
+{
+	unsigned *subs, *lines;
+	unsigned count, map;
+
+	// Must be called before each light.
+	void Next()
+	{
+		if (map != LightMapCount || ++count == 0)
+		{
+			subs = (unsigned *)LightRealloc(subs, (numsubsectors + 1) * sizeof(unsigned));
+			lines = (unsigned *)LightRealloc(lines, (numlines + 1) * sizeof(unsigned));
+			memset(subs, 0, numsubsectors * sizeof(unsigned));
+			memset(lines, 0, numlines * sizeof(unsigned));
+			map = LightMapCount;
+			count = 1;
+		}
+	}
+};
+static thread_local FLightVisits LightVisits;
 
 // The level that all this is for
 static unsigned LightLevelGen;
@@ -545,11 +665,20 @@ static void CheckLightLevel()
 
 	for (unsigned i = 0; i < LightLists.Size(); i++)
 	{
-		if (LightLists[i].nodes != NULL) M_Free(LightLists[i].nodes);
+		free(LightLists[i].nodes);
 	}
 	FirstSideList = 2 * numsubsectors;
 	LightLists.Resize(2 * (numsubsectors + numsides));
 	if (LightLists.Size() > 0) memset(&LightLists[0], 0, LightLists.Size() * sizeof(FLightList));
+	if (ListChangedSize < LightLists.Size())
+	{
+		delete[] ListChanged;
+		ListChanged = NULL;
+		ListChangedSize = 0;
+		ListChanged = new std::atomic<BYTE>[LightLists.Size()];
+		ListChangedSize = LightLists.Size();
+	}
+	for (unsigned i = 0; i < ListChangedSize; i++) ListChanged[i].store(false, std::memory_order_relaxed);
 	ChangedLists.Clear();
 	gl_numadditivelightnodes = 0;
 
@@ -589,18 +718,15 @@ static void CheckLightLevel()
 	{
 		LightSubsectors[i].numsegs = subsectors[i].numlines;
 		LightSubsectors[i].firstseg = subsectors[i].numlines > 0 ? unsigned(subsectors[i].firstline - segs) : 0;
-		LightSubsectors[i].visited = 0;
 	}
-	LightLineVisited.Resize(numlines);
-	if (numlines > 0) memset(&LightLineVisited[0], 0, numlines * sizeof(unsigned));
-	LightVisitCount = 0;
+	LightMapCount++;
 }
 
 static inline void MarkListChanged(unsigned l)
 {
-	if (!LightLists[l].changed)
+	if (!ListChanged[l].load(std::memory_order_relaxed))
 	{
-		LightLists[l].changed = true;
+		ListChanged[l].store(true, std::memory_order_relaxed);
 		ChangedLists.Push(l);
 	}
 }
@@ -614,6 +740,56 @@ static void MarkLightRemoved(unsigned slot)
 	ls.count = 0;
 	SlotRemoved[slot] = true;
 	RemovedSlots.Push(slot);
+}
+
+// Takes the marked lights out of a list. Returns how many there were.
+static unsigned RemoveFromList(FLightList &list, const BYTE *removed)
+{
+	FLightNode *nodes = list.nodes;
+	unsigned n = 0;
+	while (n < list.count && !removed[nodes[n].slot]) n++;
+	// Lights move down in the array. nextLight stays: it's the same for each place.
+	for (unsigned k = n; k < list.count; k++)
+	{
+		const unsigned slot = nodes[k].slot;
+		nodes[n].lightsource = nodes[k].lightsource;
+		nodes[n].slot = slot;
+		n += !removed[slot];
+	}
+	const unsigned count = list.count - n;
+	list.count = n;
+	return count;
+}
+
+static inline void AddToList(FLightList &list, ADynamicLight *light, unsigned slot)
+{
+	if (list.count == list.size)
+	{
+		list.size = list.size > 0 ? list.size * 2 : 4;
+		list.nodes = (FLightNode *)LightRealloc(list.nodes, list.size * sizeof(FLightNode));
+		for (unsigned i = 0; i < list.size; i++) list.nodes[i].nextLight = i > 0 ? &list.nodes[i - 1] : NULL;
+	}
+	FLightNode &node = list.nodes[list.count++];
+	node.lightsource = light;
+	node.slot = slot;
+}
+
+// Shows a changed list to the renderer.
+static inline void FinishList(unsigned l)
+{
+	FLightList &list = LightLists[l];
+	FLightNode *head = list.count > 0 ? list.nodes + list.count - 1 : NULL;
+	if (l < FirstSideList) subsectors[l >> 1].lighthead[l & 1] = head;
+	else sides[(l - FirstSideList) >> 1].lighthead[l & 1] = head;
+	ListChanged[l].store(false, std::memory_order_relaxed);
+}
+
+static void ForgetRemovedSlots()
+{
+	for (unsigned i = 0; i < RemovedSlots.Size(); i++) SlotRemoved[RemovedSlots[i]] = false;
+	RemovedSlots.Clear();
+	for (unsigned i = 0; i < DestroyedSlots.Size(); i++) FreeSlots.Push(DestroyedSlots[i]);
+	DestroyedSlots.Clear();
 }
 
 static void RemoveMarkedLights()
@@ -631,40 +807,17 @@ static void RemoveMarkedLights()
 				LIGHT_PREFETCH((const char *)next + 64);
 			}
 			const unsigned l = ChangedLists[i];
-			FLightList &list = LightLists[l];
-			FLightNode *nodes = list.nodes;
-			unsigned n = 0;
-			while (n < list.count && !removed[nodes[n].slot]) n++;
-			// Lights move down in the array. nextLight stays: it's the same for each place.
-			for (unsigned k = n; k < list.count; k++)
-			{
-				const unsigned slot = nodes[k].slot;
-				nodes[n].lightsource = nodes[k].lightsource;
-				nodes[n].slot = slot;
-				n += !removed[slot];
-			}
-			if (l & 1) gl_numadditivelightnodes -= list.count - n;
-			list.count = n;
+			const unsigned n = RemoveFromList(LightLists[l], removed);
+			if (l & 1) gl_numadditivelightnodes -= n;
 		}
-		for (unsigned i = 0; i < RemovedSlots.Size(); i++) SlotRemoved[RemovedSlots[i]] = false;
-		RemovedSlots.Clear();
 	}
-	for (unsigned i = 0; i < DestroyedSlots.Size(); i++) FreeSlots.Push(DestroyedSlots[i]);
-	DestroyedSlots.Clear();
+	ForgetRemovedSlots();
 }
 
 // Shows the changed lists to the renderer.
 static void FinishChangedLists()
 {
-	for (unsigned i = 0; i < ChangedLists.Size(); i++)
-	{
-		const unsigned l = ChangedLists[i];
-		FLightList &list = LightLists[l];
-		FLightNode *head = list.count > 0 ? list.nodes + list.count - 1 : NULL;
-		if (l < FirstSideList) subsectors[l >> 1].lighthead[l & 1] = head;
-		else sides[(l - FirstSideList) >> 1].lighthead[l & 1] = head;
-		list.changed = false;
-	}
+	for (unsigned i = 0; i < ChangedLists.Size(); i++) FinishList(ChangedLists[i]);
 	ChangedLists.Clear();
 }
 
@@ -675,10 +828,19 @@ static void FinishChangedLists()
 //
 //==========================================================================
 
-struct FLightCollector
+// What's needed of a light that must be linked again
+struct FMovedLight
 {
 	ADynamicLight *light;
 	unsigned slot;
+	fixed_t x, y, radius;
+	unsigned additive;
+};
+
+struct FLightCollector
+{
+	FLightSlot *slot;			// gets the lists
+	FLightVisits *visits;
 	fixed_t x, y;
 	float fx, fy;
 	float radiussq;
@@ -686,24 +848,11 @@ struct FLightCollector
 
 	void AddTo(unsigned l)
 	{
-		FLightList &list = LightLists[l];
-		if (list.count == list.size)
-		{
-			list.size = list.size > 0 ? list.size * 2 : 4;
-			list.nodes = (FLightNode *)M_Realloc(list.nodes, list.size * sizeof(FLightNode));
-			for (unsigned i = 0; i < list.size; i++) list.nodes[i].nextLight = i > 0 ? &list.nodes[i - 1] : NULL;
-		}
-		FLightNode &node = list.nodes[list.count++];
-		node.lightsource = light;
-		node.slot = slot;
-		gl_numadditivelightnodes += additive;
-		MarkListChanged(l);
-
-		FLightSlot &ls = LightSlots[slot];
+		FLightSlot &ls = *slot;
 		if (ls.count == ls.size)
 		{
 			ls.size = ls.size > 0 ? ls.size * 2 : 16;
-			ls.lists = (unsigned *)M_Realloc(ls.lists, ls.size * sizeof(unsigned));
+			ls.lists = (unsigned *)LightRealloc(ls.lists, ls.size * sizeof(unsigned));
 		}
 		ls.lists[ls.count++] = l;
 	}
@@ -726,7 +875,7 @@ struct FLightCollector
 
 	void Collect(unsigned s)
 	{
-		LightSubsectors[s].visited = LightVisitCount;
+		visits->subs[s] = visits->count;
 		AddTo(2 * s + additive);
 
 		const unsigned first = LightSubsectors[s].firstseg, last = first + LightSubsectors[s].numsegs;
@@ -741,17 +890,17 @@ struct FLightCollector
 				seg = &moved;
 			}
 
-			if (seg->line >= 0 && LightLineVisited[seg->line] != LightVisitCount)
+			if (seg->line >= 0 && visits->lines[seg->line] != visits->count)
 			{
 				// light is in front of the seg
 				if (DMulScale32 (y-seg->y, seg->dx, seg->x-x, seg->dy) <=0)
 				{
-					LightLineVisited[seg->line] = LightVisitCount;
+					visits->lines[seg->line] = visits->count;
 					AddTo(FirstSideList + 2 * seg->side + additive);
 				}
 			}
 
-			if (seg->partnersub >= 0 && LightSubsectors[seg->partnersub].visited != LightVisitCount)
+			if (seg->partnersub >= 0 && visits->subs[seg->partnersub] != visits->count)
 			{
 				// check distance from x/y to seg and if within radius add opposing subsector (lather/rinse/repeat)
 				if (DistToSeg(*seg) <= radiussq) Collect(seg->partnersub);
@@ -766,13 +915,206 @@ struct FLightCollector
 //
 //==========================================================================
 
+// Finds the lists of a light. They're stored in its slot, which must be empty.
+static void FindLists(const FMovedLight &moved, FLightVisits &visits)
+{
+	if (moved.radius <= 0) return;
+	subsector_t *subSec = R_PointInSubsector(moved.x, moved.y);
+	if (subSec == NULL) return;
+
+	// passing in radius*radius allows us to do a distance check without any calls to sqrtf
+	const float fradius = FIXED2FLOAT(moved.radius);
+	FLightCollector c;
+	c.slot = &LightSlots[moved.slot];
+	c.visits = &visits;
+	c.x = moved.x;
+	c.y = moved.y;
+	c.fx = FIXED2FLOAT(moved.x);
+	c.fy = FIXED2FLOAT(moved.y);
+	c.radiussq = fradius * fradius;
+	c.additive = moved.additive;
+	visits.Next();
+	c.Collect(unsigned(subSec - subsectors));
+}
+
+//==========================================================================
+//
+// In a big fight there are thousands of lights that move all the time, each
+// in dozens of lists. For so many, several threads share the work: at first
+// they find the lists for some of the lights each, and then each one changes
+// some of the lists. Every list gets its lights in the same order as if this
+// was done by one thread.
+//
+//==========================================================================
+
+struct FLinkLightsJob
+{
+	enum
+	{
+		MINLIGHTS = 512,		// less aren't worth it
+		CHUNK = 64,				// so many lights at a time
+		GROUPS = 32,			// the lists are divided into so many groups ...
+		GROUPSHIFT = 6,			// ... by turns, always this many (as a shift) in a row
+	};
+
+	// What the lights of a chunk add to the lists, sorted by group
+	struct FEntry
+	{
+		unsigned list;
+		unsigned light;
+	};
+	struct FChunk
+	{
+		FEntry *entries;
+		unsigned size;
+		unsigned start[GROUPS + 1];
+	};
+
+	const FMovedLight *lights;
+	const BYTE *removed;
+	FChunk *chunks;
+	unsigned numlights, numchunks;
+	int additive[GROUPS];		// how many additive lights were added to the lists of a group
+
+	static unsigned Group(unsigned l) { return (l >> GROUPSHIFT) % GROUPS; }
+
+	static void MarkList(unsigned l)
+	{
+		if (!ListChanged[l].load(std::memory_order_relaxed)) ListChanged[l].store(true, std::memory_order_relaxed);
+	}
+
+	void FindChunk(unsigned c)
+	{
+		FLightVisits &visits = LightVisits;
+		FChunk &chunk = chunks[c];
+		const unsigned first = c * CHUNK, last = MIN<unsigned>(first + CHUNK, numlights);
+		unsigned count[GROUPS] = { 0 }, total = 0;
+
+		for (unsigned i = first; i < last; i++)
+		{
+			FLightSlot &slot = LightSlots[lights[i].slot];
+			for (unsigned k = 0; k < slot.count; k++) MarkList(slot.lists[k]);
+			slot.count = 0;
+			FindLists(lights[i], visits);
+			for (unsigned k = 0; k < slot.count; k++)
+			{
+				MarkList(slot.lists[k]);
+				count[Group(slot.lists[k])]++;
+			}
+			total += slot.count;
+		}
+		if (total > chunk.size)
+		{
+			chunk.size = total + total / 2;
+			chunk.entries = (FEntry *)LightRealloc(chunk.entries, chunk.size * sizeof(FEntry));
+		}
+		unsigned pos[GROUPS];
+		chunk.start[0] = 0;
+		for (unsigned g = 0; g < GROUPS; g++)
+		{
+			pos[g] = chunk.start[g];
+			chunk.start[g + 1] = chunk.start[g] + count[g];
+		}
+		for (unsigned i = first; i < last; i++)
+		{
+			const FLightSlot &slot = LightSlots[lights[i].slot];
+			for (unsigned k = 0; k < slot.count; k++)
+			{
+				FEntry &e = chunk.entries[pos[Group(slot.lists[k])]++];
+				e.list = slot.lists[k];
+				e.light = i;
+			}
+		}
+	}
+
+	void ChangeGroup(unsigned g)
+	{
+		const unsigned numlists = LightLists.Size(), step = 1u << GROUPSHIFT;
+		int added = 0;
+
+		for (unsigned from = g * step; from < numlists; from += GROUPS * step)
+		{
+			const unsigned to = MIN(from + step, numlists);
+			for (unsigned l = from; l < to; l++)
+			{
+				if (!ListChanged[l].load(std::memory_order_relaxed)) continue;
+				const unsigned n = RemoveFromList(LightLists[l], removed);
+				if (l & 1) added -= n;
+			}
+		}
+		for (unsigned c = 0; c < numchunks; c++)
+		{
+			const FChunk &chunk = chunks[c];
+			for (unsigned i = chunk.start[g]; i < chunk.start[g + 1]; i++)
+			{
+				const FEntry &e = chunk.entries[i];
+				AddToList(LightLists[e.list], lights[e.light].light, lights[e.light].slot);
+				added += e.list & 1;
+			}
+		}
+		for (unsigned from = g * step; from < numlists; from += GROUPS * step)
+		{
+			const unsigned to = MIN(from + step, numlists);
+			for (unsigned l = from; l < to; l++)
+			{
+				if (ListChanged[l].load(std::memory_order_relaxed)) FinishList(l);
+			}
+		}
+		additive[g] = added;
+	}
+
+	static void FindFunc(void *job, unsigned from, unsigned to)
+	{
+		for (unsigned i = from; i < to; i++) ((FLinkLightsJob *)job)->FindChunk(i);
+	}
+	static void ChangeFunc(void *job, unsigned from, unsigned to)
+	{
+		for (unsigned i = from; i < to; i++) ((FLinkLightsJob *)job)->ChangeGroup(i);
+	}
+
+	void Run()
+	{
+		static FChunk *allchunks;
+		static unsigned numallchunks;
+
+		numchunks = (numlights + CHUNK - 1) / CHUNK;
+		if (numchunks > numallchunks)
+		{
+			allchunks = (FChunk *)LightRealloc(allchunks, numchunks * sizeof(FChunk));
+			memset(allchunks + numallchunks, 0, (numchunks - numallchunks) * sizeof(FChunk));
+			numallchunks = numchunks;
+		}
+		chunks = allchunks;
+		gl_RunParallel(numchunks, 1, FindFunc, this);
+		gl_RunParallel(GROUPS, 1, ChangeFunc, this);
+		for (unsigned g = 0; g < GROUPS; g++) gl_numadditivelightnodes += additive[g];
+	}
+};
+
+//==========================================================================
+//
+// Link lights into the world
+//
+//==========================================================================
+
 static void LinkLights(ADynamicLight **lights, unsigned count)
 {
+	static TArray<FMovedLight> Moved;
+
 	CheckLightLevel();
+	const bool parallel = count >= FLinkLightsJob::MINLIGHTS && gl_CanRunParallel();
+	Moved.Resize(count);
 	for (unsigned i = 0; i < count; i++)
 	{
-		if (i + 12 < count) LIGHT_PREFETCH(&lights[i + 12]->m_lightSlot);
-		if (i + 6 < count && lights[i + 6]->m_lightSlot != 0) LIGHT_PREFETCH(LightSlots[lights[i + 6]->m_lightSlot - 1].lists);
+		if (i + 12 < count)
+		{
+			const ADynamicLight *next = lights[i + 12];
+			LIGHT_PREFETCH(&next->m_lightSlot);
+			LIGHT_PREFETCH(&next->x);
+			LIGHT_PREFETCH(&next->radius);
+			LIGHT_PREFETCH(&next->flags4);
+		}
+		if (!parallel && i + 6 < count && lights[i + 6]->m_lightSlot != 0) LIGHT_PREFETCH(LightSlots[lights[i + 6]->m_lightSlot - 1].lists);
 		ADynamicLight *light = lights[i];
 		if (light->m_lightSlot == 0)
 		{
@@ -785,35 +1127,49 @@ static void LinkLights(ADynamicLight **lights, unsigned count)
 			}
 			light->m_lightSlot = slot + 1;
 		}
+		else if (parallel)
+		{
+			// The lists that it was in are marked by FindChunk.
+			SlotRemoved[light->m_lightSlot - 1] = true;
+			RemovedSlots.Push(light->m_lightSlot - 1);
+		}
 		else MarkLightRemoved(light->m_lightSlot - 1);
+
+		FMovedLight &moved = Moved[i];
+		moved.light = light;
+		moved.slot = light->m_lightSlot - 1;
+		moved.x = light->x;
+		moved.y = light->y;
+		moved.radius = light->radius;
+		moved.additive = (light->flags4&MF4_ADDITIVE) || gl_lights_additive;
+		light->m_linkedRadius = light->radius;
 	}
+
+	if (parallel)
+	{
+		FLinkLightsJob job;
+		job.lights = &Moved[0];
+		job.numlights = count;
+		job.removed = &SlotRemoved[0];
+		job.Run();
+		ForgetRemovedSlots();
+		ChangedLists.Clear();
+		return;
+	}
+
 	RemoveMarkedLights();
 	for (unsigned i = 0; i < count; i++)
 	{
-		ADynamicLight *light = lights[i];
-		light->m_linkedRadius = light->radius;
-		if (light->radius <= 0) continue;
-		subsector_t *subSec = R_PointInSubsector(light->x, light->y);
-		if (subSec == NULL) continue;
-
-		// passing in radius*radius allows us to do a distance check without any calls to sqrtf
-		const float fradius = FIXED2FLOAT(light->radius);
-		FLightCollector c;
-		c.light = light;
-		c.slot = light->m_lightSlot - 1;
-		c.x = light->x;
-		c.y = light->y;
-		c.fx = FIXED2FLOAT(light->x);
-		c.fy = FIXED2FLOAT(light->y);
-		c.radiussq = fradius * fradius;
-		c.additive = (light->flags4&MF4_ADDITIVE) || gl_lights_additive;
-		if (++LightVisitCount == 0)
+		const FMovedLight &moved = Moved[i];
+		FindLists(moved, LightVisits);
+		const FLightSlot &slot = LightSlots[moved.slot];
+		for (unsigned k = 0; k < slot.count; k++)
 		{
-			for (unsigned k = 0; k < LightSubsectors.Size(); k++) LightSubsectors[k].visited = 0;
-			for (unsigned k = 0; k < LightLineVisited.Size(); k++) LightLineVisited[k] = 0;
-			LightVisitCount = 1;
+			const unsigned l = slot.lists[k];
+			AddToList(LightLists[l], moved.light, moved.slot);
+			gl_numadditivelightnodes += moved.additive;
+			MarkListChanged(l);
 		}
-		c.Collect(unsigned(subSec - subsectors));
 	}
 	FinishChangedLists();
 }
@@ -884,9 +1240,11 @@ void gl_LinkQueuedLights()
 	// With lights off, nothing reads the lists. They're updated when lights are turned on again.
 	const unsigned count = gl_lights ? RelinkQueue.Size() : 0;
 	if (count == 0 && DestroyedSlots.Size() == 0) return;
+	LightLinking.Clock();
 	for (unsigned i = 0; i < count; i++) RelinkQueue[i]->m_relinkSlot = 0;
 	LinkLights(count > 0 ? &RelinkQueue[0] : NULL, count);
 	if (count > 0) RelinkQueue.Clear();
+	LightLinking.Unclock();
 }
 
 void ADynamicLight::Destroy()

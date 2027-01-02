@@ -86,3 +86,15 @@ int GLTranslationPalette::GetInternalTranslation(int trans)
 	if (tpal == NULL) return 0;
 	return tpal->GetIndex();
 }
+
+bool GLTranslationPalette::FindInternalTranslation(int trans, int &index)
+{
+	index = 0;
+	if (trans <= 0) return true;
+
+	FRemapTable *remap = TranslationToTable(trans);
+	if (remap == NULL || remap->Inactive) return true;
+	if (remap->Native == NULL) return false;
+	index = static_cast<GLTranslationPalette*>(remap->Native)->GetIndex();
+	return true;
+}

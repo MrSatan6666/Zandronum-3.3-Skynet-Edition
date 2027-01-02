@@ -84,6 +84,8 @@
 #include "m_argv.h"
 #include "m_cheat.h"
 #include "cl_main.h"
+#include "network/playerupdates.h"
+#include "network/compactcommands.h"
 #include "p_effect.h"
 #include "p_lnspec.h"
 #include "possession.h"
@@ -307,6 +309,10 @@ CUSTOM_CVAR( Int, cl_backupcommands, 0, CVAR_ARCHIVE )
 // Game commands.
 static	void	client_SetGameMode( BYTESTREAM_s *pByteStream );
 static	void	client_SetGameSkill( BYTESTREAM_s *pByteStream );
+static	void	client_RequestFeatures( void );
+static	void	client_PlayerUpdates( BYTESTREAM_s *pByteStream );
+static	void	client_ResetPlayerUpdates( void );
+static	void	client_ConfirmPlayerUpdate( void );
 static	void	client_SetGameDMFlags( BYTESTREAM_s *pByteStream );
 static	void	client_SetGameModeLimits( BYTESTREAM_s *pByteStream );
 static	void	client_SetGameEndLevelDelay( BYTESTREAM_s *pByteStream );
@@ -1142,6 +1148,38 @@ void CLIENT_RequestSnapshot( void )
 }
 
 //*****************************************************************************
+// Turns a packet with compact commands into a normal one. This depends on all earlier ones, so it must be done exactly
+// once for each packet, in the right order.
+static CompactCommands	*g_pCompactCommands = NULL;
+
+static void client_ReadCompactCommands( NETBUFFER_s *pBuffer )
+{
+	static BYTE		commands[MAX_UDP_PACKET * 2];
+	const BYTE		type = pBuffer->pbData[0];
+
+	if ( type == SVC_FIRSTCOMPACTCOMMANDS )
+	{
+		if ( g_pCompactCommands == NULL )
+			g_pCompactCommands = new CompactCommands;
+		else
+			g_pCompactCommands->Reset( );
+	}
+
+	const int size = g_pCompactCommands ? g_pCompactCommands->ReadPacket( pBuffer->pbData + 1, pBuffer->ulCurrentSize - 1, commands, sizeof( commands )) : -1;
+	if (( size < 0 ) || ( static_cast<ULONG>( size ) > pBuffer->ulMaxSize ))
+	{
+		CLIENT_QuitNetworkGame( "Received an invalid packet from the server.\n" );
+		pBuffer->ByteStream.pbStreamEnd = pBuffer->ByteStream.pbStream;
+		return;
+	}
+
+	memcpy( pBuffer->pbData, commands, size );
+	pBuffer->ulCurrentSize = size;
+	pBuffer->ByteStream.pbStream = pBuffer->pbData;
+	pBuffer->ByteStream.pbStreamEnd = pBuffer->pbData + size;
+}
+
+//*****************************************************************************
 //
 bool CLIENT_GetNextPacket( void )
 {
@@ -1159,12 +1197,43 @@ bool CLIENT_GetNextPacket( void )
 			NETWORK_GetNetworkMessageBuffer( )->ByteStream.pbStream = NETWORK_GetNetworkMessageBuffer( )->pbData;
 			NETWORK_GetNetworkMessageBuffer( )->ByteStream.pbStreamEnd = NETWORK_GetNetworkMessageBuffer( )->ByteStream.pbStream + g_lPacketSize[ulIdx];
 
+			if (( g_lPacketSize[ulIdx] > 0 ) &&
+				(( NETWORK_GetNetworkMessageBuffer( )->pbData[0] == SVC_COMPACTCOMMANDS ) || ( NETWORK_GetNetworkMessageBuffer( )->pbData[0] == SVC_FIRSTCOMPACTCOMMANDS )))
+			{
+				client_ReadCompactCommands( NETWORK_GetNetworkMessageBuffer( ));
+			}
+
 			return ( true );
 		}
 	}
 
 	// We didn't find it!
 	return ( false );
+}
+
+//*****************************************************************************
+// The unreliable commands of the current packet if it also has reliable ones.
+static BYTE		g_UnreliableCommands[MAX_UDP_PACKET];
+static LONG		g_lUnreliableCommandsSize = 0;
+
+//*****************************************************************************
+// Tells the server which of the things that it offers this client knows. The packet with this can get lost, so it's
+// repeated a few times.
+static LONG		g_lServerFeatures = 0;
+static LONG		g_lFeatureRequests = 0;
+
+static void client_RequestFeatures( void )
+{
+	if ( g_lFeatureRequests <= 0 )
+		return;
+
+	g_lFeatureRequests--;
+	if ( g_lServerFeatures & ZACOMPATF_SERVER_SYNCS_JUMPS )
+		CLIENTCOMMANDS_SyncJumps( );
+	if ( g_lServerFeatures & ZACOMPATF_SERVER_COMPACT_UPDATES )
+		CLIENTCOMMANDS_CompactUpdates( );
+	if ( g_lServerFeatures & ZACOMPATF_SERVER_COMPACT_COMMANDS )
+		CLIENTCOMMANDS_CompactCommands( );
 }
 
 //*****************************************************************************
@@ -1207,6 +1276,7 @@ void CLIENT_GetPackets( void )
 			}
 #endif
 			// We've gotten a packet! Now figure out what it's saying.
+			g_lUnreliableCommandsSize = 0;
 			if ( CLIENT_ReadPacketHeader( pByteStream ))
 			{
 				CLIENT_ParsePacket( pByteStream, false );
@@ -1223,6 +1293,17 @@ void CLIENT_GetPackets( void )
 					// Don't continue parsing if we've exited the network game.
 					if ( CLIENT_GetConnectionState( ) == CTS_DISCONNECTED )
 						break;
+				}
+
+				if (( g_lUnreliableCommandsSize > 0 ) && ( CLIENT_GetConnectionState( ) != CTS_DISCONNECTED ))
+				{
+					NETBUFFER_s unreliable;
+					unreliable.pbData = g_UnreliableCommands;
+					unreliable.ulMaxSize = unreliable.ulCurrentSize = g_lUnreliableCommandsSize;
+					unreliable.BufferType = BUFFERTYPE_READ;
+					unreliable.ByteStream.pbStream = g_UnreliableCommands;
+					unreliable.ByteStream.pbStreamEnd = g_UnreliableCommands + g_lUnreliableCommandsSize;
+					CLIENT_ParsePacket( &unreliable.ByteStream, false );
 				}
 			}
 
@@ -1425,7 +1506,21 @@ bool CLIENT_ReadPacketHeader( BYTESTREAM_s *pByteStream )
 		// Read in the sequence. This is the # of the packet the server has sent us.
 		lSequence = pByteStream->ReadLong();
 	}
-	if ( lCommand != SVC_HEADER )
+
+	// There are also unreliable commands in this packet, behind the reliable ones. Keep them until
+	// the reliable ones are done.
+	if ( lCommand == SVC_HEADERWITHUNRELIABLE )
+	{
+		const int size = pByteStream->ReadShort( ) & 0xffff;
+		const int rest = static_cast<int>( pByteStream->pbStreamEnd - pByteStream->pbStream ) - size;
+		if (( rest < 0 ) || ( rest > static_cast<int>( sizeof( g_UnreliableCommands ))))
+			return ( false );
+
+		memcpy( g_UnreliableCommands, pByteStream->pbStream + size, rest );
+		g_lUnreliableCommandsSize = rest;
+		pByteStream->pbStreamEnd = pByteStream->pbStream + size;
+	}
+	else if ( lCommand != SVC_HEADER )
 		Printf( "CLIENT_ReadPacketHeader: WARNING! Expected SVC_HEADER or SVC_UNRELIABLEPACKET!\n" );
 
 	// Check to see if we've already received this packet. If so, skip it.
@@ -1787,6 +1882,10 @@ void CLIENT_ProcessCommand( LONG lCommand, BYTESTREAM_s *pByteStream )
 	case SVC_SETGAMEDMFLAGS:
 
 		client_SetGameDMFlags( pByteStream );
+		break;
+	case SVC_PLAYERUPDATES:
+
+		client_PlayerUpdates( pByteStream );
 		break;
 	case SVC_SETGAMEMODELIMITS:
 
@@ -2724,6 +2823,9 @@ void CLIENT_SendCmd( void )
 		return;
 	}
 
+	if (( gametic % TICRATE ) == 0 )
+		client_RequestFeatures( );
+
 	// If we're at intermission, and toggling our "ready to go" status, tell the server.
 	if ( gamestate == GS_INTERMISSION )
 	{
@@ -2750,11 +2852,16 @@ void CLIENT_SendCmd( void )
 			CLIENTCOMMANDS_SpectateInfo( );
 		}
 
+		// Nothing else is sent, so this always needs a packet.
+		if (( gametic % 8 ) == 0 )
+			client_ConfirmPlayerUpdate( );
+
 		return;
 	}
 
 	// Send the move header and the gametic.
 	CLIENTCOMMANDS_ClientMove( );
+	client_ConfirmPlayerUpdate( );
 
 	// [AK] If we had recently sent out a weapon select command, try sending out backup copies of
 	// it in case it doesn't reach the server. Only do this a few times.
@@ -4696,6 +4803,155 @@ void ServerCommands::UpdatePlayerTime::Execute()
 }
 
 //*****************************************************************************
+// The last updates from the server (see network/playerupdates.h).
+struct ReceivedPlayerUpdate_s
+{
+	int				tic;
+	bool			valid, own;
+	ULONG			clientTic;
+	QWORD			visible;
+	PlayerUpdate_s	ownState;
+	PlayerUpdate_s	states[MAXPLAYERS];
+
+	ReceivedPlayerUpdate_s( ) : tic( 0 ), valid( false ), own( false ), clientTic( 0 ), visible( 0 ) { }
+};
+
+static ReceivedPlayerUpdate_s	g_PlayerUpdates[PLAYERUPDATE_TICS];
+static ReceivedPlayerUpdate_s	g_NewPlayerUpdate;
+static int						g_NewestPlayerUpdate = -1;
+static bool						g_ConfirmPlayerUpdate = false;
+
+//*****************************************************************************
+//
+static void client_ResetPlayerUpdates( void )
+{
+	for ( int i = 0; i < PLAYERUPDATE_TICS; i++ )
+		g_PlayerUpdates[i].valid = false;
+	g_NewestPlayerUpdate = -1;
+	g_ConfirmPlayerUpdate = false;
+}
+
+//*****************************************************************************
+//
+static void client_ConfirmPlayerUpdate( void )
+{
+	if ( g_ConfirmPlayerUpdate )
+		CLIENTCOMMANDS_ConfirmUpdate( g_NewestPlayerUpdate );
+	g_ConfirmPlayerUpdate = false;
+}
+
+//*****************************************************************************
+//
+static void client_PlayerUpdates( BYTESTREAM_s *pByteStream )
+{
+	ReceivedPlayerUpdate_s &update = g_NewPlayerUpdate;
+	const ReceivedPlayerUpdate_s *base = NULL;
+	const PlayerUpdate_s nothing;
+	QWORD hidden = 0;
+
+	const int first = pByteStream->ReadByte( );
+	const int age = first & ~PLAYERUPDATE_OWN & 255;
+	if ( age > 0 )
+	{
+		const int baseTic = pByteStream->ReadByte( );
+		base = &g_PlayerUpdates[baseTic % PLAYERUPDATE_TICS];
+		if (( base->valid == false ) || (( base->tic & 255 ) != baseTic ))
+			base = NULL;
+		update.tic = base ? base->tic + age : -1;
+	}
+	else
+		update.tic = pByteStream->ReadLong( );
+
+	// Even if this can't be used, it still has to be read.
+	update.own = !!( first & PLAYERUPDATE_OWN );
+	update.visible = 0;
+	if ( update.own )
+	{
+		const bool known = base && base->own;
+		update.clientTic = PLAYERUPDATE_Sum( static_cast<int>( PLAYERUPDATE_Read( pByteStream )), known ? base->clientTic : 0 );
+		PLAYERUPDATE_ReadChanges( pByteStream, update.ownState, known ? base->ownState : nothing, known ? age : 0, true );
+	}
+	for ( ;; )
+	{
+		const int entry = pByteStream->ReadByte( );
+		if (( entry < 0 ) || ( entry == PLAYERUPDATE_END ))
+			break;
+
+		const int player = entry & ( MAXPLAYERS - 1 );
+		const QWORD bit = static_cast<QWORD>( 1 ) << player;
+		if ( entry & PLAYERUPDATE_HIDDEN )
+		{
+			update.states[player].flags = pByteStream->ReadByte( );
+			hidden |= bit;
+			continue;
+		}
+
+		const bool known = base && ( base->visible & bit );
+		PLAYERUPDATE_ReadChanges( pByteStream, update.states[player], known ? base->states[player] : nothing, known ? age : 0, !!( entry & PLAYERUPDATE_CHANGED ));
+		update.visible |= bit;
+	}
+
+	// The server only uses updates that we confirmed, so this can only happen right after connecting.
+	if (( age > 0 ) && ( base == NULL ))
+		return;
+
+	// Unreliable packets can arrive in the wrong order. Everything in this one is outdated.
+	if (( g_NewestPlayerUpdate >= update.tic ) && ( g_NewestPlayerUpdate - update.tic < PLAYERUPDATE_TICS ))
+		return;
+
+	update.valid = true;
+	g_PlayerUpdates[update.tic % PLAYERUPDATE_TICS] = update;
+	g_NewestPlayerUpdate = update.tic;
+	g_ConfirmPlayerUpdate = true;
+
+	for ( int i = 0; i < MAXPLAYERS; i++ )
+	{
+		const QWORD bit = static_cast<QWORD>( 1 ) << i;
+		if (( (( update.visible | hidden ) & bit ) == 0 ) || ( PLAYER_IsValidPlayerWithMo( i ) == false ))
+			continue;
+
+		const PlayerUpdate_s &state = update.states[i];
+		const bool visible = !!( update.visible & bit );
+		int flags = state.flags & ~PLAYERUPDATE_VELFLAGS;
+		if ( visible )
+		{
+			if ( state.velx )
+				flags |= PLAYER_SENDVELX;
+			if ( state.vely )
+				flags |= PLAYER_SENDVELY;
+			if ( state.velz )
+				flags |= PLAYER_SENDVELZ;
+		}
+
+		ServerCommands::MovePlayer command;
+		command.SetPlayer( &players[i] );
+		command.SetFlags( flags );
+		command.SetX( visible ? state.x * 256 : 0 );
+		command.SetY( visible ? state.y * 256 : 0 );
+		command.SetZ( visible ? state.z : 0 );
+		command.SetAngle( visible ? state.angle : 0 );
+		command.SetVelx( visible ? state.velx * 256 : 0 );
+		command.SetVely( visible ? state.vely * 256 : 0 );
+		command.SetVelz( visible ? state.velz : 0 );
+		command.Execute( );
+	}
+
+	if ( update.own )
+	{
+		ServerCommands::MoveLocalPlayer command;
+		command.SetClientTicOnServerEnd( update.clientTic );
+		command.SetLatestServerGametic( update.tic );
+		command.SetX( update.ownState.x );
+		command.SetY( update.ownState.y );
+		command.SetZ( update.ownState.z );
+		command.SetVelx( update.ownState.velx );
+		command.SetVely( update.ownState.vely );
+		command.SetVelz( update.ownState.velz );
+		command.Execute( );
+	}
+}
+
+//*****************************************************************************
 //
 void ServerCommands::MoveLocalPlayer::Execute()
 {
@@ -5000,6 +5256,45 @@ void ServerCommands::PlayerTaunt::Execute()
 	// Play the taunt sound!
 	if ( cl_taunts )
 		S_Sound( player->mo, CHAN_VOICE, "*taunt", 1, ATTN_NORM );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::WeaponJump::Execute()
+{
+	if (( gamestate != GS_LEVEL ) || ( stateOwner->ActorInfo == NULL ))
+		return;
+
+	FState *state = stateOwner->ActorInfo->OwnedStates + offset;
+	if ( stateOwner->ActorInfo->OwnsState( state ))
+		P_ServerWeaponJump( clientTic, position, stateOwner, state, calling >= 0 ? stateOwner->ActorInfo->OwnedStates + calling : NULL, lost, tics, count, ammo1, ammo2 );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::WeaponItemAmount::Execute()
+{
+	if ( gamestate == GS_LEVEL )
+		P_ServerWeaponItemAmount( clientTic, itemType, amount );
+}
+
+//*****************************************************************************
+//
+void ServerCommands::SetStateChainJumps::Execute()
+{
+	TArray<FStateChainJump> list;
+	for ( unsigned int i = 0; i < jumps.Size( ); i++ )
+	{
+		FActorInfo *info = jumps[i].stateOwner->ActorInfo;
+		if ( info == NULL )
+			return;
+
+		FStateChainJump jump = { static_cast<int>( jumps[i].step ), info->OwnedStates + jumps[i].offset };
+		if ( info->OwnsState( jump.State ) == false )
+			return;
+		list.Push( jump );
+	}
+	ACustomInventory::SetServerJumps( static_cast<int>( player - players ), itemType, chain, list );
 }
 
 //*****************************************************************************
@@ -5720,6 +6015,7 @@ void ServerCommands::SetThingSpecial2::Execute()
 void ServerCommands::SetThingTics::Execute()
 {
 	actor->tics = tics;
+	actor->WakeUp( );
 }
 
 //*****************************************************************************
@@ -6205,6 +6501,19 @@ static void client_SetGameDMFlags( BYTESTREAM_s *pByteStream )
 
 	// [BB] ... and zacompatflags.
 	Value.Int = pByteStream->ReadLong();
+	const LONG features = Value.Int & ( ZACOMPATF_SERVER_SYNCS_JUMPS | ZACOMPATF_SERVER_COMPACT_UPDATES | ZACOMPATF_SERVER_COMPACT_COMMANDS );
+	P_SetServerSyncsJumps( !!( Value.Int & ZACOMPATF_SERVER_SYNCS_JUMPS ));
+	Value.Int &= ~ZACOMPATF_SERVER_SYNCS_JUMPS;
+	if ( Value.Int & ZACOMPATF_SERVER_COMPACT_UPDATES )
+	{
+		// This comes again whenever the server changes a flag.
+		if ( CLIENT_GetConnectionState( ) != CTS_ACTIVE )
+			client_ResetPlayerUpdates( );
+	}
+	g_lServerFeatures = features;
+	g_lFeatureRequests = 10;
+	client_RequestFeatures( );
+	Value.Int &= ~( ZACOMPATF_SERVER_COMPACT_UPDATES | ZACOMPATF_SERVER_COMPACT_COMMANDS );
 	zacompatflags.ForceSet( Value, CVAR_Int );
 
 	// [BB] ... and zadmflags.

@@ -58,7 +58,7 @@
 // a neighbour in the page.
 //
 // Images that can't be here keep using their own texture: larger than
-// MAX_IMAGE, warped, camera textures, colormaps that are baked into the
+// MAX_IMAGE (MAX_BIG_IMAGE with large pages and enough space), warped, camera textures, colormaps that are baked into the
 // texture, no-filter textures and textures that need a size that differs
 // from the image (older hardware without non power of 2 textures).
 //
@@ -68,6 +68,7 @@
 //==========================================================================
 
 #include <limits.h>
+#include <stdlib.h>
 #include "gl/system/gl_system.h"
 #include "c_cvars.h"
 #include "c_dispatch.h"
@@ -107,6 +108,10 @@ FSpriteAtlas::FSpriteAtlas()
 	mFilter = GL_NEAREST;
 	mResetPending = false;
 	mFull = false;
+	mWhiteGen = 0;
+	mBigArea = 0;
+	mPlaces = 1;
+	mHuge = false;
 }
 
 FSpriteAtlas::~FSpriteAtlas()
@@ -143,7 +148,9 @@ void FSpriteAtlas::Reset()
 	mEntries.Clear();
 	mTranslated.clear();
 	mGeneration++;
+	mPlaces++;
 	mFull = false;
+	mBigArea = 0;
 	mResetPending = false;
 }
 
@@ -236,6 +243,53 @@ void FSpriteAtlas::Upload(unsigned int texture, int x, int y, const unsigned cha
 
 //==========================================================================
 //
+// Makes the first page larger when it's full, instead of adding another one,
+// because only sprites from the same page can be in the same draw call. All
+// images stay where they are, the new space is to the right and below.
+//
+//==========================================================================
+
+bool FSpriteAtlas::Grow()
+{
+	if (mPages.Size() != 1 || mPageSize != PAGE_SIZE || gl.max_texturesize < 2 * HUGE_PAGE_SIZE) return false;
+
+	unsigned char *buffer = (unsigned char *)malloc((size_t)PAGE_SIZE * PAGE_SIZE * 4);
+	if (buffer == NULL) return false;
+
+	// What's waiting to be drawn has the old coordinates.
+	gl_Batch.Flush();
+	FPage &page = mPages[0];
+	mPageSize = HUGE_PAGE_SIZE;
+	unsigned int *textures[] = { &page.texture, &page.brighttexture };
+	for (int i = 0; i < 2; i++)
+	{
+		if (*textures[i] == 0) continue;
+		FHardwareTexture::BindRaw(0, *textures[i]);
+		glPixelStorei(GL_PACK_ALIGNMENT, 4);
+		glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
+		FHardwareTexture::DeleteTexture(*textures[i]);
+		*textures[i] = CreatePageTexture();
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, PAGE_SIZE, PAGE_SIZE, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
+	}
+	free(buffer);
+
+	const float scale = PAGE_SIZE / (float)HUGE_PAGE_SIZE;
+	for (unsigned i = 0; i <= mEntries.Size(); i++)
+	{
+		FSpriteAtlasEntry &entry = i < mEntries.Size() ? mEntries[i] : mWhite;
+		entry.u0 *= scale;
+		entry.v0 *= scale;
+		entry.su *= scale;
+		entry.sv *= scale;
+	}
+	mPlaces++;
+	mHuge = true;
+	return true;
+}
+
+//==========================================================================
+//
 // Finds space for a w*h rectangle (with border) on the shelves of the pages
 //
 //==========================================================================
@@ -276,12 +330,16 @@ bool FSpriteAtlas::Allocate(int w, int h, int &page, int &x, int &y)
 		}
 	}
 
-	if (bestpage < 0 && (int)mPages.Size() < MAX_PAGES)
+	if (bestpage < 0 && Grow()) return Allocate(w, h, page, x, y);
+
+	if (bestpage < 0 && (mPages.Size() == 0 || (int)mPages.Size() < MaxPages()))
 	{
 		// A new page
 		if (mPages.Size() == 0)
 		{
-			mPageSize = MIN<int>(PAGE_SIZE, gl.max_texturesize);
+			// Sprites on different pages can't be in the same draw call, and when their order is mixed
+			// that makes hundreds of them. The monsters of Doom 2 don't fit into a small page.
+			mPageSize = mHuge ? (int)HUGE_PAGE_SIZE : gl.max_texturesize >= 2 * PAGE_SIZE ? (int)PAGE_SIZE : MIN<int>(SMALL_PAGE_SIZE, gl.max_texturesize);
 			const int format = gl_texture_format >= 0 && gl_texture_format < 4 ? gl_texture_format : 0;
 			mFormat = TexFormat[format];
 			mFilter = TexFilter[clamp<int>(gl_texture_filter, 0, 5)].magfilter;
@@ -333,19 +391,33 @@ bool FSpriteAtlas::Allocate(int w, int h, int &page, int &x, int &y)
 //
 //==========================================================================
 
+// Some mods have explosions and flares larger than MAX_IMAGE, and hundreds of them at once. They may
+// only use a part of the space, so that there's always as much for everything else as without them.
+bool FSpriteAtlas::MayAddBig(int w, int h) const
+{
+	return gl.max_texturesize >= 2 * PAGE_SIZE && w <= MAX_BIG_IMAGE && h <= MAX_BIG_IMAGE &&
+		mBigArea + (double)w * h <= (double)PAGE_SIZE * PAGE_SIZE * BIG_IMAGE_PAGES * 0.75;
+}
+
 int FSpriteAtlas::Add(FGLTexture *tex, int translation)
 {
 	FSpriteAtlasEntry entry = { 0, 0, 0, 0, -1, 0, 0, 0, 0, };
 
 	// Don't create the image if it's too large anyway.
 	const int expand = tex->bExpand ? 2 : 0;
-	if (tex->tex->GetWidth() + expand <= MAX_IMAGE && tex->tex->GetHeight() + expand <= MAX_IMAGE && !mFull)
+	const int tw = tex->tex->GetWidth() + expand, th = tex->tex->GetHeight() + expand;
+	if (((tw <= MAX_IMAGE && th <= MAX_IMAGE) || MayAddBig(tw, th)) && !mFull)
 	{
 		int w = 0, h = 0;
 		unsigned char *buffer = CreateBuffer(tex, translation, w, h);
 		int page, x, y;
 
-		if (buffer != NULL && w > 0 && h > 0 && w <= MAX_IMAGE && h <= MAX_IMAGE &&
+		// With upsampling it's larger than above.
+		const bool big = w > MAX_IMAGE || h > MAX_IMAGE;
+		if (big && MayAddBig(w, h)) mBigArea += (double)w * h;
+		else if (big) w = 0;
+
+		if (buffer != NULL && w > 0 && h > 0 &&
 			FHardwareTexture::GetTexDimension(w) == w && FHardwareTexture::GetTexDimension(h) == h &&
 			Allocate(w + 2 * BORDER, h + 2 * BORDER, page, x, y))
 		{
@@ -405,6 +477,87 @@ bool FSpriteAtlas::Get(FGLTexture *tex, int translation, FSpriteAtlasEntry &entr
 	}
 	entry = mEntries[index];
 	return entry.page >= 0;
+}
+
+bool FSpriteAtlas::Find(const FGLTexture *tex, int translation, bool bright, FSpriteAtlasEntry &entry) const
+{
+	if (mResetPending) return false;
+
+	int index;
+	if (translation == 0)
+	{
+		if (tex->mAtlasGen != mGeneration) return false;
+		index = tex->mAtlasIndex;
+	}
+	else
+	{
+		FKey key = { const_cast<FGLTexture *>(tex), translation };
+		auto it = mTranslated.find(key);
+		if (it == mTranslated.end()) return false;
+		index = it->second;
+	}
+	entry = mEntries[index];
+	return entry.page >= 0 && (!bright || entry.bright > 0);
+}
+
+bool FSpriteAtlas::IsOut(const FGLTexture *tex, int translation, bool bright) const
+{
+	if (mResetPending) return false;
+
+	int index;
+	if (translation == 0)
+	{
+		if (tex->mAtlasGen != mGeneration) return false;
+		index = tex->mAtlasIndex;
+	}
+	else
+	{
+		FKey key = { const_cast<FGLTexture *>(tex), translation };
+		auto it = mTranslated.find(key);
+		if (it == mTranslated.end()) return false;
+		index = it->second;
+	}
+	return mEntries[index].page < 0 || (bright && mEntries[index].bright < 0);
+}
+
+//==========================================================================
+//
+// All corners of a sprite get the same texture coordinates in the middle of
+// this spot, so the texture has the same color as no texture.
+//
+//==========================================================================
+
+void FSpriteAtlas::MakeWhite()
+{
+	if (mResetPending) Reset();
+	if (mWhiteGen == mGeneration) return;
+	mWhiteGen = mGeneration;
+	mWhite.page = -1;
+
+	enum { SIZE = 4 };
+	int page, x, y;
+	if (!IsEnabled() || !Allocate(SIZE + 2 * BORDER, SIZE + 2 * BORDER, page, x, y)) return;
+
+	unsigned char buffer[SIZE * SIZE * 4];
+	memset(buffer, 255, sizeof(buffer));
+	x += BORDER;
+	y += BORDER;
+	Upload(mPages[page].texture, x, y, buffer, SIZE, SIZE);
+	mWhite.page = page;
+	mWhite.x = x;
+	mWhite.y = y;
+	mWhite.w = mWhite.h = SIZE;
+	mWhite.bright = -1;
+	mWhite.u0 = (x + SIZE / 2) / (float)mPageSize;
+	mWhite.v0 = (y + SIZE / 2) / (float)mPageSize;
+	mWhite.su = mWhite.sv = 0;
+}
+
+bool FSpriteAtlas::FindWhite(FSpriteAtlasEntry &entry) const
+{
+	if (mResetPending || mWhiteGen != mGeneration || mWhite.page < 0) return false;
+	entry = mWhite;
+	return true;
 }
 
 //==========================================================================

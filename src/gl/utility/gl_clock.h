@@ -122,6 +122,22 @@ private:
 extern glcycle_t RenderWall,SetupWall,ClipWall,SplitWall;
 extern glcycle_t RenderFlat,SetupFlat;
 extern glcycle_t RenderSprite,SetupSprite;
+// The parts of drawing sorted sprites
+extern glcycle_t SpriteSort, SpriteLight, SpriteMake, SpriteOrder, SpriteSingle, SpriteModel, SpriteFlush, SpriteSpace, SpriteCopy, SpriteCall;
+extern glcycle_t LightLinking;
+extern int sprite_runs, sprite_singles, sprite_models;
+// Why sprites were drawn alone, for the statistics
+enum ESpriteAlone
+{
+	SPRITEALONE_NEWIMAGE,		// not yet in the sprite atlas
+	SPRITEALONE_SPECIAL,		// needs another shader or blend mode
+	SPRITEALONE_DIFFERENT,		// FSpriteQuads didn't get the same result as GLSprite::Draw
+	SPRITEALONE_LIST,			// FSpriteQuads can't be used for the whole list
+	NUM_SPRITEALONE
+};
+class FMaterial;
+extern int sprite_alone[NUM_SPRITEALONE];
+void gl_CountSpriteAlone(int why, const FMaterial *tex);
 extern glcycle_t All, Finish, PortalAll, Bsp;
 extern glcycle_t ProcessAll;
 extern glcycle_t RenderAll;

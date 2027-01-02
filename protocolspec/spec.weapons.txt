@@ -72,3 +72,44 @@ Command SetWeaponZoomFactor
 	Float zoom
 	Byte flags
 EndCommand
+
+# The player's own weapon jumped to a state (tics is 0, count is the number of random numbers used so far), or this is
+# what it's doing in a certain tic (count has some of the player's WeaponState flags, lost is how many of the player's
+# commands were lost right before). Only sent to clients that try to find out about jumps by themselves (see
+# P_SyncsWeaponJumps).
+Command WeaponJump
+	ExtendedCommand
+	UShort clientTic
+	Class<AActor> stateOwner
+	Short offset
+	Short calling
+	Byte position
+	Byte lost
+	Byte count
+	Variable tics
+	Variable ammo1
+	Variable ammo2
+EndCommand
+
+# How many of an item the player has after the actions of the weapon in a certain tic.
+Command WeaponItemAmount
+	ExtendedCommand
+	UShort clientTic
+	Class<AInventory> itemType
+	Variable amount
+EndCommand
+
+Struct StateChainJump
+	UShort step
+	Class stateOwner
+	Short offset
+EndStruct
+
+# The way that a player's CustomInventory item took through its states.
+Command SetStateChainJumps
+	ExtendedCommand
+	Player player with MoTest
+	Class<AInventory> itemType
+	Byte chain
+	Struct<StateChainJump>[] jumps
+EndCommand

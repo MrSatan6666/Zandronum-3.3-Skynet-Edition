@@ -67,26 +67,40 @@ void InitGLRMapinfoData();
 
 //==========================================================================
 //
-// 
+// Subsectors that have been reached, but whose neighbours haven't been checked
+// yet. The two functions which use this called themselves for each neighbour.
+// On maps with very many connected subsectors, that used up the stack and
+// crashed the game while loading. The order in which they are reached doesn't
+// matter, because all of them get the same value.
 //
 //==========================================================================
 
-static void DoSetMapSection(subsector_t *sub, int num)
+static TArray<subsector_t *> SubsectorsToCheck;
+
+static void DoSetMapSection(subsector_t *start, int num)
 {
-	sub->mapsection = num;
+	subsector_t *sub;
 
-	for(DWORD i=0;i<sub->numlines;i++)
+	start->mapsection = num;
+	SubsectorsToCheck.Clear();
+	SubsectorsToCheck.Push(start);
+
+	while (SubsectorsToCheck.Pop(sub))
 	{
-		seg_t * seg = sub->firstline + i;
-
-		if (seg->PartnerSeg)
+		for(DWORD i=0;i<sub->numlines;i++)
 		{
-			subsector_t * sub2 = seg->PartnerSeg->Subsector;
+			seg_t * seg = sub->firstline + i;
 
-			if (sub2->mapsection != num)
+			if (seg->PartnerSeg)
 			{
-				assert(sub2->mapsection == 0);
-				DoSetMapSection(sub2, num);
+				subsector_t * sub2 = seg->PartnerSeg->Subsector;
+
+				if (sub2->mapsection != num)
+				{
+					assert(sub2->mapsection == 0);
+					sub2->mapsection = num;
+					SubsectorsToCheck.Push(sub2);
+				}
 			}
 		}
 	}
@@ -188,23 +202,15 @@ static int MergeMapSections(int num)
 
 static void SetMapSections()
 {
-	bool set;
 	int num = 0;
-	do
+	for(int i=0; i<numsubsectors; i++)
 	{
-		set = false;
-		for(int i=0; i<numsubsectors; i++)
+		if (subsectors[i].mapsection == 0)
 		{
-			if (subsectors[i].mapsection == 0)
-			{
-				num++;
-				DoSetMapSection(&subsectors[i], num);
-				set = true;
-				break;
-			}
+			num++;
+			DoSetMapSection(&subsectors[i], num);
 		}
 	}
-	while (set);
 	num = MergeMapSections(num);
 	currentmapsection.Resize(1 + num/8);
 #ifdef DEBUG
@@ -223,19 +229,25 @@ static void SetMapSections()
 
 static void SpreadHackedFlag(subsector_t * sub)
 {
-	// The subsector pointer hasn't been set yet!
-	for(DWORD i=0;i<sub->numlines;i++)
+	SubsectorsToCheck.Clear();
+	SubsectorsToCheck.Push(sub);
+
+	while (SubsectorsToCheck.Pop(sub))
 	{
-		seg_t * seg = sub->firstline + i;
-
-		if (seg->PartnerSeg)
+		// The subsector pointer hasn't been set yet!
+		for(DWORD i=0;i<sub->numlines;i++)
 		{
-			subsector_t * sub2 = seg->PartnerSeg->Subsector;
+			seg_t * seg = sub->firstline + i;
 
-			if (!(sub2->hacked&1) && sub2->render_sector == sub->render_sector)
+			if (seg->PartnerSeg)
 			{
-				sub2->hacked|=1;
-				SpreadHackedFlag (sub2);
+				subsector_t * sub2 = seg->PartnerSeg->Subsector;
+
+				if (!(sub2->hacked&1) && sub2->render_sector == sub->render_sector)
+				{
+					sub2->hacked|=1;
+					SubsectorsToCheck.Push(sub2);
+				}
 			}
 		}
 	}
