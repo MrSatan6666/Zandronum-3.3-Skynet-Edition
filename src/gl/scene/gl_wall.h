@@ -24,6 +24,7 @@ struct FPlaneTextureMatrix;
 struct FBatchKey;
 class Plane;
 struct FLightNode;
+struct FSpriteAtlasEntry;
 
 
 enum WallTypes

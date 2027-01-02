@@ -1,6 +1,7 @@
 #ifndef __GL_LEVELCACHE_H
 #define __GL_LEVELCACHE_H
 
+#include "prefetch.h"
 #include <atomic>
 #include "gl/scene/gl_wall.h"
 #include "gl/utility/gl_templates.h"
