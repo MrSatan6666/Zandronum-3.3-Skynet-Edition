@@ -2514,6 +2514,7 @@ namespace
 		bool changed;				// view or level moved since the last walk
 		int lastchange;				// frame when that last happened
 		unsigned int readyframes, resultframes;	// for gl_occlusion_info
+		bool late;					// the last frame's results weren't there in time
 		int scantic;				// gametic when the sectors were last looked at
 		bool planesmoved;			// result of that
 	};
@@ -3141,7 +3142,8 @@ static void Occ_ReadResults()
 	FOccPool &last = Occ.pools[(Occ.frame + OCC_POOLS - 1) % OCC_POOLS];
 	if (last.issued.Size() > 0)
 	{
-		Occ.readyframes += Occ_PoolReady(last);
+		Occ.late = !Occ_PoolReady(last);
+		Occ.readyframes += !Occ.late;
 		Occ.resultframes++;
 	}
 	for (int k = 1; k <= OCC_POOLS; k++)
@@ -3815,7 +3817,7 @@ void gl_OcclusionStats(int &out, int &skipped, int &part, int &tested, bool &lat
 	skipped = Occ.active ? Occ.skipped : 0;
 	part = Occ.active ? Occ.part : 0;
 	tested = Occ.active ? Occ.tested : 0;
-	late = Occ.active && Occ.latestreak > 0;
+	late = Occ.active && Occ.late;
 }
 
 CCMD(gl_occlusion_info)
